@@ -1,5 +1,8 @@
 # 缺陷报告：路由门把合法调用判成「未授权」，编码角色从不真正派工
 
+> 历史调查记录 / Historical investigation. 原始假设与后续修复核验一并保留；当前行为见[使用指南](GUIDE.zh.md)，实现约定见[开发说明](DEVELOPMENT.md)。[返回文档目录](README.md)。
+
+
 - 目标仓库：`/Users/zhaozian/code/dsh-plugin/dsh-pstack`（版本 `0.58.1`，Node ≥ 20）
 - 报告日期：2026-12-11
 - 审计者：在 `LarkInvoiceAssistant` 项目里跑 `/pstack` 的会话（`session-c4dbf6d1-6dfa-4b64-8982-da851cbe0875`）

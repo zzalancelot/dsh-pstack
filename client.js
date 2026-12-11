@@ -8,8 +8,8 @@
  * Data comes from the Host half over `/dsh-pstack/config`, an `auth: 'required'`
  * route, so the browser's existing session authorizes it.
  *
- * Layout: one twelve-column grid for the whole card, so every row shares the
- * same vertical rules. Column map:
+ * Layout: aligned twelve-column sections, with stacked controls in narrow
+ * plugin panes. Local CLI paths use a disclosure. Desktop column map:
  *
  *   role row   label 1-3   provider 4-6   model 7-10   effort 11-12
  *   cli row    label 1-3   path     4-10   action 11-12
@@ -48,23 +48,22 @@ window.__ModuleLoader__.load({
         columnGap: 12,
         rowGap: 10,
         alignItems: 'center',
-        maxWidth: 1040,
+        maxWidth: 960,
+        width: '100%',
         color: 'var(--dsw-alias-label-primary)',
         fontSize: 13,
         boxSizing: 'border-box',
       },
-      title: { gridColumn: '1 / -1', fontSize: 15, fontWeight: 600, marginTop: 2 },
       intro: { gridColumn: '1 / -1', color: 'var(--dsw-alias-label-secondary)', lineHeight: 1.6, marginBottom: 2 },
-      divider: { gridColumn: '1 / -1', height: 1, background: 'var(--dsw-alias-border-l1)', margin: '6px 0 2px' },
+      divider: { gridColumn: '1 / -1', height: 1, background: 'var(--dsw-alias-border-l1)', margin: '16px 0 8px' },
       sectionTitle: {
         gridColumn: '1 / -1',
-        fontSize: 12,
+        fontSize: 14,
         fontWeight: 600,
-        letterSpacing: 0.4,
-        color: 'var(--dsw-alias-label-secondary)',
+        letterSpacing: 0,
+        color: 'var(--dsw-alias-label-primary)',
       },
       name: { gridColumn: '1 / span 3', lineHeight: 1.25 },
-      nameSmall: { display: 'block', fontSize: 12, color: 'var(--dsw-alias-label-secondary)', marginTop: 2 },
       muted: { color: 'var(--dsw-alias-label-secondary)', fontSize: 12 },
       field: {
         boxSizing: 'border-box',
@@ -75,7 +74,8 @@ window.__ModuleLoader__.load({
         background: 'var(--dsw-alias-bg-layer-2)',
         color: 'var(--dsw-alias-label-primary)',
         border: '1px solid var(--dsw-alias-border-l1)',
-        borderRadius: 8,
+        borderRadius: 6,
+        minWidth: 0,
         font: 'inherit',
       },
       provider: { gridColumn: '4 / span 3' },
@@ -86,10 +86,8 @@ window.__ModuleLoader__.load({
       cliAction: { gridColumn: '11 / span 2', display: 'flex', justifyContent: 'flex-end' },
       addName: { gridColumn: '1 / span 3' },
       addPath: { gridColumn: '4 / span 7' },
-      addAction: { gridColumn: '11 / span 2', display: 'flex', justifyContent: 'flex-end' },
-      verdict: { gridColumn: '4 / span 7' },
       wide: { gridColumn: '4 / -1' },
-      actions: { gridColumn: '1 / -1', display: 'flex', flexDirection: 'column', alignItems: 'stretch', gap: 6, marginTop: 8 },
+      actions: { gridColumn: '1 / -1', display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end', gap: 12, marginTop: 16 },
       dot: (ok) => ({
         width: 7, height: 7, borderRadius: 4, flexShrink: 0,
         background: ok ? 'var(--dsw-alias-state-success-primary)' : 'var(--dsw-alias-state-idle-primary)',
@@ -108,6 +106,31 @@ window.__ModuleLoader__.load({
         font: 'inherit', cursor: 'pointer',
       },
     }
+
+    const SETTINGS_CSS = `
+      .pstack-settings { container: pstack-settings / inline-size; width: 100%; }
+      .pstack-settings button:disabled,.pstack-settings select:disabled { opacity: .55; cursor: default; }
+      .pstack-settings button:hover:not(:disabled) { filter: brightness(.94); }
+      .pstack-settings :is(button,input,select,summary):focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 3px; }
+      .pstack-settings input::placeholder { color: var(--dsw-alias-label-secondary); opacity: 1; }
+      .pstack-settings summary { cursor: pointer; font-weight: 500; padding: 10px 0; }
+      .pstack-settings details[open] > summary { margin-bottom: 8px; }
+      .pstack-role-row { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(12,minmax(0,1fr)); gap: 12px; align-items: center; }
+      .pstack-pools { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 20px; }
+      .pstack-pool { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+      @container pstack-settings (max-width: 600px) {
+        .pstack-settings :is(button,select,input:not([type=checkbox])) { min-height: 36px; }
+        .pstack-role-row { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; padding: 8px 0; }
+        .pstack-role-row > :first-child { grid-column: 1 / -1 !important; }
+        .pstack-role-row > select { grid-column: auto !important; }
+        .pstack-role-row > select:last-child { grid-column: 1 / -1 !important; }
+        .pstack-pools { grid-template-columns: 1fr; gap: 20px; }
+        .pstack-role-head { display: none !important; }
+        .pstack-settings-grid > input { grid-column: 1 / -1 !important; }
+        .pstack-settings-grid > select { grid-column: 1 / -1 !important; }
+        .pstack-settings-grid > .pstack-setting-label { grid-column: 1 / -1 !important; }
+      }
+    `
 
     // Inlined: the shell serves this bundle from dsh-app://app, where a
     // relative fetch or img src to the Host 404s. 14KB of base64 buys a
@@ -358,8 +381,8 @@ window.__ModuleLoader__.load({
       if (view === 'summary') {
         const mapped = Object.entries(draft.models).filter(([, value]) => value && value !== 'inherit')
         return h('span', { style: S.muted }, mapped.length === 0
-          ? 'pstack 模型：全部跟随会话'
-          : `pstack 模型：${mapped.map(([role, value]) => `${role}=${value}`).join('、')}`)
+          ? '跟随会话模型'
+          : `已配置 ${mapped.length} 个角色`)
       }
       if (state.status === 'loading') return h('div', { style: S.muted }, '读取中…')
       if (state.status === 'error') return h('div', { style: { ...S.muted, color: 'var(--dsw-alias-state-error-primary)' } }, state.error)
@@ -461,8 +484,8 @@ window.__ModuleLoader__.load({
           .catch((error) => setSave(`error:${String(error)}`))
       }
 
-      // Pool columns share the form grid; their pickers live in one add dialog.
-      const poolColumn = ({ key, label, hint }, index) => {
+      // Pool columns share the form grid and one inline picker.
+      const poolColumn = ({ key, label }) => {
         const parts = String(draft.pools?.[key] ?? '')
           .split(',').map((part) => part.trim()).filter(Boolean)
         const remove = (entry) => {
@@ -470,25 +493,19 @@ window.__ModuleLoader__.load({
         }
         return h('div', {
           key: `${key}-column`,
-          style: {
-            display: 'flex', flexDirection: 'column', gap: 8, minHeight: 120, minWidth: 0,
-            padding: index === 0 ? '0 16px 0 0' : '0 16px',
-            borderLeft: index === 0 ? 'none' : '1px solid var(--dsw-alias-border-l1)',
-          },
+          className: 'pstack-pool',
         },
         h('div', null,
           h('div', { style: { fontWeight: 600, fontSize: 13 } }, label),
-          h('div', { style: { ...S.muted, fontSize: 12 } }, hint),
         ),
         parts.length === 0
-          ? h('div', { style: { ...S.muted, fontSize: 13, padding: '4px 0' } }, '空，回退到会话模型')
+          ? h('div', { style: { ...S.muted, fontSize: 13, padding: '4px 0' } }, '跟随会话')
           : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
             ...parts.map((entry) => {
               const at = entry.indexOf('@')
               const route = at === -1 ? entry : entry.slice(0, at)
               const effort = at === -1 ? '' : entry.slice(at + 1)
-              // one row per model, the same height as a select, with the remove
-              // action as a red block closing the row rather than a glyph inside it
+              // Keep model names and removal controls aligned with the selectors.
               return h('div', {
                 key: entry,
                 style: {
@@ -511,11 +528,11 @@ window.__ModuleLoader__.load({
                 title: '从该池移除',
                 style: {
                   border: 0, cursor: 'pointer', font: 'inherit', fontSize: 13, whiteSpace: 'nowrap',
-                  padding: '0 10px', flexShrink: 0, color: 'var(--dsw-alias-bg-base)',
-                  background: 'var(--dsw-alias-state-error-primary)',
+                  padding: '0 10px', flexShrink: 0, color: 'var(--dsw-alias-label-secondary)',
+                  background: 'transparent',
                 },
                 onClick: () => remove(entry),
-              }, '删除'),
+              }, '移除'),
               )
             }),
           ),
@@ -523,21 +540,20 @@ window.__ModuleLoader__.load({
           type: 'button',
           style: { ...S.ghost, height: 32, marginTop: 'auto' },
           onClick: () => setPoolDialog({ key, label }),
-        }, '增加'),
+        }, '添加模型'),
         )
       }
 
       const poolDialogView = poolDialog === null ? null : h('div', {
         key: 'pool-dialog',
         style: {
-          position: 'fixed', inset: 0, zIndex: 60, display: 'flex',
-          alignItems: 'center', justifyContent: 'center', background: 'rgba(0,0,0,0.45)',
+          gridColumn: '1 / -1', minWidth: 0,
         },
-        onClick: () => setPoolDialog(null),
+        role: 'group', 'aria-label': `添加${poolDialog.label}池模型`,
       },
       h('div', {
         style: {
-          minWidth: 340, display: 'flex', flexDirection: 'column', gap: 10,
+          minWidth: 0, display: 'flex', flexDirection: 'column', gap: 10,
           background: 'var(--dsw-alias-bg-layer-1)', border: '1px solid var(--dsw-alias-border-l1)',
           borderRadius: 12, padding: 16, color: 'var(--dsw-alias-label-primary)',
         },
@@ -546,7 +562,7 @@ window.__ModuleLoader__.load({
       h('div', { style: { fontWeight: 600 } }, `向「${poolDialog.label}池」添加模型`),
       h('select', {
         style: { ...S.field },
-        value: (picker[poolDialog.key] ?? {}).provider ?? '',
+        'aria-label': '模型池厂商', value: (picker[poolDialog.key] ?? {}).provider ?? '',
         onChange: (event) => {
           const provider = event.target.value
           setPicker({
@@ -564,7 +580,7 @@ window.__ModuleLoader__.load({
       ]),
       h('select', {
         style: { ...S.field },
-        value: (picker[poolDialog.key] ?? {}).model ?? '',
+        'aria-label': '模型池模型', value: (picker[poolDialog.key] ?? {}).model ?? '',
         disabled: ((picker[poolDialog.key] ?? {}).provider ?? '') === '' || ((picker[poolDialog.key] ?? {}).provider ?? '').startsWith('cli:'),
         onChange: (event) => setPicker({ ...picker, [poolDialog.key]: { ...(picker[poolDialog.key] ?? {}), model: event.target.value } }),
       }, ((picker[poolDialog.key] ?? {}).provider ?? '') === ''
@@ -574,7 +590,7 @@ window.__ModuleLoader__.load({
           : modelsOf((picker[poolDialog.key] ?? {}).provider).map((m) => h('option', { key: m, value: m }, m))),
       h('select', {
         style: { ...S.field },
-        value: (picker[poolDialog.key] ?? {}).effort ?? '',
+        'aria-label': '模型池推理等级', value: (picker[poolDialog.key] ?? {}).effort ?? '',
         disabled: ((picker[poolDialog.key] ?? {}).provider ?? '') === ''
           || ((picker[poolDialog.key] ?? {}).provider ?? '').startsWith('cli:'),
         onChange: (event) => setPicker({
@@ -619,13 +635,10 @@ window.__ModuleLoader__.load({
         const current = draft.models[role] ?? 'inherit'
         const isCli = current.startsWith('cli:')
         const [provider, model] = current === 'inherit' ? ['', ''] : isCli ? [current, ''] : split(current)
-        return [
-          h('div', { key: `${role}-label`, style: S.name },
-            h('div', null, name),
-            h('span', { style: S.nameSmall }, why),
-          ),
+        return h('div', { key: role, className: 'pstack-role-row' },
+          h('div', { key: `${role}-label`, style: S.name, title: why }, name),
           h('select', {
-            key: `${role}-provider`,
+            key: `${role}-provider`, 'aria-label': `${name}厂商`,
             style: { ...S.field, ...S.provider },
             value: provider,
             onChange: (event) => {
@@ -645,16 +658,16 @@ window.__ModuleLoader__.load({
                 visibleClis.map((cli) => h('option', { key: `cli:${cli.id}`, value: `cli:${cli.id}` }, cli.id)))],
           ]),
           h('select', {
-            key: `${role}-model`,
+            key: `${role}-model`, 'aria-label': `${name}模型`,
             style: { ...S.field, ...S.model },
             value: model,
-            disabled: provider === '',
+            disabled: provider === '' || isCli,
             onChange: (event) => setRole(role, provider, event.target.value),
-          }, provider === ''
+          }, provider === '' || isCli
             ? [h('option', { key: '', value: '' }, '—')]
             : modelsOf(provider).map((m) => h('option', { key: m, value: m }, m))),
           h('select', {
-            key: `${role}-effort`,
+            key: `${role}-effort`, 'aria-label': `${name}推理等级`,
             style: { ...S.field, ...S.effort },
             value: draft.efforts?.[role] ?? '',
             disabled: provider === '' || isCli,
@@ -664,100 +677,13 @@ window.__ModuleLoader__.load({
             h('option', { key: '', value: '' }, provider === '' || isCli ? '—' : '默认等级'),
             ...(provider === '' || isCli ? [] : effortsFor(`${provider}/${model}`).map((id) => h('option', { key: id, value: id }, id))),
           ]),
-        ]
+        )
       })
 
-      return h('div', { style: S.grid },
+      return h('div', { className: 'pstack-settings' }, h('style', null, SETTINGS_CSS), h('div', { className: 'pstack-settings-grid', style: S.grid },
         h('style', null, MODEL_NAME_CSS),
-        h('div', { style: { ...S.title, display: 'flex', alignItems: 'center', gap: 8 } },
-          h('img', {
-                src: AVATAR,
-            alt: 'Lauren Tan',
-            style: { width: 20, height: 20, borderRadius: '50%', objectFit: 'cover', display: 'block' },
-          }),
-          'pstack 模型设置',
-        ),
-        h('div', { style: S.intro }, '每个步骤使用的模型和推理等级来自宿主目录；能否委派还要检查当前会话授权。保存后写入插件配置，并出现在 /pstack 正文和会话预检中。'),
-        h('div', { style: { gridColumn: '1 / -1', display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' } },
-          h('button', { type: 'button', style: S.ghost, disabled: health.checking, onClick: checkHealth,
-            title: '检查当前选中的模型（轻量试调用）与 CLI（启动检查）；跟随会话的项目不单独检查。' }, health.checking ? '检查中…' : '健康度检查'),
-          healthResult || healthError ? h('span', { role: 'status', style: { fontSize: 13, overflowWrap: 'anywhere',
-            color: healthResult?.available ? '#22c55e' : '#ef4444' } }, healthError || healthResult.message) : null),
-
-        h('div', { style: S.divider }),
-        h('div', { style: S.sectionTitle }, '本地 CLI'),
-        h('div', { style: { ...S.intro, marginBottom: 0 } }, '用于「验证用 CLI」的独立评审。扫描到的是这台机器上找到的；ACP 的是 ds-harness-remote 配的；也可以自己加一条。'),
-        ...visibleClis.flatMap((cli) => [
-          h('div', { key: `${cli.id}-name`, style: S.cliName },
-            h('span', { style: S.dot(cli.available) }),
-            h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, cli.id),
-            h('span', { style: S.badge }, ({ acp: 'ACP', extra: '自加', scan: '扫描' })[cli.source] ?? cli.source),
-          ),
-          cli.source === 'scan'
-            ? h('div', { key: `${cli.id}-path`, style: { ...S.cliPath, ...S.muted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, cli.path)
-            : h('input', {
-              key: `${cli.id}-input`,
-              style: { ...S.field, ...S.cliPath },
-              placeholder: cli.available ? (cli.path ?? '') : '未安装，忽略即可；要用就填绝对路径',
-              value: draft.cliPaths?.[cli.id] ?? '',
-              onChange: (event) => setDraft({ ...draft, cliPaths: { ...draft.cliPaths, [cli.id]: event.target.value } }),
-            }),
-          h('div', { key: `${cli.id}-action`, style: S.cliAction }),
-        ]),
-        h('input', {
-          style: { ...S.field, ...S.addName },
-          placeholder: '名称，例如 mine-claude',
-          value: adding.id,
-          onChange: (event) => setAdding({ ...adding, id: event.target.value }),
-        }),
-        h('input', {
-          style: { ...S.field, ...S.addPath },
-          placeholder: '/绝对/路径/到/可执行文件',
-          value: adding.path,
-          onChange: (event) => setAdding({ ...adding, path: event.target.value }),
-        }),
-        h('div', { style: S.cliAction },
-          h('button', {
-            type: 'button',
-            style: S.ghost,
-            onClick: () => {
-              const id = adding.id.trim()
-              const path = adding.path.trim()
-              if (!/^[a-z0-9][a-z0-9-]*$/.test(id) || path === '') return
-              setDraft({ ...draft, extraClis: [...cliLines, `${id}=${path}`].join('\n') })
-              setAdding({ id: '', path: '' })
-            },
-          }, '添加'),
-        ),
-        ...cliLines.flatMap((line) => {
-          const id = line.split('=')[0]
-          const path = line.split('=').slice(1).join('=')
-          return [
-            h('div', { key: `${line}-name`, style: S.cliName }, h('span', { style: S.badge }, '自加'), h('span', null, id)),
-            h('div', { key: `${line}-path`, style: { ...S.cliPath, ...S.muted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, path),
-            h('div', { key: `${line}-action`, style: S.cliAction },
-              h('button', {
-                type: 'button',
-                style: S.ghost,
-                onClick: () => setDraft({ ...draft, extraClis: cliLines.filter((l) => l !== line).join('\n') }),
-              }, '移除'),
-            ),
-          ]
-        }),
-        h('div', { style: S.name }, h('span', { style: S.muted }, '验证用 CLI')),
-        h('select', {
-          style: { ...S.field, ...S.verdict },
-          value: draft.verificationCli ?? '',
-          onChange: (event) => setDraft({ ...draft, verificationCli: event.target.value }),
-        }, [
-          h('option', { key: '', value: '' }, '不启用独立 CLI 验证'),
-          ...(state.acp ?? []).filter((cli) => cli.available).map((cli) => h('option', { key: cli.id, value: cli.id },
-            `${cli.id}（${cli.id === 'codex' ? '只读独立评审' : '尚无执行适配器'}）`)),
-        ]),
-
-        h('div', { style: S.divider }),
         h('div', { style: { ...S.sectionTitle, gridColumn: '1 / -1', display: 'flex', alignItems: 'center', justifyContent: 'space-between' } },
-          h('span', null, '角色'),
+          h('span', null, '模型分工'),
           h('button', {
             type: 'button',
             style: { ...S.ghost, height: 32, padding: '0 12px', fontSize: 13, textTransform: 'none', letterSpacing: 0 },
@@ -787,39 +713,122 @@ window.__ModuleLoader__.load({
           ? null
           : h('div', { style: { gridColumn: '1 / -1', color: 'var(--dsw-alias-state-error-primary)', fontSize: 12 } },
             `发现失败：${discoveryErrors.map((e) => `${e.provider}（${e.message}）`).join('；')}`),
-        ...roleRows.flat(),
+        h('div', { className: 'pstack-role-row pstack-role-head', style: S.muted },
+          h('span', { style: S.name }, '角色'), h('span', { style: S.provider }, '厂商'),
+          h('span', { style: S.model }, '模型'), h('span', { style: S.effort }, '推理等级')),
+        ...roleRows,
         h('div', { style: S.divider }),
         h('div', { style: S.sectionTitle }, '多模型池'),
         h('div', { style: { ...S.intro, marginBottom: 0 } },
-          '需要多个模型的任务从这里取：方案竞选用强+中各一条（不同厂商），交叉评审用强池（非作者厂商），并行执行用弱池，对抗评审用中池（不同厂商）。池为空就回退到会话模型。'),
-        h('div', { style: { gridColumn: '1 / -1', display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))' } },
-          ...POOLS.map((pool, index) => poolColumn(pool, index)),
+          '未添加模型时跟随会话。'),
+        h('div', { className: 'pstack-pools' },
+          ...POOLS.map(poolColumn),
         ),
         poolDialogView,
 
         h('div', { style: S.divider }),
         h('div', { style: S.sectionTitle }, '多 Agent 协作'),
-        h('div', { style: S.name }, '同时参与讨论的 Agent 数量'),
-        h('select', { style: { ...S.field, ...S.wide }, value: draft.discussionAgents,
+        h('div', { className: 'pstack-setting-label', style: S.name }, '讨论人数'),
+        h('select', { style: { ...S.field, ...S.wide }, 'aria-label': '讨论人数', value: draft.discussionAgents,
           onChange: event => setDraft({ ...draft, discussionAgents: Number(event.target.value) }) },
           ...[1, 2, 3, 4, 5].map(count => h('option', { key: count, value: count }, `${count} 个${count === 3 ? '（默认）' : ''}`))),
         h('label', { style: { gridColumn: '1 / -1', display: 'flex', alignItems: 'center', gap: 8 } },
           h('input', { type: 'checkbox', checked: draft.humanConfirmation,
-            onChange: event => setDraft({ ...draft, humanConfirmation: event.target.checked }) }), '讨论结果由用户二次确认'),
-        h('div', { style: { ...S.intro, marginBottom: 0 } }, '多模型协作不是默认开着的。默认只有在你于本次会话里打出 /pstack 之后，上面这些角色、模型池和验证用 CLI 才生效；在那之前就是一个模型干活。'),
-        h('div', { style: S.name }, h('span', { style: S.muted }, '启用方式')),
+            onChange: event => setDraft({ ...draft, humanConfirmation: event.target.checked }) }), '选定方案后继续'),
+        h('div', { className: 'pstack-setting-label', style: S.name }, h('span', { style: S.muted }, '启用方式')),
         h('select', {
           style: { ...S.field, ...S.wide },
-          value: draft.collaboration ?? 'gated',
+          'aria-label': '启用方式', value: draft.collaboration ?? 'gated',
           onChange: (event) => setDraft({ ...draft, collaboration: event.target.value }),
         }, [
-          h('option', { key: 'gated', value: 'gated' }, '声明 /pstack 之后，本次会话一直有效'),
-          h('option', { key: 'per-task', value: 'per-task' }, '只对声明 /pstack 的那次任务有效（推荐）'),
-          h('option', { key: 'always', value: 'always' }, '随时可以协作，不要求先声明'),
+          h('option', { key: 'gated', value: 'gated' }, '/pstack 后持续启用'),
+          h('option', { key: 'per-task', value: 'per-task' }, '仅当前任务'),
+          h('option', { key: 'always', value: 'always' }, '始终启用'),
         ]),
 
 
+        h('div', { style: S.divider }),
+        h('div', { style: S.sectionTitle }, '独立评审'),
+        h('div', { className: 'pstack-setting-label', style: S.name }, '评审 CLI'),
+        h('select', {
+          style: { ...S.field, ...S.wide }, 'aria-label': '评审 CLI',
+          value: draft.verificationCli ?? '',
+          onChange: (event) => setDraft({ ...draft, verificationCli: event.target.value }),
+        }, [
+          h('option', { key: '', value: '' }, '不启用'),
+          ...(state.acp ?? []).filter((cli) => cli.available).map((cli) => h('option', { key: cli.id, value: cli.id },
+            `${cli.id}（${cli.id === 'codex' ? '只读独立评审' : '尚无执行适配器'}）`)),
+        ]),
+
+        h('details', { style: { gridColumn: '1 / -1' } },
+          h('summary', null, '本地 CLI 路径'),
+          h('div', { className: 'pstack-settings-grid', style: S.grid },
+        ...visibleClis.flatMap((cli) => [
+          h('div', { key: `${cli.id}-name`, className: 'pstack-setting-label', style: S.cliName },
+            h('span', { style: S.dot(cli.available), title: cli.available ? '已检测到' : '不可用', 'aria-label': cli.available ? '已检测到' : '不可用' }),
+            h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, cli.id),
+            h('span', { style: S.badge }, ({ acp: 'ACP', extra: '自定义', scan: '扫描' })[cli.source] ?? cli.source),
+          ),
+          cli.source === 'scan'
+            ? h('div', { key: `${cli.id}-path`, className: 'pstack-setting-label', style: { ...S.cliPath, ...S.muted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, cli.path)
+            : h('input', {
+              key: `${cli.id}-input`, 'aria-label': `${cli.id}路径`,
+              style: { ...S.field, ...S.cliPath },
+              placeholder: cli.available ? (cli.path ?? '') : '可执行文件绝对路径',
+              value: draft.cliPaths?.[cli.id] ?? '',
+              onChange: (event) => setDraft({ ...draft, cliPaths: { ...draft.cliPaths, [cli.id]: event.target.value } }),
+            }),
+          h('div', { key: `${cli.id}-action`, style: S.cliAction }),
+        ]),
+        h('input', {
+          style: { ...S.field, ...S.addName },
+          placeholder: 'CLI 名称', 'aria-label': 'CLI 名称',
+          value: adding.id,
+          onChange: (event) => setAdding({ ...adding, id: event.target.value }),
+        }),
+        h('input', {
+          style: { ...S.field, ...S.addPath },
+          placeholder: '可执行文件绝对路径', 'aria-label': 'CLI 路径',
+          value: adding.path,
+          onChange: (event) => setAdding({ ...adding, path: event.target.value }),
+        }),
+        h('div', { style: S.cliAction },
+          h('button', {
+            type: 'button',
+            style: S.ghost,
+            onClick: () => {
+              const id = adding.id.trim()
+              const path = adding.path.trim()
+              if (!/^[a-z0-9][a-z0-9-]*$/.test(id) || path === '') return
+              setDraft({ ...draft, extraClis: [...cliLines, `${id}=${path}`].join('\n') })
+              setAdding({ id: '', path: '' })
+            },
+          }, '添加'),
+        ),
+        ...cliLines.flatMap((line) => {
+          const id = line.split('=')[0]
+          const path = line.split('=').slice(1).join('=')
+          return [
+            h('div', { key: `${line}-name`, className: 'pstack-setting-label', style: S.cliName }, h('span', { style: S.badge }, '自定义'), h('span', null, id)),
+            h('div', { key: `${line}-path`, className: 'pstack-setting-label', style: { ...S.cliPath, ...S.muted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, path),
+            h('div', { key: `${line}-action`, style: S.cliAction },
+              h('button', {
+                type: 'button',
+                style: S.ghost,
+                onClick: () => setDraft({ ...draft, extraClis: cliLines.filter((l) => l !== line).join('\n') }),
+              }, '移除'),
+            ),
+          ]
+        }),
+        )),
         h('div', { style: S.actions },
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginRight: 'auto' } },
+          h('button', { type: 'button', style: S.ghost, disabled: health.checking, onClick: checkHealth,
+            title: '检查当前选择，会消耗少量模型 Token。' }, health.checking ? '检查中…' : '健康度检查'),
+          healthResult || healthError ? h('span', { role: 'status', style: { fontSize: 13, overflowWrap: 'anywhere',
+            color: healthResult?.available ? 'var(--dsw-alias-state-success-primary)' : 'var(--dsw-alias-state-error-primary)' } }, healthError || healthResult.message) : null),
+
+          h('span', { style: { ...S.muted, flexBasis: '100%', order: 3 } }, '健康检查会消耗少量模型 Token。'),
           save === 'saved'
             ? h('div', { style: { color: 'var(--dsw-alias-state-success-primary)', fontSize: 12 } }, '已保存')
             : null,
@@ -828,12 +837,12 @@ window.__ModuleLoader__.load({
             : null,
           h('button', {
             type: 'button',
-            style: { ...S.primary, width: '100%', height: 36 },
+            style: { ...S.primary, height: 36 },
             onClick: commit,
             disabled: save === 'saving',
-          }, save === 'saving' ? '保存中…' : '保存'),
+          }, save === 'saving' ? '保存中…' : '保存设置'),
         ),
-      )
+      ))
     }
 
     const BUSY = /^(running|waiting|streaming|thinking|busy|working)$/i

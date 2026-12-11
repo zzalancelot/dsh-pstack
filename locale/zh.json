@@ -1,7 +1,7 @@
 {
   "meta": {
-    "title": "pstack",
-    "description": "pstack 全量移植：59 个技能、22 份 playbook，开箱即用无需配置。",
+    "title": "DSH pstack",
+    "description": "DeepSeek Harness 的任务流程与多模型协作插件：按需加载技能，协助任务拆解、开发、评审和交付验证。",
     "detail": "docs/GUIDE.zh.md"
   }
 }

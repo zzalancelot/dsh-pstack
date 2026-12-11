@@ -2,15 +2,28 @@
 
 [Documentation](README.md) · [Development](DEVELOPMENT.md)
 
+## Compatibility at a glance
+
+| Area | Documented baseline and boundary |
+| --- | --- |
+| Native integration | DSH 0.2.2-rc.5; offline tests with deterministic model metadata and responses |
+| Settings and mode mark | Browser client fixtures plus earlier installed-app checks; not a new live-window acceptance test |
+| Discussion | Native conversation grouping contract; tool-panel fallback when the conversation service is absent |
+| Exit compaction | Requires optional host services; exit still works when compaction is unavailable |
+| Independent review | Codex CLI adapter; other adapters report unsupported |
+| Persistence | Panel and audit state clear on plugin reload; original assistant history remains |
+
+The baseline below describes existing evidence, not a compatibility promise for every Harness release. Source version: [package.json](../package.json). Installation and user-facing behavior: [user guide](GUIDE.md).
+
 ## Tested contract
 
 Version 0.55.0 integration tests use the installed DSH **0.2.2-rc.5** modules. They exercise native SessionStore events, Tool registry, agent middleware, the installed child-model assertion and the installed model-policy definition through the native incremental projection registry. The same existing session changes from parent-only to an eligible configured route after committed entry, without a restart or second command.
 
 These are offline host integration tests with deterministic catalogue/call-configuration responses. They do not claim a paid cross-provider model run, credential validity, or a newly reinstalled desktop UI check. The client fixture separately renders the unchanged browser module. Earlier installed-app checks established settings and mode-mark surfaces; they do not establish new authorization behavior in a live model run.
 
-## Standalone discussion — 0.56.0
+## Discussion rendering
 
-Independent discussion rows use `uiConversation.events.register`, exclusive Chat-target matches, the keyed `conversation.chat.node` slot and `groupTree=turn`. These contracts were checked with the installed 0.2.2-rc.5 assembler, tool projection and process-grouping sources. The test verifies that named streaming chunks and successful start/finish receipts do not create a duplicate tool panel, while ordinary tools keep their group. Fixtures supply observable plumbing. The rendered-component browser preview was clicked through expansion and collapse, confirming the summary stays visible; a restarted application window was not visually inspected. Hosts without the conversation service retain the existing tool-panel fallback.
+Introduced in 0.56.0, independent discussion rows use `uiConversation.events.register`, exclusive Chat-target matches, the keyed `conversation.chat.node` slot and `groupTree=turn`. These contracts were checked with the installed 0.2.2-rc.5 assembler, tool projection and process-grouping sources. The test verifies that named streaming chunks and successful start/finish receipts do not create a duplicate tool panel, while ordinary tools keep their group. Fixtures supply observable plumbing. The rendered-component browser preview was clicked through expansion and collapse, confirming the summary stays visible; a restarted application window was not visually inspected. Hosts without the conversation service retain the existing tool-panel fallback.
 
 The row anchor can be reconstructed from ordinary tool events, but the live participant content remains memory-only as documented below; this change does not introduce durable panel replay after host restart.
 

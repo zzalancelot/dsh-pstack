@@ -81,6 +81,7 @@ function loadClient({ gate = 'gated', host = {}, notes = new Map() } = {}) {
     },
     console: { info: () => {}, error: () => {}, warn: () => {} },
     fetch: async (url, options) => {
+      if (String(url).endsWith('/config') && options?.method === 'POST') host.savedConfig = JSON.parse(options.body)
       if (String(url).endsWith('/health')) {
         host.healthInput = JSON.parse(options.body)
         return { ok: true, json: async () => ({ ok: true, ...(host.health ?? { available: true, unavailable: [], message: '都可用' }) }) }
@@ -261,7 +262,7 @@ for (const gate of ['per-task', 'always']) {
   instance.unmount()
 }
 
-// The pool columns: three of them, each with an add button that opens a dialog.
+// The pool columns: three of them, each with an add button that opens an inline picker.
 if (card !== undefined) {
   try {
     const byTag = (node, tag, out = []) => {
@@ -271,14 +272,14 @@ if (card !== undefined) {
       return out
     }
     const addButtons = byTag(render(card, { view: 'page' }), 'button')
-      .filter((node) => (node.children ?? []).includes('增加'))
+      .filter((node) => (node.children ?? []).includes('添加模型'))
     if (addButtons.length !== 3) failures.push(`pools: expected three add buttons, found ${addButtons.length}`)
     else {
       addButtons[0].props.onClick()
       const opened = JSON.stringify(render(card, { view: 'page' }))
-      if (!opened.includes('添加模型')) failures.push('pools: the add dialog did not open')
-      // the dialog must offer all three choices, not just provider and model
-      if (!opened.includes('推理强度')) failures.push('pools: the add dialog has no reasoning level select')
+      if (!opened.includes('添加模型')) failures.push('pools: the inline picker did not open')
+      // the inline picker must offer all three choices, not just provider and model
+      if (!opened.includes('推理强度')) failures.push('pools: the inline picker has no reasoning level select')
     }
   } catch (error) {
     failures.push(`pools: ${error.message}`)
@@ -496,15 +497,26 @@ if (card !== undefined) {
   renderCard(); await instance.settle()
   await button().props.onClick()
   let status = nodes(renderCard(), node => node.props?.role === 'status')[0]
-  if (!status?.children.includes('都可用') || status.props.style.color !== '#22c55e') failures.push('healthy selections did not show the green result')
+  if (!status?.children.includes('都可用') || status.props.style.color !== 'var(--dsw-alias-state-success-primary)') failures.push('healthy selections did not show the green result')
   const verification = nodes(renderCard(), node => node.type === 'select' && node.props.value === 'codex')[0]
   verification.props.onChange({ target: { value: '' } })
   if (nodes(renderCard(), node => node.props?.role === 'status').length) failures.push('changed selections retained stale health status')
   host.health = { available: false, unavailable: ['vendor/broken'], message: 'vendor/broken 不可用' }
   await button().props.onClick()
   status = nodes(renderCard(), node => node.props?.role === 'status')[0]
-  if (!status?.children.includes('vendor/broken 不可用') || status.props.style.color !== '#ef4444') failures.push('unavailable selections did not show the red result')
+  if (!status?.children.includes('vendor/broken 不可用') || status.props.style.color !== 'var(--dsw-alias-state-error-primary)') failures.push('unavailable selections did not show the red result')
   if (host.healthInput?.verificationCli !== '') failures.push('health check ignored the unsaved selection')
+  const disclosure = nodes(renderCard(), node => node.type === 'details')[0]
+  if (!disclosure || disclosure.props?.open) failures.push('CLI paths should remain available in a closed disclosure')
+  const count = nodes(renderCard(), node => node.props?.['aria-label'] === '讨论人数')[0]
+  count.props.onChange({ target: { value: '5' } })
+  const confirmation = nodes(renderCard(), node => node.type === 'input' && node.props.type === 'checkbox')[0]
+  confirmation.props.onChange({ target: { checked: true } })
+  nodes(renderCard(), node => node.type === 'button' && node.children.includes('保存设置'))[0].props.onClick()
+  await instance.settle()
+  if (host.savedConfig?.discussionAgents !== 5 || host.savedConfig?.humanConfirmation !== true || host.savedConfig?.verificationCli !== '') failures.push('reorganized settings lost edited values on save')
+  if (host.savedConfig?.cliPaths?.codex !== '/fixture/codex') failures.push('closed CLI disclosure lost its path on save')
+
   instance.unmount()
 }
 

@@ -1,7 +1,7 @@
 {
   "meta": {
-    "title": "pstack",
-    "description": "Full pstack port: 59 skills, 22 playbooks, no setup required.",
+    "title": "DSH pstack",
+    "description": "Task workflows and multi-model collaboration for DeepSeek Harness: on-demand skills for planning, implementation, review and delivery verification.",
     "detail": "docs/GUIDE.md"
   }
 }

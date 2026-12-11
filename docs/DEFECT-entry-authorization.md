@@ -1,5 +1,8 @@
 # Defect report: entry authorization never writes, and the mark is unobservable
 
+> 历史调查记录 / Historical investigation. 原始假设与后续修复核验一并保留；当前行为见[使用指南](GUIDE.zh.md)，实现约定见[开发说明](DEVELOPMENT.md)。[返回文档目录](README.md)。
+
+
 Status: diagnosis checked; mark lifecycle defect fixed, authorization-failure claim not supported by the cited session.
 Reporter: whoever investigated the mark disappearing after `0.55.0`.
 Audience: the next implementer.
