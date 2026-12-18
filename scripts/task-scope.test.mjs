@@ -314,7 +314,7 @@ test('run ledger follows runtime boundaries, native children and scheduled worke
   assert.equal(f.messages.length, 0)
 })
 
-test('the runLedger setting disables runtime recording while the default stays enabled', async t => {
+test('ledger excludes implicit always-mode conversations and records explicit aliases despite stale settings', async t => {
   const root = await mkdtemp(join(tmpdir(), 'ledger-setting-'))
   const previous = process.env.PSTACK_RUNS_ROOT
   process.env.PSTACK_RUNS_ROOT = root
@@ -323,16 +323,16 @@ test('the runLedger setting disables runtime recording while the default stays e
     else process.env.PSTACK_RUNS_ROOT = previous
     await rm(root, { recursive: true, force: true })
   })
-  const off = await fixture(t, { runLedger: false })
-  await off.preStep(off.enter())
+  const off = await fixture(t, { collaboration: 'always' })
+  await off.preStep()
   off.parent.append('assistant/message', { turn: 1, step: 1,
     usage: { inputTokens: 5, outputTokens: 2 },
     message: { source: { provider: 'demo', model: 'actual' }, content: [{ type: 'text', text: 'PRIVATE' }] } })
   await off.runtime.flushRuns()
   const disabledDir = runDirectory(off.parent.header.cwd, root)
   assert.deepEqual(await readdir(disabledDir).catch(() => []), [])
-  const on = await fixture(t)
-  await on.preStep(on.enter())
+  const on = await fixture(t, { runLedger: false })
+  await on.preStep(on.enter('work-mode'))
   on.parent.append('assistant/message', { turn: 1, step: 1,
     usage: { inputTokens: 5, outputTokens: 2 },
     message: { source: { provider: 'demo', model: 'actual' }, content: [{ type: 'text', text: 'PRIVATE' }] } })

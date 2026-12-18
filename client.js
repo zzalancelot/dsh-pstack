@@ -309,7 +309,6 @@ window.__ModuleLoader__.load({
     const SETTINGS_DRAFT_KEY = 'dsh-pstack:settings-draft:v1'
     const settingsDraft = config => ({
       autoAuthorizeModels: config?.autoAuthorizeModels !== false,
-      runLedger: config?.runLedger !== false,
       verificationTimeoutSeconds: config?.verificationTimeoutSeconds ?? 600,
       models: { ...(config?.models ?? {}) }, pools: { ...(config?.pools ?? {}) },
       efforts: { ...(config?.efforts ?? {}) }, cliPaths: { ...(config?.cliPaths ?? {}) },
@@ -321,7 +320,20 @@ window.__ModuleLoader__.load({
     function SettingsCard(props) {
       const view = props?.view === 'summary' ? 'summary' : 'page'
       const [state, setState] = React.useState({ status: 'loading' })
-      const [draft, setDraft] = React.useState({ models: {}, pools: {}, efforts: {}, cliPaths: {}, verificationCli: '', extraClis: '', collaboration: 'gated', humanConfirmation: false, discussionAgents: 3, taskConcurrency: 0, runLedger: true })
+      const [draft, setDraft] = React.useState({ models: {}, pools: {}, efforts: {}, cliPaths: {}, verificationCli: '', extraClis: '', collaboration: 'gated', humanConfirmation: false, discussionAgents: 3, taskConcurrency: 0 })
+      const [clear, setClear] = React.useState({ phase: 'idle' })
+      const clearLedger = async () => {
+        if (clear.phase !== 'confirm') return
+        setClear({ phase: 'pending' })
+        try {
+          const response = await fetch(BASE + '/runs/clear', { method: 'POST', credentials: 'same-origin',
+            headers: { 'x-pstack-action': 'clear-all-runs' } })
+          const result = await response.json()
+          if (!response.ok || !result.ok) throw Error()
+          setClear({ phase: 'done', message: '已清除 ' + result.removed + ' 条记录' +
+            (result.failed ? '，有 ' + result.failed + ' 个文件未能清除' : '') })
+        } catch { setClear({ phase: 'error', message: '清除失败，请重试。' }) }
+      }
       const [effortCache, setEffortCache] = React.useState({})
       const [save, setSave] = React.useState('idle')
       const [adding, setAdding] = React.useState({ id: '', path: '' })
@@ -899,13 +911,18 @@ window.__ModuleLoader__.load({
         ),
         )),
         h('div', { style: S.divider }),
-        h('div', { style: S.sectionTitle }, '开发者功能'),
-        h('label', { style: { gridColumn: '1 / -1', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
-          title: '将每次 /pstack 运行的会话树、模型路由、工具结果和 token 使用保存到本地运行账本；不保存原始提示词、工具参数或输出。' },
-          h('input', { type: 'checkbox', 'aria-label': '运行账本', checked: draft.runLedger !== false,
-            onChange: event => setDraft({ ...draft, runLedger: event.target.checked }) }),
-          '启用运行账本',
-          h('span', { style: S.muted }, '仅本地保存，记录运行数据用于分析')),
+        h('div', { style: S.sectionTitle }, '运行账本'),
+        h('div', { style: { gridColumn: '1 / -1', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+          h('span', { style: { ...S.muted, marginRight: 'auto' } }, '仅自动记录 /pstack 任务及其子会话，数据保存在本机。'),
+          clear.phase === 'confirm' ? h('div', { role: 'group', 'aria-label': '确认清除账本',
+            style: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' } },
+            h('span', { style: { flexBasis: '100%' } }, '清除所有工作区的账本记录？此操作无法撤销，不会删除会话、任务或导出的副本。'),
+            h('button', { type: 'button', style: S.ghost, onClick: () => setClear({ phase: 'idle' }) }, '取消'),
+            h('button', { type: 'button', style: { ...S.ghost, color: 'var(--dsw-alias-state-error-primary)' },
+              onClick: clearLedger }, '确认清除全部记录'))
+            : h('button', { type: 'button', style: S.ghost, disabled: clear.phase === 'pending',
+              onClick: () => setClear({ phase: 'confirm' }) }, clear.phase === 'pending' ? '清除中…' : '清除账本'),
+          clear.message && h('span', { role: clear.phase === 'error' ? 'alert' : 'status', style: S.muted }, clear.message)),
         h('div', { style: S.actions },
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginRight: 'auto' } },
           h('button', { type: 'button', style: S.ghost, disabled: health.checking, onClick: checkHealth,
@@ -1052,6 +1069,120 @@ window.__ModuleLoader__.load({
         style: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 22, height: 22,
           flexShrink: 0, borderRadius: 6, fontSize: mark.length > 2 ? 8 : 10, fontWeight: 700,
           background: 'var(--dsw-alias-background-secondary, #333)', color: 'var(--dsw-alias-label-primary)' } }, mark)
+    }
+
+    const ledgerCss = `
+      .ps-run-modal.ps-run-modal{width:min(880px,100%);max-height:100%}
+      .ps-run-modal .ps-run-content{min-height:0;overflow:auto}
+      .ps-runs{font-size:13px;line-height:1.55;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-primary);overflow-wrap:anywhere;
+        --line:color-mix(in srgb,currentColor 12%,transparent);--quiet:var(--dsw-alias-label-secondary);--tint:rgba(22,169,131,.12)}
+      .ps-runs button{cursor:pointer;color:inherit;font:inherit;border-radius:8px;padding:5px 10px;border:1px solid var(--line);background:transparent}
+      .ps-runs button:hover,.ps-runs summary:hover{background:var(--line)}
+      .ps-runs button[aria-pressed=true]{background:var(--tint);border-color:#22a78680}
+      .ps-runs .row{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+      .ps-runs small{font-size:12px;color:var(--quiet)}
+      .ps-runs .warn{color:light-dark(#985400,#f4bc71)}
+      .ps-runs .split{display:grid;grid-template-columns:32% minmax(0,1fr);gap:18px;margin-top:14px;border-top:1px solid var(--line);padding-top:14px}
+      .ps-runs .pane{min-width:0;max-height:min(54vh,520px);overflow:auto;padding-right:5px}
+      .ps-runs .entry{width:100%;text-align:left;margin:0 0 5px;padding:9px 10px;border-color:transparent}
+      .ps-runs .track{display:flex;height:7px;background:var(--line);border-radius:6px;overflow:hidden;margin:5px 0}
+      .ps-runs .section{margin-top:18px;font-weight:600;margin-bottom:6px}
+      .ps-runs details{border-top:1px solid var(--line);padding:8px 0}
+      .ps-runs summary{cursor:pointer;border-radius:4px}
+      @media(max-width:720px){.ps-runs .split{display:block}.ps-runs nav.pane{display:flex;gap:5px;margin-bottom:12px}.ps-runs .entry{flex:0 0 180px}.ps-runs article.pane{max-height:none}}
+    `
+    const runCount = n => n == null ? '—' : n.toLocaleString('en-US')
+    const runDate = n => new Date(n).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
+    const runBuckets = [['input','未缓存输入','#508dea'], ['cacheRead','缓存读取','#1eac89'],
+      ['cacheWrite','缓存写入','#a68ae8'], ['output','输出','#eaa050']]
+    const runIssue = { 'missing-usage': '用量缺失', 'unconfirmed-route': '模型未确认', 'missing-child': '子会话缺失',
+      'missing-result': '工具结果缺失', 'unfinished-session': '会话未结束', 'unfinished-worker': '工作任务未结束',
+      'sequence-gap': '事件不连续', 'missing-sequence': '缺少事件序号', 'missing-log': '日志缺失',
+      'storage-error': '写入失败', 'invalid-event': '事件异常', disposed: '会话已释放', superseded: '任务已替换', 'unmatched-result': '工具结果未匹配' }
+
+    function runDetail(run) {
+      const total = run.tokens?.total
+      const billable = total - run.tokens?.output
+      const hit = billable > 0 ? (100 * run.tokens.cacheRead / billable).toFixed(1) + '%' : '—'
+      return h('article', { key: run.taskId, className: 'pane', 'aria-label': '运行详情' },
+        h('div', { className: 'row' }, h('small', null, new Date(run.started).toLocaleString('zh-CN')), h('small', null, '缓存命中率 ', hit)),
+        h('div', null, h('strong', { style: { fontSize: 26, letterSpacing: '-.5px' } }, runCount(total)),
+          h('small', null, run.complete ? '  Tokens' : '  Tokens · 已观测')),
+        !run.complete && h('div', { className: 'warn' }, '记录不完整 · ', run.issues.map(k => Object.hasOwn(runIssue, k) ? runIssue[k] : k).join('、')),
+        h('div', { className: 'track', style: { height: 12, margin: '12px 0' } },
+          runBuckets.map(([key, label, color]) => h('span', { key, title: label + ' ' + runCount(run.tokens?.[key]),
+            style: { background: color, width: (total ? run.tokens[key] / total * 100 : 0) + '%' } }))),
+        h('div', { className: 'row' }, runBuckets.map(([key, label, color]) =>
+          h('div', { key }, h('small', null, h('span', { style: { color } }, '● '), label), h('div', null, runCount(run.tokens?.[key]))))),
+        h('div', { className: 'section' }, '模型用量'),
+        run.models.length ? run.models.map(m => h('div', { key: m.name, style: { marginBottom: 10 } },
+          h('div', { className: 'row' }, h('span', null, m.name), h('small', null, m.calls, ' 次 · ', runCount(m.tokens))),
+          h('div', { className: 'track' }, h('span', { style: { background: '#508dea', width: (total ? 100 * m.tokens / total : 0) + '%' } }))))
+          : h('small', null, '暂无模型记录'),
+        h('div', { className: 'section' }, '会话明细 · ', run.sessions.length),
+        run.sessions.map((s, i) => h('details', { key: i },
+          h('summary', null, s.role === 'root' ? '主会话' : s.role === 'worker' ? '工作会话' : '子代理',
+            ' · ', s.role === 'worker' ? s.task : s.preset, ' · ', s.status, ' · ', runCount(s.tokens), ' Tokens'),
+          h('small', null, s.id), h('div', null, s.calls, ' 次模型调用 · ', s.retries, ' 次重试 · ', s.tools.length, ' 次工具调用'),
+          s.skills.length > 0 && h('div', null, '技能 · ', s.skills.join('、')),
+          s.tools.length > 0 && h('div', null, '工具 · ', s.tools.map((tool, j) => h('span', { key: j,
+            className: tool.outcome === 'ok' ? '' : 'warn' }, j ? '、' : '', tool.name, tool.outcome === 'ok' ? '' : tool.outcome === 'failed' ? '（失败）' : '（未知）'))),
+          s.verification.length > 0 && h('div', null, '验证 · ', s.verification.join(' / ')),
+          s.closeout.length > 0 && h('div', null, '收尾 · ', s.closeout.join(' / ')))),
+        h('small', null, '运行 ID · ', run.taskId))
+    }
+
+    function RunLedger({ sessionId }) {
+      const [opened, setOpened] = React.useState(null)
+      const [selected, select] = React.useState('')
+      const [local, setLocal] = React.useState(false)
+      const [version, refresh] = React.useState(0)
+      const [data, setData] = React.useState(null)
+      const open = !!sessionId && opened === sessionId
+      React.useEffect(() => {
+        if (!open) { setOpened(null); return }
+        let alive = true
+        setData(null)
+        fetch(BASE + '/runs?session=' + encodeURIComponent(sessionId), { credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.timeout(10000) })
+          .then(async response => {
+            const payload = await response.json()
+            if (!response.ok || !Array.isArray(payload.runs)) throw Error(payload.reason || '读取失败')
+            if (alive) setData(payload)
+          }).catch(() => { if (alive) setData({ error: true }) })
+        return () => { alive = false }
+      }, [sessionId, open, version])
+      if (!sessionId) return null
+      const trigger = h('button', { type: 'button', 'aria-haspopup': 'dialog', 'aria-expanded': open,
+        onClick: () => { select(''); setLocal(false); setData(null); setOpened(sessionId) },
+        style: { display: 'inline-flex', alignItems: 'center', gap: 4, whiteSpace: 'nowrap', cursor: 'pointer',
+          color: 'var(--dsw-alias-label-tertiary)', background: 'transparent', border: 0, padding: '0 3px', fontSize: 12, height: 22 } },
+        h('svg', { width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.4,
+          strokeLinecap: 'round', 'aria-hidden': true }, h('rect', { x: 1.5, y: 1.5, width: 13, height: 13, rx: 3 }),
+          h('path', { d: 'M5 11V8m3 3V5m3 6V7' })), '运行账本')
+      if (!open) return trigger
+      const runs = (data?.runs || []).filter(r => !local || r.sessions.some(s => s.id === sessionId))
+      const current = runs.find(r => r.taskId === selected) || runs[0]
+      const max = runs.reduce((n, r) => Math.max(n, r.tokens?.total || 0), 1)
+      const scope = (value, label) => h('button', { type: 'button', 'aria-pressed': value === local,
+        onClick: () => { setLocal(value); select('') } }, label)
+      return h(React.Fragment, null, trigger, h(Modal, { open: true, title: '运行账本', closeLabel: '关闭', className: 'ps-run-modal', contentClassName: 'ps-run-content',
+        onClose: () => setOpened(null) },
+        h('div', { className: 'ps-runs' }, h('style', null, ledgerCss),
+          h('div', { className: 'row' },
+            h('div', { className: 'row' }, scope(false, '工作区'), scope(true, '当前会话'), data?.runs && h('small', null, runs.length, ' 次运行')),
+            h('button', { type: 'button', onClick: () => refresh(v => v + 1) }, '刷新')),
+          data?.unreadable > 0 && h('p', { className: 'warn' }, '已跳过 ', data.unreadable, ' 条无法读取的记录'),
+          !data ? h('p', { role: 'status' }, '正在读取运行账本…') : data.error ? h('p', { role: 'alert' }, '读取失败，请刷新重试。')
+            : !current ? h('p', null, local ? '当前会话暂无运行记录。' : '此工作区暂无运行记录。使用 /pstack 后将自动记录。')
+            : h('div', { className: 'split' },
+              h('nav', { className: 'pane', 'aria-label': '运行历史' }, runs.map(r =>
+                h('button', { key: r.taskId, type: 'button', className: 'entry', title: r.taskId,
+                  'aria-pressed': r === current, onClick: () => select(r.taskId) },
+                  h('div', { className: 'row' }, h('small', null, runDate(r.started)), !r.complete && h('small', { className: 'warn' }, '不完整')),
+                  h('strong', null, runCount(r.tokens?.total)), ' Tokens',
+                  h('div', { className: 'track' }, h('span', { style: { background: '#1eac89', width: (100 * (r.tokens?.total || 0) / max) + '%' } })),
+                  h('small', null, r.taskId.slice(0, 8), ' · ', r.sessions.length, ' 个会话')))), runDetail(current)))))
     }
 
     let workspace
@@ -2471,6 +2602,8 @@ window.__ModuleLoader__.load({
           return item.intent?.kind === 'approval' && item.id.startsWith('pstack-approval-') ? { pending, item } : null
         },
       }, PstackApproval)
+      seat('conversation.session.header.actions',
+        { name: 'conversation.session.header.actions', id: 'pstack-run-ledger', order: -9 }, RunLedger)
       // First cell of the composer tool row: the round mark sits at the very
       // left of the input, where the eye already is while typing.
       seat('conversation.input.left',

@@ -149,6 +149,14 @@ function loadClient({ gate = 'gated', host = {}, notes = new Map(), withEffect =
     },
     console: { info: () => {}, error: (...args) => { host.consoleErrors = [...(host.consoleErrors ?? []), args] }, warn: () => {} },
     fetch: async (url, options) => {
+      if (String(url).endsWith('/runs/clear')) {
+        host.cleared = options
+        return { ok: true, json: async () => ({ ok: true, removed: 3, failed: 0 }) }
+      }
+      if (String(url).includes('/runs?')) {
+        host.runReads = (host.runReads || 0) + 1
+        return { ok: true, json: async () => ({ runs: host.runs }) }
+      }
       if (String(url).includes('/mode?') && host.modeResponse) return host.modeResponse()
       if (String(url).includes('/goals?')) {
         if (host.rejectGoals) return { ok: false, status: 503, json: async () => ({ reason: 'transient goals failure' }) }
@@ -323,6 +331,29 @@ const composerUsageRegistration = registrations.find(entry =>
   entry.spec.name === 'conversation.composer.dock' && entry.spec.id === 'usage')
 if (!composerUsageRegistration) failures.push('no registration for the composer usage cell')
 else if (composerUsageRegistration.spec.priority !== -1) failures.push('composer usage cell must shadow the built-in usage pill')
+
+{
+  const session = id => ({ id, role: 'root', tools: [], skills: [], verification: [], closeout: [], retries: 0 })
+  const host = { runs: ['other', 'here'].map(id => ({ taskId: id, started: 1700000000000, sessions: [session(id)],
+    complete: id === 'other', issues: ['missing-usage'], models: [], tokens: { total: 1234, input: 234, output: 0, cacheRead: 1000, cacheWrite: 0 } })) }
+  const instance = loadClient({ host })
+  const { spec, component } = instance.registrations.find(r => r.spec.id === 'pstack-run-ledger')
+  if (spec.name !== 'conversation.session.header.actions' || spec.order !== -9) failures.push('ledger placement')
+  const draw = (sessionId = 'here') => instance.render(component, { sessionId })
+  const nodes = n => !n || typeof n !== 'object' ? [] : Array.isArray(n) ? n.flatMap(nodes) : [n, ...n.children.flatMap(nodes)]
+  const click = label => nodes(draw()).find(n => n.type === 'button' && n.children.includes(label)).props.onClick()
+  click('运行账本')
+  if (host.runReads) failures.push('ledger read while closed')
+  draw(); await instance.settle()
+  if (!JSON.stringify(draw()).includes('1,234')) failures.push('ledger totals')
+  click('当前会话')
+  if (!JSON.stringify(draw()).includes('用量缺失') || JSON.stringify(draw()).includes('"other"')) failures.push('ledger scope')
+  host.runs = []
+  click('刷新'); draw(); await instance.settle()
+  if (!JSON.stringify(draw()).includes('当前会话暂无')) failures.push('empty ledger')
+  if (draw('next').props['aria-expanded'] !== false) failures.push('ledger leaked into next session')
+  instance.unmount()
+}
 
 // The replacement todo dock follows native layout while retaining idle semantics.
 {
@@ -1437,9 +1468,14 @@ if (card !== undefined) {
   const automatic = nodes(renderCard(), node => node.props?.['aria-label'] === '自动授权子模型')[0]
   if (!automatic?.props.checked) failures.push('automatic host model authorization is not on by default')
   automatic.props.onChange({ target: { checked: false } })
-  const ledger = nodes(renderCard(), node => node.props?.['aria-label'] === '运行账本')[0]
-  if (!ledger?.props.checked) failures.push('run ledger is not on by default')
-  ledger.props.onChange({ target: { checked: false } })
+  const ledgerButton = label => nodes(renderCard(), n => n.type === 'button' && n.children.includes(label))[0]
+  ledgerButton('清除账本').props.onClick()
+  ledgerButton('取消').props.onClick()
+  if (host.cleared) failures.push('cancelled clear deleted runs')
+  ledgerButton('清除账本').props.onClick()
+  await ledgerButton('确认清除全部记录').props.onClick()
+  if (host.cleared?.method !== 'POST' || host.cleared.headers['x-pstack-action'] !== 'clear-all-runs' ||
+    !JSON.stringify(renderCard()).includes('已清除 3 条记录')) failures.push('ledger clear did not confirm deletion')
   const confirmation = nodes(renderCard(), node => node.props?.['aria-label'] === '选定方案后继续')[0]
   confirmation.props.onChange({ target: { checked: true } })
   nodes(renderCard(), node => node.type === 'button' && node.children.includes('保存设置'))[0].props.onClick()
@@ -1447,7 +1483,7 @@ if (card !== undefined) {
   if (host.savedConfig?.discussionAgents !== 5 || host.savedConfig?.humanConfirmation !== true || host.savedConfig?.verificationCli !== '') failures.push('reorganized settings lost edited values on save')
   if (host.savedConfig?.cliPaths?.codex !== '/fixture/codex') failures.push('closed CLI disclosure lost its path on save')
   if (host.savedConfig?.autoAuthorizeModels !== false) failures.push('automatic authorization opt-out was not saved')
-  if (host.savedConfig?.runLedger !== false) failures.push('run ledger opt-out was not saved')
+  if ('runLedger' in host.savedConfig) failures.push('obsolete ledger setting submitted')
   const timeout = nodes(renderCard(), node => node.props?.['aria-label'] === '评审超时秒数')[0]
   if (timeout?.props.value !== 600 || timeout.props.min !== 30 || timeout.props.max !== 1800) failures.push('review timeout control does not expose the default and bounds')
   timeout.props.onChange({ target: { value: '900' } })

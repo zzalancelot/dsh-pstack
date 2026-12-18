@@ -96,7 +96,7 @@ test('missing observations, shutdown and reload leave independent incomplete rec
   assert.equal(f.cli('show', 'bad').status, 1)
 })
 
-test('failed writes recover, retention is bounded and disabling recording leaves no file', async t => {
+test('failed writes recover and retention is bounded', async t => {
   const f = await fixture(t)
   await writeFile(f.root, 'blocked')
   const { ledger, start, emit } = f.open({ keep: 2 })
@@ -111,12 +111,6 @@ test('failed writes recover, retention is bounded and disabling recording leaves
     start(key)
     await ledger.flush()
   }
-  const off = f.open({ runLedger: false })
-  off.start('disabled')
-  await off.ledger.flush()
-  const envOff = f.open({ enabled: false })
-  envOff.start('disabled-by-env')
-  await envOff.ledger.flush()
   assert.equal((await readdir(f.dir)).length, 2)
   assert.deepEqual((await readdir(f.dir)).sort(), ['second.json', 'third.json'])
 })
@@ -173,4 +167,92 @@ test('native prunes preserve event continuity without recording phantom results'
   const run = await f.read('pruned')
   assert.deepEqual(run.issues, [])
   assert.deepEqual(run.sessions[0].tools, [{ ...step, name: 'read', outcome: 'ok' }])
+})
+
+test('ledger API uses the host workspace and skips broken records without exposing arbitrary fields', async t => {
+  const { registerConfigRoute } = await import('../lib/settings-route.mjs')
+  const f = await fixture(t)
+  const saved = process.env.PSTACK_RUNS_ROOT
+  process.env.PSTACK_RUNS_ROOT = f.root
+  t.after(() => {
+    if (saved === undefined) delete process.env.PSTACK_RUNS_ROOT
+    else process.env.PSTACK_RUNS_ROOT = saved
+  })
+  let handler
+  const services = {
+    sessions: { get: key => key === 'root' ? f.session : undefined },
+    workingDirectory: { get: session => session === f.session ? f.cwd : undefined },
+    webServer: { register: spec => { assert.equal(spec.auth, 'required'); handler = spec.handler } },
+  }
+  const { ledger, start, emit } = f.open()
+  registerConfigRoute({ get: key => services[key], effect() {} }, {}, null, { flushRuns: ledger.flush })
+  const get = async (session, method = 'GET') => {
+    let status, body
+    await handler({ url: '/api/dsh-pstack/runs?cwd=/tmp&session=' + session, method },
+      { writeHead(code) { status = code }, end(payload) { body = JSON.parse(payload) } })
+    return { status, body }
+  }
+  assert.equal((await get('../')).status, 400)
+  assert.equal((await get('missing')).status, 404)
+  assert.equal((await get('root', 'POST')).status, 405)
+  assert.deepEqual((await get('root')).body.runs, [])
+  start('first')
+  emit('assistant/message', message(20))
+  emit('turn/end', { reason: { kind: 'completed' } })
+  await ledger.flush()
+  const record = await f.read('first')
+  record.sessions[0].calls[0].secret = 'SECRET'
+  await writeFile(join(f.dir, 'first.json'), JSON.stringify(record))
+  await writeFile(join(f.dir, 'bad.json'), '{')
+  start('second')
+  const { status, body } = await get('root')
+  assert.equal(status, 200)
+  assert.equal(body.unreadable, 1)
+  assert.equal(body.runs.length, 2)
+  assert.equal(body.runs.find(r => r.taskId === 'second').tokens, null)
+  const first = body.runs.find(r => r.taskId === 'first')
+  assert.deepEqual(first.tokens, record.tokens)
+  assert.equal(first.models[0].tokens, first.tokens.total)
+  assert.equal(first.sessions[0].tokens, first.tokens.total)
+  assert.doesNotMatch(JSON.stringify(body), /SECRET/)
+})
+
+test('confirmed global clear serializes with pending saves and preserves new runs and exports', async t => {
+  const { registerConfigRoute } = await import('../lib/settings-route.mjs')
+  const f = await fixture(t)
+  const { ledger, start, emit } = f.open()
+  const peer = { id: 'peer', snapshotEvents: () => [] }
+  const peerCwd = join(f.cwd, 'other')
+  ledger.start(peer, peerCwd, 'peer-task', [])
+  start('old')
+  emit('assistant/message', message(12))
+  await ledger.flush()
+  assert.equal(f.cli('export', 'old').status, 0)
+  const exportPath = join(f.cwd, '.pstack/runs/old.json')
+  const original = await readFile(exportPath, 'utf8')
+  await writeFile(join(f.dir, 'unrelated.json'), '{}')
+  const server = { register(spec) { this.handler = spec.handler } }
+  registerConfigRoute({ get: key => key === 'webServer' ? server : undefined, effect() {} }, {}, null,
+    { clearRuns: ledger.clear })
+  const clear = async (method, headers) => {
+    let status, body
+    await server.handler({ url: '/api/dsh-pstack/runs/clear', method, headers },
+      { writeHead(code) { status = code }, end(payload) { body = JSON.parse(payload) } })
+    return { status, body }
+  }
+  const headers = { 'x-pstack-action': 'clear-all-runs' }
+  assert.equal((await clear('GET', headers)).status, 405)
+  assert.equal((await clear('POST', {})).status, 403)
+  assert.equal((await clear('POST', { ...headers, 'sec-fetch-site': 'cross-site' })).status, 403)
+  emit('assistant/message', message(15))
+  const result = clear('POST', headers)
+  start('new')
+  assert.deepEqual(await result, { status: 200, body: { ok: true, removed: 2, failed: 0 } })
+  ledger.event(peer, { type: 'turn/end', data: { reason: { kind: 'completed' } }, seq: 0 })
+  await ledger.flush()
+  assert.deepEqual(await readdir(runDirectory(peerCwd, f.root)), [])
+  assert.deepEqual((await readdir(f.dir)).sort(), ['new.json', 'unrelated.json'])
+  assert.equal(await readFile(exportPath, 'utf8'), original)
+  assert.equal((await clear('POST', headers)).body.removed, 1)
+  assert.equal((await clear('POST', headers)).body.removed, 0)
 })

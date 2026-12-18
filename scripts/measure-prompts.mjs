@@ -15,6 +15,7 @@ import { createReviewDiagnostics } from '../lib/review-diagnostics.mjs'
 import { REVIEW_POLICY } from '../lib/verification.mjs'
 
 const cwd = await mkdtemp(join(tmpdir(), 'pstack-measure-'))
+process.env.PSTACK_RUNS_ROOT = join(cwd, 'runs')
 const samples = {}
 const routes = ['demo/code', 'demo/review', 'other/fast']
 const configured = {
@@ -24,7 +25,7 @@ const configured = {
 }
 async function measure(config, profile) {
   const hooks = new Map(), definitions = new Map()
-  const settings = normalizeConfig({ ...config, runLedger: false })
+  const settings = normalizeConfig(config)
   const signal = new AbortController().signal
   const session = id => ({ id, header: { cwd }, snapshotEvents: () => [], append() {},
     deriveMessages: () => [{ source: { kind: 'skill-invocation', name: 'pstack' } }] })

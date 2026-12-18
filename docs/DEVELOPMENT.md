@@ -227,9 +227,9 @@ The reader prints aggregate numbers only. Each snapshot starts independently at 
 
 ## Run ledger
 
-Each coordinator task started by the session runtime gets one v1 JSON file under `$DSH_HOME/pstack/runs/<sha256(canonical workspace)>/<taskId>.json` (default home `~/.dsh`). Set `PSTACK_RUNS_ROOT` to replace the runs directory for both plugin and CLI, `PSTACK_RUNS_KEEP` to change the 30 most recently updated files per workspace, or `PSTACK_RUNS=0` to disable recording. Node tests require an explicit temporary root to record.
+Each coordinator task in an explicitly entered /pstack session (including aliases) gets one v1 JSON file under `$DSH_HOME/pstack/runs/<sha256(canonical workspace)>/<taskId>.json` (default home `~/.dsh`). Set `PSTACK_RUNS_ROOT` to replace the runs directory for both plugin and CLI and `PSTACK_RUNS_KEEP` to change the 30 most recently updated files per workspace. Node tests require an explicit temporary root to record.
 
-The plugin settings expose this as a developer option (`runLedger`, default on). Turning it off stops new ledger writes; `PSTACK_RUNS=0` remains an environment-level override.
+The ledger automatically tracks these runs and their descendants. Ordinary conversations in always mode are excluded. Confirming Clear Ledger in plugin settings removes ledger records across all local workspaces. Existing tasks continue without repopulating the ledger. New runs are recorded normally. Exported copies and session history remain intact.
 
 From this checkout use `npm run runs -- list`, `show ID`, `diff OLD NEW` or `export ID` with the same prefix. For other workspaces run `node /path/to/dsh-pstack/scripts/pstack-runs.mjs list` from the workspace root. Only export writes a copy to `.pstack/runs/ID.json`. Review session and model identifiers before sharing.
 
