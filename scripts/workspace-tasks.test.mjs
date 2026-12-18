@@ -3832,3 +3832,14 @@ test('Full re-registering scopes wakes a parked peer coordinator waiting on the 
 
   assert.equal(await awaitStatus(bFile, wideB.id, 'running'), 'running')
 })
+
+test('Full BLOCKED evidence survives unavailable pools and is not a delivery', async t => {
+  const f = await fullFixture(t), a = await f.start('Linux package')
+  await f.plan(a, 'src', { resourcePools: [{ name: 'board', candidates: ['arm32'] }] })
+  await f.work(a, { action: 'report', verdict: 'BLOCKED', evidence: 'No target runtime' })
+  f.stop(a); await f.sync()
+  const goal = (await f.view()).goals[0]
+  assert.equal(goal.status, 'blocked')
+  assert.equal(goal.tasks[0].error, 'No target runtime')
+  assert.equal(goal.tasks[0].verdict, 'BLOCKED')
+})
