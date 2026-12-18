@@ -3887,3 +3887,9 @@ test('Full missing required capability rejects the whole intake before launch', 
   await assert.rejects(f.dispatch('inventory', { requiredCapabilities: ['remoteInventory'] }), /PSTACK_CAPABILITY_MISSING/)
   assert.equal(f.view().goals?.length ?? 0, 0)
 })
+
+test('Full isolated verification needs neither a dummy scope nor a pool', async t => {
+  const f = await fullFixture(t)
+  const task = await f.start('inspect')
+  await f.finish(task)
+})
