@@ -1510,7 +1510,7 @@ window.__ModuleLoader__.load({
     }
 
     let workspace
-    const goalLabels = { dispatched: '已派发', developing: '执行中', approval: '阻塞 · 待审批', repair: '修复中', acceptance: '整体验收',
+    const goalLabels = { paused: '已暂停', dispatched: '已派发', developing: '执行中', approval: '阻塞 · 待审批', repair: '修复中', acceptance: '整体验收',
       waiting: '等待输入', verified: '验收通过', cancelled: '已取消', design: '方案设计', implementation: '已授权执行',
       resources: '资源排队', parked: '已挂起', completed: '已结束', queued: '排队中', starting: '启动中', failed: '执行失败', reported: '已报告' }
 
@@ -1650,7 +1650,7 @@ window.__ModuleLoader__.load({
       }
       return h('section', { 'aria-label': '任务中心', style: { padding: 8, whiteSpace: 'normal', overflowWrap: 'anywhere', lineHeight: 1.55 } },
         h('strong', null, '任务与审批中心 · ' + goals.length),
-        h('div', null, ...Object.entries({ all: '全部', approval: '阻塞（待审批）', failed: '执行失败', verified: '验收通过' }).map(([key, label]) =>
+        h('div', null, ...Object.entries({ all: '全部', paused: '已暂停', approval: '阻塞（待审批）', failed: '执行失败', verified: '验收通过' }).map(([key, label]) =>
           button(label, () => setFilter(key), key === filter))),
         (pollError || actionError) && h('div', { role: 'alert', style: { color: '#da7755' } }, pollError || actionError),
         ...goals.slice().reverse().filter(g => filter === 'all' || g.status === filter).map(g =>
@@ -1918,10 +1918,11 @@ window.__ModuleLoader__.load({
       // host needs to collapse its model picker to free up space.
       const markWidth = goalStatus ? Math.max(52, modeWidth) : modeWidth
       function goalSummary(width = Infinity) {
-        const { active, pending, failed, verified } = goalStatus
+        const { active, paused, pending, failed, verified } = goalStatus
         const short = width < 200
         return [
           width >= 175 && (busy ? '执行中' : '可接单'), '后台 ' + active,
+          paused && '已暂停 ' + paused,
           pending && (short ? '待批 ' : '待审批 ') + pending,
           failed && (short ? '失败 ' : '执行失败 ') + failed,
           (verified || width >= 270) && (short ? '通过 ' : '验收通过 ') + verified,
@@ -1980,6 +1981,7 @@ window.__ModuleLoader__.load({
     }
 
     const COLLAB_STATUS = {
+      paused: '已暂停', parked: '已挂起',
       queued: '排队中', starting: '启动中', cancelling: '停止中', waiting: '等待输入', failed: '失败', running: '执行中', pending: '等待启动', completed: '已完成', cancelled: '已取消',
       error: '未完成', unknown: '状态待确认', 'awaiting-summary': '等待汇总',
       interrupted: '本轮已中断', exited: '已退出',
