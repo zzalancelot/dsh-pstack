@@ -4683,3 +4683,29 @@ test('Full L1 rejects a baseline captured only after an intervening edit', async
   assert.equal(goal.status, 'acceptance')
   assert.equal(goal.acceptanceProof, undefined)
 })
+
+test('Full evidence index replays only authorized original lines from the current delivery', async t => {
+  const f = await fullFixture(t)
+  const task = await f.start('inspect')
+  const session = f.agents.get(task.sessionId).session
+  session.append('tool/call', { callId: 'abc', name: 'read', arguments: '{"file_path":"a.js"}' })
+  session.append('tool/result', { message: { toolCallId: 'abc', content: [{ type: 'text', text: '3: first\n4: last' }] } })
+  const event = session.events.at(-1)
+  event.seq = session.events.length - 1
+  await f.finish(task)
+  const goal = (await f.view()).goals[0]
+  const review = await f.started(goal.tasks.at(-1))
+  const query = { action: 'evidence', taskId: task.id }
+  assert.deepEqual((await f.work(review, query)).evidence, [])
+  f.services.tools.getAll = () => [{ name: 'read' }]
+  await f.work(review, { action: 'capabilities', capability: 'filesystem.read' })
+  const [entry] = (await f.work(review, query)).evidence
+  assert.equal(entry.from, 3)
+  assert.equal(entry.to, 4)
+  query.evidenceId = entry.id
+  assert.equal((await f.work(review, { ...query, line: 4 })).text, '4: last')
+  await assert.rejects(f.work(review, { ...query, line: 5 }), /not captured/)
+  await assert.rejects(f.work(review, { ...query, taskId: 'unknown' }), /Unknown delivery/)
+  event.data.message.content[0].text = 'redacted'
+  await assert.rejects(f.work(review, query), /changed/)
+})
