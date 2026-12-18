@@ -3843,3 +3843,11 @@ test('Full BLOCKED evidence survives unavailable pools and is not a delivery', a
   assert.equal(goal.tasks[0].error, 'No target runtime')
   assert.equal(goal.tasks[0].verdict, 'BLOCKED')
 })
+
+test('Full optional pools accept an empty list and need no artificial lease', async t => {
+  const f = await fullFixture(t), a = await f.start('offline')
+  await f.plan(a, 'lib', { resourcePools: [] })
+  await f.plan(a, 'lib', { resourcePools: [{ name: 'optional', candidates: ['phone'] }] })
+  await f.finish(a)
+  assert.equal((await f.view()).goals[0].tasks[0].status, 'completed')
+})
