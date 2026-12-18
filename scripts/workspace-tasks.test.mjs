@@ -3884,8 +3884,13 @@ test('Full runtime checks bind evidence to host output and quote scripts inside 
   const proof = await check.execute(args, exec)
   assert.equal(proof.passed, true)
   assert.match(proof.outputHash, /^[a-f0-9]{64}$/)
-  assert.match(command, /PSTACK_TASK_TMP=.*PSTACK_TASK_BUILD=.*sh -eu -c/)
+  assert.match(command, /PSTACK_TASK_TMP=.*PSTACK_TASK_BUILD=.*bash -eu -o pipefail -c/)
   assert.ok(!command.includes(args.script))
+  output = 'exit=1 elapsed=1s\n' + 'log tail '.repeat(400) + '\nexit=0'
+  const masked = await check.execute(args, exec)
+  assert.equal(masked.passed, false)
+  assert.equal(masked.shellExitCode, 0)
+  assert.equal(masked.exitCode, 1)
   output = ''
   assert.equal((await check.execute(args, exec)).passed, false)
   await assert.rejects(f.work(a, { action: 'report', verdict: 'PASS', evidence: 'ready' }), /passing/)
