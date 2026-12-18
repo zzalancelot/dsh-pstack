@@ -12,9 +12,9 @@
     {
       "id": "pill-reinstall-mxsbg66x",
       "label": "重装",
-      "kind": "prompt",
-      "prompt": "请使用 plugin_manager 工具重装 DSH 插件 ds-harness-pstack：先 remove_bundle(target=\"ds-harness-pstack\")，再用 install_bundle(target=\"ds-harness-pstack@latest\") 安装 npm 最新版本。完成后确认 enabled 且 application=applied，并报告安装版本。不要修改仓库或做其他操作。",
-      "confirm": false
+      "kind": "command",
+      "confirm": true,
+      "command": "PROFILE=\"$HOME/.dsh/profiles/desktop\"; NODE=\"$HOME/.dsh/dsh-runtimes/dsh-primary-runtime/dependencies/node/bin/node\"; PNPM=\"$HOME/.dsh/dsh-runtimes/dsh-primary-runtime/dependencies/pnpm/bin/pnpm.cjs\"; cd \"$PROFILE\" && \"$NODE\" \"$PNPM\" remove ds-harness-pstack && \"$NODE\" \"$PNPM\" add \"link:/Users/zhaozian/code/dsh-plugin/dsh-pstack\" && echo \"本地分支版本: $(\"$NODE\" -p \"require('./node_modules/ds-harness-pstack/package.json').version\")\" && echo \"已重装本地分支；host 侧代码如有改动请重启 DSH，仅客户端改动刷新页面即可\""
     }
   ]
 }
