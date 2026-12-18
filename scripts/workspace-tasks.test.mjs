@@ -3967,6 +3967,8 @@ test('Full revision replaces obsolete commands and criteria while retaining the 
   const data = JSON.parse(await readFile(join(f.cwd, '.pstack/workspace-tasks/root.json'), 'utf8'))
   const replacement = data.tasks.find(t => t.id === next.id)
   assert.equal(replacement.prompt, 'offline only')
+  assert.equal(typeof replacement.capabilities.isolatedShell, 'boolean')
+  assert.equal(typeof data.tasks.at(-1).capabilities.remoteInventory, 'boolean')
   assert.deepEqual(replacement.criteria, ['local'])
   assert.doesNotMatch(data.tasks.at(-1).prompt, /obsolete|device/)
 })
