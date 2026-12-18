@@ -198,6 +198,8 @@ test('ledger API uses the host workspace and skips broken records without exposi
   assert.deepEqual((await get('root')).body.runs, [])
   start('first')
   emit('assistant/message', message(20))
+  ledger.workers([{ coordinatorTaskId: 'first', id: 'task-1', status: 'completed',
+    checks: [{ passed: true, durationMs: 45, output: 'SECRET' }] }])
   emit('turn/end', { reason: { kind: 'completed' } })
   await ledger.flush()
   const record = await f.read('first')
@@ -211,6 +213,7 @@ test('ledger API uses the host workspace and skips broken records without exposi
   assert.equal(body.runs.length, 2)
   assert.equal(body.runs.find(r => r.taskId === 'second').tokens, null)
   const first = body.runs.find(r => r.taskId === 'first')
+  assert.deepEqual(first.efficiency, [{ checks: 1, passed: 1, checkMs: 45, retries: 0, blocked: 0 }])
   assert.deepEqual(first.tokens, record.tokens)
   assert.equal(first.models[0].tokens, first.tokens.total)
   assert.equal(first.sessions[0].tokens, first.tokens.total)

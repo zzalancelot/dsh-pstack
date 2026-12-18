@@ -1115,6 +1115,13 @@ window.__ModuleLoader__.load({
             style: { background: color, width: (total ? run.tokens[key] / total * 100 : 0) + '%' } }))),
         h('div', { className: 'row' }, runBuckets.map(([key, label, color]) =>
           h('div', { key }, h('small', null, h('span', { style: { color } }, '● '), label), h('div', null, runCount(run.tokens?.[key]))))),
+        (() => {
+          const metrics = (run.history ?? [run]).flatMap(item => item.efficiency ?? [])
+          if (!metrics.length) return null
+          const sum = key => metrics.reduce((n, item) => n + item[key], 0)
+          return h('div', { className: 'section' }, '检查通过 ', sum('passed'), '/', sum('checks'),
+            ' · 累计 ', (sum('checkMs') / 1000).toFixed(1), ' 秒 · 重试 ', sum('retries'), ' · 阻塞 ', sum('blocked'))
+        })(),
         h('div', { className: 'section' }, '模型用量'),
         run.models.length ? run.models.map(m => h('div', { key: m.name, style: { marginBottom: 10 } },
           h('div', { className: 'row' }, h('span', null, m.name), h('small', null, m.calls, ' 次 · ', runCount(m.tokens))),
