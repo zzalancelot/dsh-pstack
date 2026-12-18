@@ -4738,3 +4738,41 @@ test('Full verification issues reopen read-only acceptance, preserve reports and
   assert.deepEqual(final.reportHistory.map(v => v.report.evidence), ['first','second'])
   assert.equal(final.report.version, 3)
 })
+
+test('Full enforces the per-stage model budget before another request and surfaces BLOCKED', async t => {
+  const f = await fullFixture(t)
+  f.settings.stageLimits.modelCalls = 1
+  const task = await f.start('inspect')
+  const agent = f.agents.get(task.sessionId)
+  agent.session.append('assistant/message', { usage: { totalTokens: 125 } })
+  const decision = await f.ctx.hooks.get('agent/pre-step')({ agent, turn: 1, step: 2 }, () => assert.fail('extra request'))
+  assert.equal(decision.kind, 'reject')
+  f.stop(task); await f.sync()
+  const done = (await f.view()).goals[0].tasks[0]
+  assert.equal(done.verdict, 'BLOCKED')
+  assert.equal(done.stageUsage.tokens, 125)
+  assert.match(done.error, /模型请求/)
+})
+
+test('Stage limits count original messages and stop repeated capability failures, with independent L2 and L3 budgets', async () => {
+  const { stageUsage, stopReason } = await import('../lib/stage-limits.mjs')
+  const { stageLimits } = normalizeConfig({})
+  const events = [{ type: 'assistant/message', data: { usage: { inputTokens: 10, cacheReadTokens: 30, outputTokens: 10 } } }]
+  const result = status => {
+    const callId = String(events.length)
+    events.push({ type: 'tool/call', data: { callId, name: 'pstack_work', arguments: '{"action":"capabilities","capability":"filesystem.read"}' } },
+      { type: 'tool/result', data: { message: { toolCallId: callId, content: [{ type: 'text', text: JSON.stringify({ status }) }] } } })
+  }
+  result('unavailable')
+  events.push({ ...events.at(-1), surfaceOp: { op: 'replace' } })
+  assert.equal(stopReason(stageUsage(events), {}, stageLimits), undefined)
+  result('unavailable')
+  assert.match(stopReason(stageUsage(events), {}, stageLimits), /filesystem.read/)
+  result('granted')
+  const usage = stageUsage(events)
+  assert.equal(usage.tokens, 50)
+  assert.equal(stopReason(usage, {}, stageLimits), undefined)
+  assert.match(stopReason(usage, { role: 'acceptance', acceptanceLevel: 'L2', executionTokens: 100 }, stageLimits), /50\/50/)
+  assert.match(stopReason(usage, { role: 'acceptance', acceptanceLevel: 'L3' }, { ...stageLimits, l3Tokens: 49 }), /50\/49/)
+  assert.match(stopReason(usage, {}, { ...stageLimits, toolCalls: 3 }), /工具调用/)
+})

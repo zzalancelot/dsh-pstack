@@ -317,6 +317,7 @@ window.__ModuleLoader__.load({
       efforts: { ...(config?.efforts ?? {}) }, cliPaths: { ...(config?.cliPaths ?? {}) },
       verificationModel: config?.verificationModel ?? '', verificationCli: config?.verificationCli ?? '', extraClis: config?.extraClis ?? '',
       collaboration: config?.collaboration ?? 'gated', humanConfirmation: config?.humanConfirmation === true,
+      stageLimits: { executionTokens: 0, l2Percent: 50, l3Tokens: 0, modelCalls: 64, toolCalls: 160, failures: 2, revisions: 2, ...config?.stageLimits },
       defaultTaskMode: config?.defaultTaskMode ?? 'standard',
       discussionAgents: config?.discussionAgents ?? 3, taskConcurrency: config?.taskConcurrency ?? 0,
     })
@@ -1014,6 +1015,14 @@ window.__ModuleLoader__.load({
         h('select', { style: { ...S.field, ...S.wide }, 'aria-label': '新会话默认模式', value: draft.defaultTaskMode ?? 'standard',
           onChange: event => setDraft({ ...draft, defaultTaskMode: event.target.value }) },
           h('option', { value: 'standard' }, 'Standard（默认）'), h('option', { value: 'full' }, 'Full 多会话任务模式')),
+        h('details', { style: { gridColumn: '1 / -1' } },
+          h('summary', { style: { cursor: 'pointer' } }, 'Full 阶段预算与止损'),
+          h('p', { style: S.muted }, '每个阶段在下一次模型请求前检查用量，包含缓存。0 表示不限，修订次数为 0 表示不允许修订。'),
+          ...[['executionTokens','执行 Token',1000000000],['l2Percent','L2 占执行 Token 的百分比',1000],['l3Tokens','L3 Token',1000000000],
+            ['modelCalls','模型请求次数',10000],['toolCalls','工具调用次数',100000],['failures','同一工具或能力连续失败次数',100],['revisions','验收报告修订次数',10]]
+            .map(([key, label, max]) => h('label', { key, style: { display: 'flex', justifyContent: 'space-between', margin: '6px 0' } }, label,
+              h('input', { type: 'number', min: 0, max, step: 1, style: { ...S.field, width: 110 }, value: draft.stageLimits?.[key] ?? 0,
+                onChange: event => setDraft({ ...draft, stageLimits: { ...draft.stageLimits, [key]: Number(event.target.value) } }) })))),
         h('div', { className: 'pstack-setting-label', style: S.name }, '并行工作会话上限'),
         h('select', { style: { ...S.field, ...S.wide }, 'aria-label': '并行工作会话上限', value: draft.taskConcurrency,
           onChange: event => setDraft({ ...draft, taskConcurrency: Number(event.target.value) }) },
