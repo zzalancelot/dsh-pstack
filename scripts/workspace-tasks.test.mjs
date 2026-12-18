@@ -3893,3 +3893,14 @@ test('Full isolated verification needs neither a dummy scope nor a pool', async 
   const task = await f.start('inspect')
   await f.finish(task)
 })
+
+test('Full checks reject missing manifests and reuse only requested current proof', async t => {
+  const f = await fullFixture(t)
+  const task = await f.start('proof')
+  const run = suite => f.definitions.get('pstack_check').definition.execute({ suite, reuse: true }, { agent: f.agents.get(task.sessionId) })
+  await assert.rejects(run('npm'), /PSTACK_NO_MANIFEST/)
+  await f.check(task)
+  assert.equal((await run('node')).reused, true)
+  await f.plan(task, 'src')
+  assert.equal((await run('node')).reused, undefined)
+})
