@@ -3862,7 +3862,10 @@ test('Full permits host inventory but neither remote execution nor unleased devi
   const f = await fullFixture(t), a = await f.start('inventory')
   const agent = f.agents.get(a.sessionId)
   const deny = name => f.tasks.full.denial({ agent, name }, agent.session)
-  assert.equal(deny('remote_list_hosts'), undefined)
+  for (const name of ['remote_list_hosts', 'remote_list_sessions', 'remote_read_session', 'remote_list_workspaces',
+    'remote_list_presets', 'remote_list_host_web_services', 'remote_get_operation']) assert.equal(deny(name), undefined)
+  for (const name of ['remote_send_message', 'remote_create_session', 'remote_download_file', 'remote_upload_file',
+    'remote_interrupt_session', 'remote_select_preset', 'remote_create_worktree']) assert.ok(deny(name))
   for (const name of ['remote_exec', 'bash', 'mobile_run_task', 'browser_click']) assert.ok(deny(name))
 })
 
