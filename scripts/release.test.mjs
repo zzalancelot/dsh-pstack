@@ -108,19 +108,29 @@ test('registry retries only accept identical bytes and select only the latest ch
     const code = `
       ${mockNpm}
       const data = ${JSON.stringify(hash === null ? null : data)}
-      globalThis.fetch = async () => data ? Response.json(data) : new Response(null, { status: 404 })
+      globalThis.fetch = async (url) => {
+        // Tarball downloads return the bytes this fixture packed locally.
+        if (String(url).includes('/-/')) return new Response('verified')
+        return data ? Response.json(data) : new Response(null, { status: 404 })
+      }
       await import('${script}')
     `
     return spawnSync(process.execPath, ['--input-type=module', '-e', code, 'fixture', action, release],
       { cwd, env: { ...env, PATH: cwd }, encoding: 'utf8' })
   }
   assert.match(run('publish', integrity, '0.70.2').stderr, /Never republish/)
-  assert.match(run('publish', 'wrong').stderr, /different bytes/)
+  // A version npm already serves is immutable: publish skips instead of
+  // uploading bytes the registry would reject, and the Release step reconciles
+  // the asset against npm.
+  const skip = run('publish', 'wrong')
+  assert.equal(skip.status, 0, skip.stderr)
+  assert.match(skip.stdout, /skipping publish/)
   const upload = run('publish', null)
   assert.equal(upload.status, 0, upload.stderr)
   assert.deepEqual(JSON.parse(upload.stdout).slice(0, 2), ['publish', './artifacts/ds-harness-pstack-0.70.3.tgz'])
-  assert.match(run('source', 'wrong').stderr, /different bytes/)
-  assert.match(run('source', 'wrong', '0.70.2').stderr, /different bytes/)
+  // Downloading cannot launder a mismatch: the fetched bytes must match npm.
+  assert.match(run('source', 'wrong').stderr, /Downloaded bytes differ/)
+  assert.match(run('source', 'wrong', '0.70.2').stderr, /immutable 0\.70\.2/)
   write('artifacts/notes.md', 'Existing release notes')
   const source = run('source', integrity)
   assert.equal(source.status, 0, source.stderr)

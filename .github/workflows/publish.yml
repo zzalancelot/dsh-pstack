@@ -93,7 +93,12 @@ jobs:
         with:
           name: verified-package
           path: artifacts
-      - run: node .github/release-package.mjs publish "${{ needs.verify.outputs.version }}"
+      - name: Publish to npm (OIDC trusted publishing, or NPM_TOKEN when configured)
+        env:
+          # Empty when the repository has no NPM_TOKEN secret; npm then relies on
+          # the OIDC identity from id-token: write.
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: node .github/release-package.mjs publish "${{ needs.verify.outputs.version }}"
 
   github-packages:
     name: Mirror npm to GitHub Packages
