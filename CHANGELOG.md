@@ -1,3 +1,18 @@
+## v0.70.3
+
+- fix: wake peer coordinators when a worker releases its grant (1a74c6c)
+- chore: update 2026-12-18 (c4f7cc6)
+- feat: add anti-starvation writer barrier to Full scheduler (86497b2)
+- chore: update 2026-12-18 (5739851)
+- test: isolate Git config and review cache key dir in tests (461c1c3)
+- chore: update 2026-12-18 (d5645da)
+- chore: update 2026-12-18 (59efe4e)
+- chore: update 2026-12-17 (04acfe3)
+
+Install / 安装  `ds-harness-pstack@0.70.3`
+
+[Full changelog](https://github.com/zzalancelot/dsh-pstack/compare/v0.70.2...v0.70.3)
+
 ## v0.70.2
 
 **Keep submitting requests while your AI agents work in parallel.**
