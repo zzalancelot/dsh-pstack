@@ -14,7 +14,8 @@ const report = JSON.parse(readFileSync('artifacts/github-package-report.json', '
 assert.equal(report.name, name)
 assert.equal(report.version, version)
 assert.equal(report.filename, 'zzalancelot-ds-harness-pstack-' + version + '.tgz')
-const path = 'artifacts/' + report.filename
+// npm parses "artifacts/name.tgz" as a GitHub owner/repository shorthand.
+const path = './artifacts/' + report.filename
 const hash = bytes => 'sha512-' + createHash('sha512').update(bytes).digest('base64')
 assert.equal(hash(readFileSync(path)), report.integrity, 'Scoped archive changed after verification')
 

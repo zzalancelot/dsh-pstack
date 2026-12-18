@@ -82,6 +82,19 @@ test('release Pill backfills once, waits for GitHub, then pushes a single atomic
   run({}, /没有新的提交/)
 })
 
+// Capture the exact tarball spec passed to npm without allowing a real upload.
+const mockNpm = `
+  import assert from 'node:assert/strict'
+  import cp from 'node:child_process'
+  import { syncBuiltinESMExports } from 'node:module'
+  cp.execFileSync = (cmd, args) => {
+    assert.equal(cmd, 'npm')
+    if (args[0] === '--version') return '11.6.2'
+    console.log(JSON.stringify(args))
+  }
+  syncBuiltinESMExports()
+`
+
 test('registry retries only accept identical bytes and select only the latest changelog section', t => {
   const { cwd, env, write, read } = fixture(t)
   mkdirSync(join(cwd, 'artifacts'))
@@ -92,12 +105,20 @@ test('registry retries only accept identical bytes and select only the latest ch
   const script = new URL('../.github/release-package.mjs', import.meta.url).href
   function run(action, hash, release = version) {
     const data = { name: 'ds-harness-pstack', version: release, dist: { integrity: hash } }
-    const code = 'globalThis.fetch = async () => Response.json(' + JSON.stringify(data) + '); await import("' + script + '")'
+    const code = `
+      ${mockNpm}
+      const data = ${JSON.stringify(hash === null ? null : data)}
+      globalThis.fetch = async () => data ? Response.json(data) : new Response(null, { status: 404 })
+      await import('${script}')
+    `
     return spawnSync(process.execPath, ['--input-type=module', '-e', code, 'fixture', action, release],
       { cwd, env: { ...env, PATH: cwd }, encoding: 'utf8' })
   }
   assert.match(run('publish', integrity, '0.70.2').stderr, /Never republish/)
   assert.match(run('publish', 'wrong').stderr, /different bytes/)
+  const upload = run('publish', null)
+  assert.equal(upload.status, 0, upload.stderr)
+  assert.deepEqual(JSON.parse(upload.stdout).slice(0, 2), ['publish', './artifacts/ds-harness-pstack-0.70.3.tgz'])
   assert.match(run('source', 'wrong').stderr, /different bytes/)
   assert.match(run('source', 'wrong', '0.70.2').stderr, /different bytes/)
   write('artifacts/notes.md', 'Existing release notes')
@@ -107,6 +128,7 @@ test('registry retries only accept identical bytes and select only the latest ch
   for (const action of ['publish', 'attach']) {
     const result = run(action, integrity)
     assert.equal(result.status, 0, result.stderr)
+    assert.doesNotMatch(result.stdout, /"publish"/)
   }
   assert.equal(read('artifacts/notes.md'), 'Changes\n')
 })
@@ -124,14 +146,7 @@ test('GitHub Packages mirror checks scoped bytes and never retries an ambiguous 
   const run = responses => {
     // Do not allow either registry access or a real npm process in this fixture.
     const code = `
-      import assert from 'node:assert/strict'
-      import cp from 'node:child_process'
-      import { syncBuiltinESMExports } from 'node:module'
-      cp.execFileSync = (cmd, args) => {
-        assert.equal(cmd, 'npm')
-        console.log(JSON.stringify(args))
-      }
-      syncBuiltinESMExports()
+      ${mockNpm}
       const queue = ${JSON.stringify(responses)}
       globalThis.fetch = async (url, options) => {
         assert.equal(url, 'https://npm.pkg.github.com/@zzalancelot%2fds-harness-pstack')
@@ -149,7 +164,7 @@ test('GitHub Packages mirror checks scoped bytes and never retries an ambiguous 
   const exists = { name, versions: { [version]: { name, version, dist: { integrity } } } }
   const create = run([404, exists])
   assert.equal(create.status, 0, create.stderr)
-  assert.match(create.stdout, /"publish","artifacts\/zzalancelot-ds-harness-pstack-0.70.2.tgz"/)
+  assert.deepEqual(JSON.parse(create.stdout.split('\n')[0]).slice(0, 2), ['publish', './artifacts/' + filename])
   assert.match(create.stdout, /--registry=https:\/\/npm.pkg.github.com/)
   assert.match(create.stdout, /--ignore-scripts/)
   assert.match(create.stdout, /--tag=latest/)

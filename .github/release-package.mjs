@@ -9,7 +9,8 @@ assert.match(version, /^\d+\.\d+\.\d+$/)
 assert.ok(['publish', 'attach', 'source'].includes(action))
 const name = 'ds-harness-pstack'
 const file = name + '-' + version + '.tgz'
-const path = 'artifacts/' + file
+// npm parses "artifacts/name.tgz" as a GitHub owner/repository shorthand.
+const path = './artifacts/' + file
 const registry = 'https://registry.npmjs.org/' + name
 const hash = data => 'sha512-' + createHash('sha512').update(data).digest('base64')
 const backfill = version === '0.70.2'
