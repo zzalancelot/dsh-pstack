@@ -80,6 +80,12 @@ Under “模型配置” (Model settings), expand “CLI 配置” for executabl
 
 “健康度检查” probes the currently selected roles, extra bindings, pools and the selected review model or CLI without saving the form. It shows green “都可用” or a red list of unavailable routes/CLIs. Each unique model gets a small live test request; CLIs must successfully start with `--version`. Unselected CLIs and inherited session routes are skipped. Changing selections clears the old result. This checks neither per-session child authorization nor CLI login status.
 
+### Child session optimization
+
+Click “子对话优化” to run one available agent from the saved strong pool. This consumes model tokens. The agent selects optional sections using pstack protocols, section descriptions, and names, lengths and topics from a sessionless host sample. Conflicting workflows yield to pstack. Task requirements and host permissions and safety rules remain in force. The last successful policy survives failures and is stored in `pstack/worker-optimization.json` under the DSH user directory.
+
+The policy applies to new Full worker and acceptance sessions. The first model request has no tools. After acknowledgment, a second request automatically restores the previously authorized tools. The extra request means net savings depend on prompt content and model caching.
+
 ### Five roles
 
 - `feature-refactoring`: development and refactoring.

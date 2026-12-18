@@ -185,6 +185,10 @@ function loadClient({ gate = 'gated', host = {}, notes = new Map(), withEffect =
         const cli = await (host.cliCheck?.(request) ?? { ...request, available: true, reviewSupported: request.id === 'codex' || request.id === 'cursor' })
         return { ok: true, json: async () => ({ ok: true, cli }) }
       }
+      if (String(url).endsWith('/optimize-workers')) {
+        host.optimized = options
+        return { ok: true, json: async () => ({ ok: true, route: 'pool/strong', count: 4 }) }
+      }
       if (String(url).endsWith('/recommend')) {
         host.recommendCalls = [...(host.recommendCalls ?? []), { method: options?.method, credentials: options?.credentials }]
         if (host.rejectRecommend) return { ok: false, status: 502, json: async () => ({ ok: false, reason: 'model unavailable' }) }
@@ -1508,6 +1512,9 @@ if (card !== undefined) {
   if (!automatic?.props.checked) failures.push('automatic host model authorization is not on by default')
   automatic.props.onChange({ target: { checked: false } })
   const ledgerButton = label => nodes(renderCard(), n => n.type === 'button' && n.children.includes(label))[0]
+  await ledgerButton('子对话优化').props.onClick()
+  if (host.optimized?.method !== 'POST' || host.optimized.headers['x-pstack-action'] !== 'optimize-workers' ||
+      !JSON.stringify(renderCard()).includes('pool/strong 已生成优化方案')) failures.push('worker optimization did not run')
   ledgerButton('清除账本').props.onClick()
   ledgerButton('取消').props.onClick()
   if (host.cleared) failures.push('cancelled clear deleted runs')

@@ -348,6 +348,19 @@ window.__ModuleLoader__.load({
         cliProbe.requests.clear()
       }, [])
       const [picker, setPicker] = React.useState({})
+      const [optimization, setOptimization] = React.useState({ phase: 'idle' })
+      async function optimizeWorkers() {
+        setOptimization({ phase: 'pending' })
+        try {
+          const response = await fetch(BASE + '/optimize-workers', { method: 'POST', credentials: 'same-origin',
+            headers: { 'x-pstack-action': 'optimize-workers' }, signal: AbortSignal.timeout(120000) })
+          const data = await response.json()
+          if (!response.ok || !data.ok) throw new Error(data.reason || '优化失败')
+          setOptimization({ phase: 'done', message: data.route + ' 已生成优化方案，选中 ' + data.count + ' 类提示。新子对话首步不加载工具。' })
+        } catch (error) {
+          setOptimization({ phase: 'error', message: '子对话优化失败，原配置不变。' + error.message })
+        }
+      }
       const [suggesting, setSuggesting] = React.useState(false)
       const [poolDialog, setPoolDialog] = React.useState(null)
       const [health, setHealth] = React.useState({ key: '', checking: false, result: null, error: '' })
@@ -1045,10 +1058,15 @@ window.__ModuleLoader__.load({
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginRight: 'auto' } },
           h('button', { type: 'button', style: S.ghost, disabled: health.checking, onClick: checkHealth,
             title: '检查当前选择，会消耗少量模型 Token。' }, health.checking ? '检查中…' : '健康度检查'),
+          h('button', { type: 'button', style: S.ghost, onClick: optimizeWorkers,
+            disabled: optimization.phase === 'pending' || save === 'saving',
+            title: '调用已保存的强池中的一个 Agent，压缩 Full 子对话启动提示词。首步隐藏工具，下一步自动执行。' },
+            optimization.phase === 'pending' ? '优化中…' : '子对话优化'),
+          optimization.message && h('span', { role: optimization.phase === 'error' ? 'alert' : 'status', style: S.muted }, optimization.message),
           healthResult || healthError ? h('span', { role: 'status', style: { fontSize: 13, overflowWrap: 'anywhere',
             color: healthResult?.available ? 'var(--dsw-alias-state-success-primary)' : 'var(--dsw-alias-state-error-primary)' } }, healthError || healthResult.message) : null),
 
-          h('span', { style: { ...S.muted, flexBasis: '100%', order: 3 } }, '健康度检查和推荐会消耗少量模型 Token。'),
+          h('span', { style: { ...S.muted, flexBasis: '100%', order: 3 } }, '健康度检查、推荐和子对话优化会消耗模型 Token。子对话优化使用已保存的强池。'),
           save === 'saved' && !dirty
             ? h('div', { style: { color: 'var(--dsw-alias-state-success-primary)', fontSize: 12 } }, '已保存')
             : null,
