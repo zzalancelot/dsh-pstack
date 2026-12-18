@@ -3932,3 +3932,16 @@ test('Full Linux fallback stops repeated empty discovery before another shell ca
   await assert.rejects(f.check(a), /PSTACK_EMPTY_SUITE/)
   assert.equal(calls, 2)
 })
+
+test('Full build runs in scratch with private Gradle state and no external network', async t => {
+  const f = await fullFixture(t), task = await f.start('build')
+  f.services.tools.execute = async request => {
+    const command = JSON.parse(request.calls[0].arguments).command
+    assert.match(command, /GRADLE_USER_HOME=.*PSTACK_TASK_BUILD.*GRADLE_RO_DEP_CACHE/s)
+    assert.match(command, /--unshare-net|deny network.*localhost/)
+    return { results: [{ result: { value: { exitCode: 0, stdout: { text: 'built' } } } }] }
+  }
+  const result = await f.definitions.get('pstack_check').definition.execute({ suite: 'build', script: 'make' },
+    { agent: f.agents.get(task.sessionId) })
+  assert.ok(result.passed)
+})
