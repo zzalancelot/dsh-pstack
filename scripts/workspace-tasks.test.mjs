@@ -3095,7 +3095,7 @@ test('Full stop-all retains the write lease until the edit drains and restores t
   assert.deepEqual(resumed.writeScopes, ['src'])
 })
 
-test('Full background workers reach acceptance without parent polling or a new user turn', { timeout: 10000 }, async t => {
+test('Full background workers reach acceptance without polling and notify the parent once after verification', { timeout: 10000 }, async t => {
   const f = await fullFixture(t)
   // Only observe the passive UI projection. No list, get, wait or sync operation.
   const observe = select => waitForFull(f, select)
@@ -3117,10 +3117,13 @@ test('Full background workers reach acceptance without parent polling or a new u
   await f.work(reviewer, { action: 'report', verdict: 'PASS', coverage: ['both modules'], evidence: 'integration' })
   finishChild(f, reviewer)
   end(reviewer)
-  const verified = await observe(g => g.status === 'verified' && g)
+  const verified = await observe(g => g.status === 'verified' && g.notified && g)
   assert.equal(verified.tasks.length, 3)
   assert.equal(f.calls.filter(([key]) => key === 'wait').length, 0)
-  assert.equal(f.calls.filter(([key, req]) => key === 'prompt' && req.sessionId === 'root').length, 0)
+  const prompts = f.calls.filter(([key, req]) => key === 'prompt' && req.sessionId === 'root')
+  assert.equal(prompts.length, 1)
+  assert.match(prompts[0][1].content[0].text, /"status":"verified"/)
+  assert.match(prompts[0][1].content[0].text, /integration/)
 })
 
 test('Full interrupted test cannot reuse earlier passing evidence', async t => {
@@ -4471,6 +4474,140 @@ test('Full skill delivery rejects a stale assignment and a changed skill policy'
   await f.work(task, { action: 'report', verdict: 'BLOCKED', evidence: 'ended' })
   done.resolve()
   await assert.rejects(pending, /Stale skill request/)
+})
+
+test('Full research inventory uses scoped read permissions, pages results and refuses stale evidence', async t => {
+  const f = await fullFixture(t)
+  await mkdir(join(f.cwd, 'lib'))
+  await writeFile(join(f.cwd, 'lib', 'a.test.js'), 'a')
+  await writeFile(join(f.cwd, 'lib', 'README'), 'b')
+  await mkdir(join(f.cwd, 'node_modules'))
+  await writeFile(join(f.cwd, 'node_modules', 'ignore.test.js'), 'ignore')
+  const task = await f.start('inventory', { taskType: 'research', constraints: ['全程只读'] })
+  const agent = f.agents.get(task.sessionId)
+  f.services.tools.getAll = () => [{ name: 'glob' }, { name: 'read' }]
+  f.services.tools.execute = () => assert.fail('must not launch bash')
+  const check = args => f.definitions.get('pstack_check').definition.execute({ suite: 'inventory', ...args }, { agent })
+  await assert.rejects(check(), /filesystem.read/)
+  assert.equal((await f.work(task, { action: 'capabilities', capability: 'filesystem.read' })).status, 'granted')
+  await assert.rejects(check({ script: 'false' }), /no script/)
+  await assert.rejects(check({ packagePath: f.cwd }), /exactly pstack_check/)
+  await assert.rejects(check({ target: f.cwd }), /exactly pstack_check/)
+  const result = await check()
+  const cached = await check()
+  assert.equal(cached.reused, true)
+  assert.notEqual(cached.id, result.id)
+  const stats = JSON.parse(result.output)
+  assert.equal(stats.lib, 2)
+  assert.equal(stats.tests, 1)
+  assert.deepEqual(stats.extensions, { '.js': 1, '(none)': 1 })
+  assert.equal(result.passed, true)
+  const large = 'a'.repeat(4096) + 'remaining'
+  const rendered = await f.ctx.hooks.get('tools/post-execute')({ agent, name: 'read' },
+    { content: [{ type: 'text', text: large }] }, async () => ({ kind: 'accept' }))
+  const message = rendered.content[0].text
+  assert.ok(!message.includes('remaining'))
+  const page = JSON.parse(message.match(/pstack_work (\{.+\})/)[1])
+  assert.match((await f.work(task, page)).text, /^remaining/)
+  await assert.rejects(f.work(task, { ...page, offset: -1 }), /unavailable/)
+  await writeFile(join(f.cwd, 'lib', 'README'), 'changed')
+  await assert.rejects(f.work(task, { action: 'report', verdict: 'PASS', evidence: 'old' }), /Current passing/)
+  await check()
+  await f.work(task, { action: 'report', verdict: 'PASS', evidence: 'fresh listing' })
+  f.stop(task)
+  await f.sync()
+  assert.equal((await f.tasks.get(f.root, task.id)).status, 'completed')
+})
+
+test('Full explicit dispatch blocks duplicate exploration and reports rejected delivery once to the parent', async t => {
+  const f = await fullFixture(t)
+  f.tasks.full.notice(f.root, [{ source: { kind: 'user' }, content: [{ type: 'text', text: '请创建一个子任务，对当前项目进行只读检查。' }] }])
+  assert.match(f.tasks.full.denial({ agent: f.root, name: 'glob' }, f.root.session), /Delegate/)
+  const task = await f.start('research', { taskType: 'research' })
+  const agent = f.agents.get(task.sessionId)
+  let ended = false
+  const receipt = await f.definitions.get('pstack_work').definition.execute(
+    { action: 'report', verdict: 'PASS', evidence: 'unverified' }, { agent, concludeTurn() { ended = true } })
+  assert.equal(receipt.accepted, false)
+  assert.equal(receipt.verdict, 'BLOCKED')
+  assert.match(receipt.reason, /Unregistered/)
+  assert.ok(ended)
+  agent.session.append('assistant/message', { message: { content: [{ type: 'text', text: 'PASS' }] } })
+  f.stop(task)
+  await f.sync()
+  await f.sync()
+  const result = await f.tasks.get(f.root, task.id)
+  assert.equal(result.status, 'failed')
+  assert.equal(result.verdict, 'BLOCKED')
+  assert.match((await f.tasks.output(f.root, { taskId: task.id })).text, /Delivery rejected/)
+  const notifications = f.calls.filter(([kind, req]) => kind === 'prompt' && req.sessionId === 'root')
+  assert.equal(notifications.length, 1)
+  const text = notifications[0][1].content[0].text
+  assert.match(text, /Delivery rejected/)
+  f.tasks.full.notice(f.root, [{ source: { kind: 'user' }, content: [{ type: 'text', text }] }])
+  assert.match(f.tasks.full.denial({ agent: f.root, name: 'pstack_task_create' }, f.root.session), /Summarize/)
+})
+
+test('Full revises legacy shell inference, enables terminal summaries and preserves explicit shell checks', async t => {
+  const { capabilityPlan } = await import('../lib/workspace-goals.mjs')
+  const f = await fullFixture(t)
+  const task = await f.start('files', { taskType: 'research', constraints: ['全程只读'], requiredCapabilities: ['isolatedShell'] })
+  await f.work(task, { action: 'report', verdict: 'BLOCKED', evidence: 'old task' })
+  f.states.get('root').running = true
+  f.stop(task)
+  await f.sync()
+  const path = join(f.cwd, '.pstack/workspace-tasks/root.json')
+  const saved = JSON.parse(await readFile(path, 'utf8'))
+  const [old] = saved.tasks
+  assert.deepEqual(old.inferredCapabilities, ['isolatedShell'])
+  old.requiredCapabilities = ['isolatedShell']
+  delete old.inferredCapabilities
+  delete saved.goals[0].notifyParent
+  const explicit = capabilityPlan({ ...saved.goals[0], original: '必须使用 Bash' }, old, 'worker')
+  assert.deepEqual(explicit.requiredCapabilities, ['isolatedShell'])
+  assert.equal(explicit.shellRequired, true)
+  await writeFile(path, JSON.stringify(saved))
+  const restored = f.make()
+  await restored.full.control('root', { action: 'revise', goalId: task.goalId, taskIds: [task.id], prompt: 'list files' })
+  const next = await f.started((await restored.full.center('root')).goals[0].tasks.at(-1), restored)
+  assert.equal(next.sessionId, task.sessionId)
+  const updated = JSON.parse(await readFile(path, 'utf8'))
+  assert.deepEqual(updated.tasks.at(-1).requiredCapabilities, [])
+  assert.deepEqual(updated.tasks.at(-1).inferredCapabilities, ['isolatedShell'])
+  assert.equal(updated.goals[0].notifyParent, true)
+})
+
+test('Full switches coordinator tools before capture and restores them at turn end', async t => {
+  const f = await fullFixture(t)
+  let allowed
+  f.root.ctx = { get: () => ({ restrict({ allow }) { allowed = allow; return () => { allowed = undefined } } }) }
+  const claim = text => f.ctx.hooks.get('agent/inbox/claimed')({ agent: f.root, message: {
+    source: { kind: 'user' }, content: [{ type: 'text', text }],
+  } })
+  claim('请创建一个子任务')
+  assert.deepEqual(allowed, ['pstack_task_create','pstack_task_control'])
+  assert.equal(f.tasks.full.phaseAllows(f.root.session, 'output'), false)
+  claim('[pstack-result] complete')
+  assert.deepEqual(allowed, ['pstack_task_status','pstack_task_output'])
+  f.tasks.full.observeIntake(f.root.session, { type: 'turn/end' })
+  assert.equal(allowed, undefined)
+  assert.equal(f.tasks.full.phaseAllows(f.root.session, 'create'), true)
+})
+
+test('Full accepts all passing stages only with complete coverage and current checks', async t => {
+  const f = await fullFixture(t)
+  const task = await f.start('research', { taskType: 'research', constraints: ['对当前项目执行只读检查'], criteria: ['A','B'] })
+  const check = await f.check(task)
+  const report = { action: 'report', verdict: 'PASS', evidence: 'checked', coverage: ['A'],
+    stages: ['A','B'].map(name => ({ name, verdict: 'PASS', evidence: 'verified', checkId: check.id })) }
+  await assert.rejects(f.work(task, report), /coverage/)
+  report.coverage.push('B')
+  report.stages[1].checkId = 'unknown'
+  await assert.rejects(f.work(task, report), /stage check/)
+  report.stages[1].checkId = check.id
+  await f.work(task, report)
+  f.stop(task); await f.sync()
+  assert.equal((await f.view()).goals[0].status, 'acceptance')
 })
 
 test('New session default does not override a persisted mode', async t => {
