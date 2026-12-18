@@ -1408,6 +1408,8 @@ window.__ModuleLoader__.load({
             (t.paused ? '已暂停' : ({ blocked: '已阻塞', issues: t.status === 'completed' ? '已完成 · 发现问题' : '发现问题', failed: '执行失败' }[t.outcome]) || goalLabels[t.status] || goalLabels[t.phase] || t.status)),
           h('div', { style: S.muted }, t.plan, ' ', t.progress || '', ' ', t.error || ''),
           t.role === 'acceptance' && h('div', null, '独立验收'),
+          t.taskType && h('div', { style: S.muted }, '任务类型 · ',
+            ({ development: '开发', test: '测试', review: '审查', research: '调研', diagnosis: '排查' })[t.taskType]),
           t.capabilities && h('div', { style: S.muted },
             '隔离执行 ', t.capabilities.isolatedShell ? '已检测到' : '不可用',
             ' · 远程主机列表 ', t.capabilities.remoteInventory ? '已注册' : '未检测到',

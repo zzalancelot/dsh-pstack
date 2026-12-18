@@ -3972,3 +3972,17 @@ test('Full revision replaces obsolete commands and criteria while retaining the 
   assert.deepEqual(replacement.criteria, ['local'])
   assert.doesNotMatch(data.tasks.at(-1).prompt, /obsolete|device/)
 })
+
+test('Full typed dispatch supports mixed work, revision inheritance and legacy defaults', async t => {
+  const f = await fullFixture(t)
+  const receipt = await f.dispatch('mixed', { tasks: [
+    { title: '测试新打出的 Linux 包', prompt: 'offline' },
+    { title: 'patch', prompt: 'fix' },
+    { title: 'read', prompt: 'inspect', taskType: 'research' },
+  ] })
+  assert.deepEqual(receipt.tasks.map(t => t.taskType), ['test','development','research'])
+  const a = await f.started(receipt.tasks[0])
+  await f.control(a.goalId, { action: 'revise', taskIds: [a.id], prompt: 'retest' })
+  assert.equal((await f.view()).goals[0].tasks.at(-1).taskType, 'test')
+  await assert.rejects(f.dispatch('bad type', { taskType: 'other' }), /Unknown taskType/)
+})
