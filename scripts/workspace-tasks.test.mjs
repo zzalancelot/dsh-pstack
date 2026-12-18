@@ -38,7 +38,8 @@ async function fixture(t, options = {}) {
   const controller = {
     async create(request) {
       calls.push(['create', request]); if (options.fail === 'session') throw new Error('session failed')
-      const sessionId = `child-${++count}`; agents.set(sessionId, { session: session(sessionId) }); states.set(sessionId, { running: true, queue: [], pendingInput: [] }); return { sessionId }
+      const sessionId = `child-${++count}`; agents.set(sessionId, { session: session(sessionId), inject() {},
+        ctx: { get: name => name === 'tools' ? { restrict: () => () => {} } : undefined } }); states.set(sessionId, { running: true, queue: [], pendingInput: [] }); return { sessionId }
     },
     async resolveAgent(id) { return agents.has(id) ? { agent: agents.get(id) } : { error: { message: 'session missing' } } },
     async prompt(request) { calls.push(['prompt', request]); if (options.fail === 'prompt') throw new Error('prompt rejected'); return { accepted: true } },
@@ -2715,6 +2716,14 @@ test('Full intake commits ten independent Lite jobs without waiting, deduplicate
 test('Full plans serialize cross-goal conflicts and resume on release, with independent acceptance and repair', async t => {
   const f = await fullFixture(t)
   const a = await f.start('A'), b = await f.start('B')
+  const agent = f.agents.get(a.sessionId)
+  agent.session.append('sandbox/mode', { mode: 'workspace-write' })
+  const mode = () => agent.session.events.findLast(e => e.type === 'sandbox/mode').data.mode
+  const filters = new Set()
+  agent.ctx = { get: name => name === 'tools' ? { restrict({ deny }) {
+    filters.add(deny)
+    return () => filters.delete(deny)
+  } } : undefined }
   await f.plan(a, 'src')
   assert.equal((await f.plan(b, 'src/a')).parked, 'resources')
   f.stop(b)
@@ -2724,6 +2733,9 @@ test('Full plans serialize cross-goal conflicts and resume on release, with inde
   const group = (await f.view()).goals[0]
   assert.equal(group.status, 'acceptance')
   const acceptance = await f.started(group.tasks.at(-1))
+  assert.equal(acceptance.sessionId, a.sessionId)
+  assert.equal(mode(), 'read-only')
+  assert.ok([...filters].some(d => d.includes('write')))
   const waiting = (await f.view()).goals[1].tasks[0]
   assert.equal(waiting.status, 'parked')
   assert.deepEqual(waiting.blockers, [acceptance.id])
@@ -2736,9 +2748,15 @@ test('Full plans serialize cross-goal conflicts and resume on release, with inde
   await f.control(b.goalId, { action: 'cancel-goal' })
   const repair = await f.started((await f.view()).goals[0].tasks.at(-1))
   assert.equal(repair.role, 'repair')
+  assert.equal(repair.sessionId, a.sessionId)
+  assert.equal(mode(), 'workspace-write')
+  assert.ok(![...filters].some(d => d.includes('write')))
+  assert.ok(f.tasks.writeDenial(agent.session, f.cwd, { path: 'src' }))
   await f.plan(repair, 'other')
   await f.finish(repair)
   const review = await f.started((await f.view()).goals[0].tasks.at(-1))
+  assert.equal(review.sessionId, a.sessionId)
+  assert.equal(mode(), 'read-only')
   await f.check(review)
   await f.work(review, { action: 'report', verdict: 'PASS', evidence: 'integration passed', coverage: ['integration passed'] })
   finishChild(f, review)
@@ -3094,6 +3112,7 @@ test('Full background workers reach acceptance without parent polling or a new u
     end(task)
   }
   const reviewer = await observe(g => g.tasks.find(t => t.role === 'acceptance' && t.status === 'running'))
+  assert.ok(workers.every(worker => worker.sessionId !== reviewer.sessionId))
   await f.check(reviewer)
   await f.work(reviewer, { action: 'report', verdict: 'PASS', coverage: ['both modules'], evidence: 'integration' })
   finishChild(f, reviewer)
@@ -4121,6 +4140,29 @@ test('Full command failures survive set +e, prefixed statuses and successful log
   assert.deepEqual(check.failures.map(c => c.exitCode), [1, 1, 255])
 })
 
+test('Full blocked acceptance retries in place and respects a later host restriction on repair', async t => {
+  const f = await fullFixture(t), task = await f.start('retry review')
+  const session = f.agents.get(task.sessionId).session
+  session.append('sandbox/mode', { mode: 'workspace-write' })
+  await f.plan(task, 'src')
+  await f.finish(task)
+  const latest = async () => f.started((await f.view()).goals[0].tasks.at(-1))
+  const review = await latest()
+  await f.work(review, { action: 'report', verdict: 'BLOCKED', evidence: 'offline' })
+  f.stop(review); await f.sync()
+  await f.control(task.goalId, { action: 'retry', taskId: review.id })
+  const retry = await latest()
+  assert.notEqual(retry.id, review.id)
+  assert.equal(retry.sessionId, task.sessionId)
+  session.append('sandbox/mode', { mode: 'read-only' })
+  await f.work(retry, { action: 'report', verdict: 'ISSUES', taskId: task.id, evidence: 'broken' })
+  f.stop(retry); await f.sync()
+  const repair = await latest()
+  assert.equal(repair.role, 'repair')
+  assert.equal(repair.sessionId, task.sessionId)
+  assert.equal(session.events.findLast(e => e.type === 'sandbox/mode').data.mode, 'read-only')
+})
+
 test('Full partial delivery binds passing stages to live proof and keeps blockers through acceptance', async t => {
   const f = await fullFixture(t), task = await f.start('测试 Linux 包')
   const check = await f.check(task)
@@ -4135,6 +4177,9 @@ test('Full partial delivery binds passing stages to live proof and keeps blocker
   assert.equal(goal.tasks[0].outcome, 'partial')
   assert.equal(goal.status, 'acceptance')
   const review = await f.started(goal.tasks.at(-1))
+  assert.equal(review.sessionId, task.sessionId)
+  assert.notEqual(review.id, task.id)
+  assert.equal(f.calls.filter(([kind]) => kind === 'create').length, 1)
   await f.check(review)
   await f.work(review, { action: 'report', verdict: 'PASS', evidence: 'confirmed scope', coverage: ['verified local results'] })
   finishChild(f, review); f.stop(review); await f.sync()
@@ -4177,11 +4222,11 @@ test('Full goals keep distinct session IDs across revisions and retries without 
   assert.equal(goals[1].tasks[0].report.verdict, 'BLOCKED')
   assert.equal(goals[1].tasks[2].report.verdict, 'PASS')
   const acceptance = await f.started(goals[1].tasks.at(-1))
-  assert.notEqual(acceptance.sessionId, b.sessionId)
+  assert.equal(acceptance.sessionId, b.sessionId)
   const restored = f.make()
   const after = await restored.full.center('root')
   assert.equal(after.goals[1].sessionId, b.sessionId)
-  assert.equal(restored.assignment(agent.session).taskId, next.id)
+  assert.equal(restored.assignment(agent.session).taskId, acceptance.id)
   assert.equal((await restored.output(f.root, { taskId: b.id })).text, 'first response')
   assert.equal((await restored.output(f.root, { taskId: retry.id })).text, 'second response')
 })
@@ -4334,7 +4379,7 @@ test('Full workers ask their own coordinator for one live skill category without
   const entry = (name, modelInvocable = true) => ({ name, provider: 'fixture', invocation: { modelInvocable },
     description: 'private summary', content: 'instructions for ' + name, resourceBase: { kind: 'directory', path: '/skills/' + name } })
   const pool = [entry('moli-websearch'), entry('moli-webfetch'), entry('office'), entry('private-web', false),
-    entry('excluded-web'), entry('pstack'), entry('review-security'), entry('custom-lint')]
+    entry('excluded-web'), entry('pstack'), entry('review', false), entry('review-bugbot'), entry('review-security'), entry('custom-lint')]
   const lookups = [], bodies = []
   f.services.skills = {
     async list({ scope, cwd }) {
@@ -4353,7 +4398,10 @@ test('Full workers ask their own coordinator for one live skill category without
   const user = { source: { kind: 'user' } }
   const next = async () => ({ kind: 'enter', messages: [catalog, user] })
   assert.deepEqual((await step({ agent: f.root }, next)).messages, [catalog, user])
-  for (let i = 0; i < 2; i++) assert.deepEqual((await step({ agent: child }, next)).messages, [user])
+  const first = await step({ agent: child }, next)
+  assert.equal(first.messages[0], user)
+  assert.equal(first.messages[1].source.summary, '子会话启动')
+  assert.deepEqual((await step({ agent: child }, next)).messages, [user])
   assert.equal(lookups.length, 0)
   const ask = capability => f.work(task, { action: 'skills', capability })
   const loaded = await ask('需要抓取网页')
@@ -4372,6 +4420,7 @@ test('Full workers ask their own coordinator for one live skill category without
   assert.deepEqual(await f.work(peer, { action: 'skills', capability: 'web' }), { status: 'unavailable' })
   await assert.rejects(ask(' '), /capability/)
   assert.equal(bodies.length, 2)
+  assert.deepEqual((await ask('review')).skills.map(s => s.name), ['review-bugbot', 'review-security'])
   assert.equal((await ask('custom-lint')).skills[0].name, 'custom-lint')
   const history = [{ role: 'tool', content: [{ type: 'text', text: JSON.stringify(loaded) }] }]
   child.session.deriveMessages = () => history

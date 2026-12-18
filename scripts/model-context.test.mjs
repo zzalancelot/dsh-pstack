@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile, readdir } from 'node:fs/promises'
-import { preflightNotice, reviewNotice } from '../lib/model-context.mjs'
+import { preflightNotice, workerPreflightNotice, reviewNotice } from '../lib/model-context.mjs'
 import { normalizeConfig, renderSettings } from '../lib/settings.mjs'
 
 test('the entry workflow still directs users to every bundled playbook and engineering skill', async () => {
@@ -160,4 +160,14 @@ test('integration briefing keeps latest proofs, earlier failures, exact criteria
   assert.equal(view.deliveries[1].checks[0].fingerprint, 'current')
   assert.equal(view.deliveries[1].checks[0].output, undefined)
   assert.equal(acceptanceContext('legacy'), 'legacy')
+})
+
+test('worker preflight keeps warnings without shipping routing tables or CLI paths', () => {
+  const result = { status: 'ready', entryAuthorization: { issues: [], routes: ['private'] },
+    pools: { strong: { status: 'available', selected: { path: '/private/bin' } } } }
+  assert.equal(workerPreflightNotice(result), '')
+  result.entryAuthorization.issues.push('needs consent')
+  result.pools.strong.status = 'blocked'
+  assert.equal(workerPreflightNotice(result), 'pstack preflight: needs consent | strong pool blocked')
+  assert.match(workerPreflightNotice({ status: 'degraded', message: 'missing role' }), /missing role/)
 })

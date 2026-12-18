@@ -1071,7 +1071,7 @@ window.__ModuleLoader__.load({
             title: '检查当前选择，会消耗少量模型 Token。' }, health.checking ? '检查中…' : '健康度检查'),
           h('button', { type: 'button', style: S.ghost, onClick: optimizeWorkers,
             disabled: optimization.phase === 'pending' || save === 'saving',
-            title: '调用已保存的强池中的一个 Agent，压缩 Full 子对话启动提示词。首步隐藏工具，下一步自动执行。' },
+            title: '基础裁剪和首步隐藏工具默认生效。点击后调用已保存强池中的一个 Agent，进一步精简新子对话。' },
             optimization.phase === 'pending' ? '优化中…' : '子对话优化'),
           optimization.message && h('span', { role: optimization.phase === 'error' ? 'alert' : 'status', style: S.muted }, optimization.message),
           healthResult || healthError ? h('span', { role: 'status', style: { fontSize: 13, overflowWrap: 'anywhere',
@@ -1565,7 +1565,7 @@ window.__ModuleLoader__.load({
           h('summary', { style: { cursor: 'pointer' } }, t.id + (t.title === goal.title ? '' : ' · ' + t.title) + ' · ' + t.mode + ' · ' +
             (awaiting ? goalLabels.approval : live && t.paused ? '已暂停' : ({ partial: '部分完成', issues: t.status === 'completed' ? '已完成 · 发现问题' : '执行失败 · 发现问题', failed: '执行失败' }[t.outcome]) || goalLabels[t.status] || goalLabels[t.phase] || t.status)),
           h('div', { style: S.muted }, t.plan, ' ', t.progress || '', ' ', t.error || ''),
-          t.role === 'acceptance' && h('div', null, '独立验收'),
+          t.role === 'acceptance' && h('div', null, t.sessionId && t.sessionId === goal.sessionId ? '同会话只读验收' : '独立验收'),
           t.report?.stages?.map(stage => h('div', { key: stage.name, style: S.muted },
             stage.name, ' · ', ({ PASS: '通过', BLOCKED: '未完成', ISSUES: '发现问题' })[stage.verdict], ' · ', stage.evidence)),
           t.remoteDiscovery && h('div', { style: S.muted }, '远程查询 · ',

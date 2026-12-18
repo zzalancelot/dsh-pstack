@@ -4,7 +4,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
-import { createWorkerOptimizer } from '../lib/worker-optimizer.mjs'
+import { createWorkerOptimizer, purgeRequested } from '../lib/worker-optimizer.mjs'
 import { registerConfigRoute } from '../lib/settings-route.mjs'
 
 async function fixture(t) {
@@ -127,7 +127,7 @@ test('installed DSH tool capture is empty on first step and respects prior denia
     agent.ctx.get('tools').restrict({ deny: ['write'] })
     const f = await fixture(t)
     const opt = createWorkerOptimizer(ctx, f.abort.signal, f.home)
-    opt.prepare(agent, { omit: ['dsh-purge'] })
+    opt.prepare(agent)
     assert.deepEqual(tools.getAll(agent), [])
     assert.equal(tools.getAll({}).length, 2)
     await opt.preStep({ agent }, async () => ({ kind: 'enter', messages: [] }))
@@ -166,16 +166,50 @@ test('installed DSH loop admits a tool-free worker request and continues automat
   const f = await fixture(t)
   const opt = createWorkerOptimizer(ctx, f.abort.signal, f.home)
   ctx.on('agent/pre-step', opt.preStep, { prepend: true })
-  ctx.systemPrompt.section({ name: 'dsh-purge', order: 50, text: 'unrelated instruction' })
+  ctx.on('system-prompt/assemble', async (_, context, next) => {
+    const assembly = await next()
+    return { ...assembly, sections: [...assembly.sections,
+      ...['dsh-purge', 'dsh-purge:capabilities', 'dsh-purge:post', 'computer-use:dsh-cua']
+        .map(name => ({ name, order: 50, text: 'unrelated instruction ' + name }))] }
+  }, { global: true, prepend: true })
   const memory = new ArraySessionData({ header: buildSessionHeader('worker-startup'), events: [], inheritedEventCount: 0 }, data)
   const handle = await ctx.agents.createFromData(memory, { mode: 'create', agentOptions: { provider: 'fixture', model: 'test' } })
   t.after(() => handle.dispose())
   const agent = handle.agent
-  opt.prepare(agent, { omit: ['dsh-purge'] })
+  opt.prepare(agent)
   agent.followup({ id: 'worker-input', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'Inspect' }] })
   await agent.whenIdle()
   assert.equal(requests.length, 2, JSON.stringify(agent.session.snapshotEvents().at(-1)))
   assert.equal(requests[0].tools?.length ?? 0, 0)
   assert.deepEqual(requests[1].tools.map(t => t.name), ['read'])
   assert.ok(!JSON.stringify(requests).includes('unrelated instruction'))
+})
+
+test('no saved plan needed for worker filtering and Full coordinator purge opt-in', async t => {
+  const f = await fixture(t)
+  let prompt = '不要注入 dsh-purge'
+  const parent = { snapshotEvents: () => [
+    { type: 'agent/inbox/spliced', data: { target: 'next-turn', inserted: [
+      { source: { kind: 'user' }, content: [{ type: 'text', text: prompt }] },
+    ] } }, { type: 'turn/start' },
+  ] }
+  const opt = createWorkerOptimizer(f.ctx, f.abort.signal, f.home, s => s === parent)
+  const session = { snapshotEvents: () => [{ type: 'turn/start' }] }
+  const sections = ['dsh-purge', 'dsh-purge:capabilities', 'dsh-purge:post', 'computer-use:dsh-cua',
+    'deployment:persona-prefix', 'host:security'].map(name => ({ name }))
+  const contexts = ['subagent:identity', 'sandbox:policy', 'approval:policy', 'working-directory:current'].map(name => ({ name }))
+  const run = s => f.hooks['system-prompt/assemble']({}, { session: s }, async () => ({ sections, contexts }))
+  opt.prepare({ session })
+  assert.deepEqual(await run(session), { sections: sections.slice(-1), contexts: contexts.slice(1) })
+  assert.deepEqual((await run(parent)).sections, sections.slice(3))
+  assert.deepEqual((await run({})).sections, sections)
+  prompt = '请启用 dsh-purge，检查目录'
+  assert.deepEqual((await run(parent)).sections, sections)
+  const prior = parent.snapshotEvents()
+  parent.snapshotEvents = () => [...prior, { type: 'turn/end' }, { type: 'turn/start' }]
+  assert.deepEqual((await run(parent)).sections, sections.slice(3))
+  opt.prepare({ session }, undefined, purgeRequested(prompt))
+  assert.deepEqual((await run(session)).sections, [...sections.slice(0, 3), sections.at(-1)])
+  assert.equal(purgeRequested('不要启用 dsh-purge'), false)
+  assert.equal(purgeRequested('分析 dsh-purge 提示词'), false)
 })

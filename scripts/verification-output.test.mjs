@@ -98,7 +98,8 @@ const mode=await readFile(join(process.cwd(),'mode'),'utf8');if(mode==='exit')pr
   const lite = sessions.prepare(new ArraySessionData({ header: { ...buildSessionHeader('lite'), cwd },
     events: [], inheritedEventCount: 0 }, data), { mode: 'create' })
   sessions.enter(lite); sessions.announce(lite)
-  const intakeWorker = { ...agent, session: lite, sessionId: lite.id, id: lite.id }
+  const queued = []
+  const intakeWorker = { ...agent, inject: m => queued.push(m), session: lite, sessionId: lite.id, id: lite.id }
   const liteScope = createScope(ctx, intakeWorker)
   intakeWorker.ctx = liteScope.ctx
   t.after(() => liteScope.dispose())
@@ -218,7 +219,7 @@ const mode=await readFile(join(process.cwd(),'mode'),'utf8');if(mode==='exit')pr
   while ((await run('status', { taskId: dispatched.id })).status === 'starting' && Date.now() < until) {
     await new Promise(resolve => setTimeout(resolve, 10))
   }
-  assert.deepEqual(names(intakeWorker), ['pstack_check','pstack_work'])
+  assert.deepEqual(names(intakeWorker), [])
   const submit = async (id, args) => tools.execute({ agent: intakeWorker, signal: new AbortController().signal,
     calls: [{ type: 'tool-call', id, name: 'pstack_work', arguments: JSON.stringify(args) }] })
   const skills = new (await host('dsh-skill')).SkillRegistry(ctx)
@@ -227,7 +228,9 @@ const mode=await readFile(join(process.cwd(),'mode'),'utf8');if(mode==='exit')pr
   const catalog = { source: { kind: 'skill-catalog', entries: [{ name: 'office', description: 'spreadsheets' }] } }
   const step = await ctx.waterfall('agent/pre-step', { agent: intakeWorker, messages: [], signal: new AbortController().signal },
     async () => ({ kind: 'enter', messages: [catalog] }))
-  assert.deepEqual(step.messages, [])
+  assert.deepEqual(step.messages.map(m => m.source.kind), ['pstack-audit'])
+  assert.equal(queued.length, 1)
+  assert.deepEqual(names(intakeWorker), ['pstack_check','pstack_work'])
   const skillRequest = { action: 'skills', capability: '电子表格' }
   const loaded = (await submit('load-office', skillRequest)).results[0].result
   assert.equal(loaded.isError, false, JSON.stringify(loaded))
