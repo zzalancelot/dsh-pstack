@@ -3842,6 +3842,12 @@ test('Full BLOCKED evidence survives unavailable pools and is not a delivery', a
   assert.equal(goal.status, 'blocked')
   assert.equal(goal.tasks[0].error, 'No target runtime')
   assert.equal(goal.tasks[0].verdict, 'BLOCKED')
+  assert.equal(goal.tasks[0].outcome, 'blocked')
+  await f.control(goal.id, { action: 'retry', taskId: a.id }, 'user')
+  const next = (await f.view()).goals[0].tasks.at(-1)
+  assert.equal(next.retryOf, a.id)
+  assert.deepEqual(next.writeScopes, [])
+  assert.equal(next.report, undefined)
 })
 
 test('Full optional pools accept an empty list and need no artificial lease', async t => {

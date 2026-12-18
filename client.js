@@ -1304,7 +1304,7 @@ window.__ModuleLoader__.load({
           t.sessionId && (workspace?.openSession ? button('打开会话', () => workspace.openSession(t.sessionId)) : t.sessionId),
           live && button(t.paused ? '恢复' : '暂停', () => action(t.paused ? 'resume' : 'pause')),
           live && button('取消', () => action('cancel')),
-          t.recovery?.remaining > 0 && button('重试', () => action('retry')),
+          t.recovery?.remaining > 0 && button(t.outcome === 'blocked' ? '阻塞已解除，继续执行' : '重试', () => action('retry')),
           h('details', null, h('summary', null, '资源与验证证据'),
             h('pre', { style: { whiteSpace: 'pre-wrap', fontSize: 11 } }, JSON.stringify({ resource: t.resource,
               interfaces: t.interfaces, checks: t.checks, report: t.report, result: t.result, review: t.verificationId }, null, 2))))
