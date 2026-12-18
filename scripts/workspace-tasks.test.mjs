@@ -4618,3 +4618,68 @@ test('New session default does not override a persisted mode', async t => {
   await tasks.setEnabled('root', false)
   assert.equal(await make().isEnabled('root'), false)
 })
+
+async function researchDelivery(f, extra = {}, coverage = ['count verified'], beforeCheck) {
+  const task = await f.start('count files', { taskType: 'research', constraints: ['全程只读'], criteria: ['count'], ...extra })
+  const agent = f.agents.get(task.sessionId)
+  f.services.tools.getAll = () => [{ name: 'glob' }, { name: 'read' }]
+  await f.work(task, { action: 'capabilities', capability: 'filesystem.read' })
+  await beforeCheck?.()
+  const check = await f.definitions.get('pstack_check').definition.execute({ suite: 'inventory' }, { agent })
+  await f.work(task, { action: 'report', verdict: 'PASS', coverage, evidence: check.output })
+  f.stop(task)
+  await f.sync()
+  return (await f.view()).goals[0]
+}
+
+test('Full L1 unifies criteria, records a fresh inventory proof and skips model acceptance', async t => {
+  const f = await fullFixture(t)
+  const goal = await researchDelivery(f, { tasks: [{ title: 'files', prompt: 'inventory', criteria: ['extensions'] }] },
+    ['count verified', 'extensions verified'])
+  assert.equal(goal.status, 'verified')
+  assert.equal(goal.acceptanceLevel, 'L1')
+  assert.equal(goal.tasks.length, 1)
+  assert.equal(goal.acceptanceProof.criteria, 2)
+  assert.equal(goal.acceptanceProof.listingHash, goal.tasks[0].checks[0].listingHash)
+  assert.ok(goal.acceptanceProof.listingHash)
+  assert.equal(goal.productVerdict, 'PASS')
+})
+
+test('Full L1 escalates missing coverage to focused L2 review', async t => {
+  const f = await fullFixture(t)
+  const goal = await researchDelivery(f, {}, [])
+  assert.equal(goal.acceptanceLevel, 'L2')
+  assert.equal(goal.status, 'acceptance')
+  assert.equal(goal.tasks.length, 2)
+  const review = await f.started(goal.tasks[1])
+  assert.equal(review.sessionId, goal.tasks[0].sessionId)
+  assert.match(f.tasks.assignment(f.agents.get(review.sessionId).session).context.protocol, /Check critical claims/)
+})
+
+test('Full explicit strict review overrides eligible inventory and is attached to the reviewer', async t => {
+  const f = await fullFixture(t)
+  const goal = await researchDelivery(f, { acceptanceLevel: 'L3' })
+  assert.equal(goal.status, 'acceptance')
+  const review = await f.started(goal.tasks[1])
+  const job = f.tasks.assignment(f.agents.get(review.sessionId).session)
+  assert.equal(job.acceptanceLevel, 'L3')
+  assert.match(job.context.protocol, /fresh independent verification/)
+})
+
+test('Full level requests cannot bypass development, independent verification or high-risk review', async t => {
+  const f = await fullFixture(t)
+  for (const [title, level] of [['update code','L2'], ['核心重构','L3'], ['权限变更','L3']]) {
+    assert.equal((await f.dispatch(title, { acceptanceLevel: 'L1' })).acceptanceLevel, level)
+  }
+  const goal = await researchDelivery(await fullFixture(t), { prompt: '请独立验收' })
+  assert.equal(goal.acceptanceLevel, 'L2')
+  await assert.rejects(f.dispatch('unknown', { acceptanceLevel: 'L0' }), /Invalid acceptanceLevel/)
+})
+
+test('Full L1 rejects a baseline captured only after an intervening edit', async t => {
+  const f = await fullFixture(t)
+  const goal = await researchDelivery(f, {}, undefined, () => writeFile(join(f.cwd, 'another-file.js'), 'changed'))
+  assert.equal(goal.acceptanceLevel, 'L2')
+  assert.equal(goal.status, 'acceptance')
+  assert.equal(goal.acceptanceProof, undefined)
+})

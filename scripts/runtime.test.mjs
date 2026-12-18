@@ -1040,3 +1040,18 @@ test('A parent recheck cannot turn a failed native worker into a verified delive
   assert.equal(report.verdict, 'NOT_VERIFIED')
   assert.equal(report.kind, 'read-only')
 })
+
+test('Full L3 does not reuse a prior independent review of the same scope', async t => {
+  const f = await fixture(t)
+  f.runtime.attachWorkspaceTasks({
+    assignment: () => ({ role: 'acceptance', acceptanceLevel: 'L3', mode: 'standard', auditLog: f.settings.decisionLog, writeScopes: [] }),
+    visible: () => false, closeoutIssues: async () => [],
+  })
+  const review = () => f.call('pstack_verify', { scope: 'Review current files' })
+  const first = await review()
+  assert.equal(first.verdict, 'PASS')
+  const second = await review()
+  assert.equal(second.verdict, 'PASS')
+  assert.notEqual(first.id, second.id)
+  assert.ok(!second.reused)
+})

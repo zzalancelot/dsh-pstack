@@ -1658,7 +1658,7 @@ window.__ModuleLoader__.load({
         (pollError || actionError) && h('div', { role: 'alert', style: { color: '#da7755' } }, pollError || actionError),
         ...goals.slice().reverse().filter(g => filter === 'all' || g.status === filter).map(g =>
           h('article', { key: g.id, style: { borderTop: '1px solid #8884', marginTop: 10, paddingTop: 8 } },
-            h('strong', null, g.id + ' · ' + g.title + ' · ' + (g.status === 'verified' && g.productVerdict === 'PARTIAL' ? '报告已验收 · 部分完成' : g.status === 'verified' && g.productVerdict === 'ISSUES' ? '报告已验收 · 发现问题' : goalLabels[g.status] || g.status)),
+            h('strong', null, g.id + ' · ' + g.title + ' · ' + (g.acceptanceLevel ? ({ L1: 'L1 自检与程序校验', L2: 'L2 重点验收', L3: 'L3 严格验收' }[g.acceptanceLevel] + ' · ') : '') + (g.status === 'verified' && g.productVerdict === 'PARTIAL' ? '报告已验收 · 部分完成' : g.status === 'verified' && g.productVerdict === 'ISSUES' ? '报告已验收 · 发现问题' : goalLabels[g.status] || g.status)),
             g.sessionId && h('div', { style: S.muted, title: g.sessionId },
               workspace?.openSession ? button('打开会话', () => workspace.openSession(g.sessionId)) : g.sessionId),
             ...g.approvals.filter(a => a.status === 'pending').map(a => question(g, a)),
