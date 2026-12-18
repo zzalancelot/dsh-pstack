@@ -3907,7 +3907,10 @@ test('Full checks reject missing manifests and reuse only requested current proo
   await assert.rejects(run('npm'), /PSTACK_NO_MANIFEST/)
   await f.check(task)
   assert.equal((await run('node')).reused, true)
+  await writeFile(join(f.cwd, 'changed.txt'), 'new input')
+  assert.equal((await run('node')).reused, undefined)
   await f.plan(task, 'src')
+  assert.equal((await run('node')).reused, undefined)
   assert.equal((await run('node')).reused, undefined)
 })
 
