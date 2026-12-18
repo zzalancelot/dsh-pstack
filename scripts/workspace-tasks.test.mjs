@@ -4776,3 +4776,12 @@ test('Stage limits count original messages and stop repeated capability failures
   assert.match(stopReason(usage, { role: 'acceptance', acceptanceLevel: 'L3' }, { ...stageLimits, l3Tokens: 49 }), /50\/49/)
   assert.match(stopReason(usage, {}, { ...stageLimits, toolCalls: 3 }), /工具调用/)
 })
+
+test('Evidence citations bind contiguous ranges across pages and flag gaps', async () => {
+  const { citationIndex } = await import('../lib/workspace-evidence.mjs')
+  const index = [{ id: 'ev-1', path: 'package.json', from: 41, to: 80, tool: 'read' },
+    { id: 'ev-2', path: 'package.json', from: 81, to: 104, tool: 'read' }]
+  const [row] = citationIndex(index, ['package.json:72–87, package.json#L40-L43, lib/other.js:2'])
+  assert.deepEqual(row.references.map(r => r.captured), [true,false,false])
+  assert.deepEqual(row.references[0].ids, ['ev-1','ev-2'])
+})
