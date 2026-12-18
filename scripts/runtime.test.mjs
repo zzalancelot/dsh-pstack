@@ -1021,3 +1021,22 @@ test('Full coordinator intake ends without a workspace review or settlement of b
   assert.equal(settlements, 0)
   assert.ok(!f.runtime.query('parent').closeout)
 })
+
+test('A parent recheck cannot turn a failed native worker into a verified delivery', async t => {
+  const f = await fixture(t)
+  await f.prepare()
+  const child = f.session('failed-native', 'parent')
+  const info = { id: child.id, parentSessionId: 'parent', runId: 'run', local: true }
+  f.emit('subagent/start', info)
+  f.emit('subagent/end', { ...info, stopReason: 'error' })
+  const audit = () => f.call('pstack_closeout', { kind: 'read-only' })
+  f.parent.append('tool/call', { callId: 'read', name: 'read' })
+  f.parent.append('tool/result', { message: { source: { callId: 'read' }, content: [{ type: 'tool-result', isError: true }] } })
+  assert.equal((await audit()).delivery, 'undelivered')
+  f.parent.append('tool/call', { callId: 'retry', name: 'read' })
+  f.parent.append('tool/result', { message: { source: { callId: 'retry' }, content: [{ type: 'text', text: 'verified' }] } })
+  const report = await audit()
+  assert.equal(report.delivery, 'parent-rechecked')
+  assert.equal(report.verdict, 'NOT_VERIFIED')
+  assert.equal(report.kind, 'read-only')
+})

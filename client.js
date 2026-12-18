@@ -354,6 +354,9 @@ window.__ModuleLoader__.load({
         inventory && h('div', null,
           h('p', { role: 'status' }, '工具 ' + counts('tool') + ' · 技能 ' + counts('skill') + ' · 提示段 ' + counts('prompt') +
             ' · 新增或变化 ' + inventory.changed + ' · 移除 ' + inventory.removed),
+          inventory.isolation && h('p', { role: 'status', style: { ...S.muted, overflowWrap: 'anywhere' } },
+            inventory.isolation.status === 'filtered' ? '最近一次额外过滤的工具 · ' : '最近一次隔离失败的工具 · ',
+            inventory.isolation.tools.join('、')),
           ...inventory.warnings.map(w => h('p', { key: w }, w)),
           ...Object.entries(inventory.policies).map(([category, mode]) => h('label', { key: category,
             style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '5px 0' } },

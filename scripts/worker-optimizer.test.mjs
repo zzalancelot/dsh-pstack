@@ -153,19 +153,35 @@ test('installed DSH loop admits a tool-free worker request and continues automat
   tools.setRoot(new (await host('dsh-tool-registry-native')).NativeToolRegistry())
   for (const name of ['read','write','bash','mcp__example__unknown']) tools.register({ name, description: name, parameters: { type: 'object', properties: {} },
     output: { schema: { type: 'object' }, render: () => [] }, execute: async () => ({}) })
-  const requests = []
-  ctx.provide('llm', { async prepareCall(config) {
+  const requests = [], routes = [], switches = []
+  ctx.provide('subagentModelSelection', { allowedRoutes: () => [{ provider: 'fixture', model: 'backup' }] })
+  ctx.provide('llm', { async resolveCallConfig(config) { return config }, async prepareCall(config) {
+    routes.push(config.model)
     return { config, async *stream(request) {
       requests.push(request)
-      yield { type: 'text-delta', index: 0, text: requests.length === 1 ? '{"needs":["filesystem.read"]}' : 'OK' }
+      if ([6,8].includes(requests.length)) {
+        yield { type: 'finish', reason: { kind: 'error', failure: { code: 'TRANSPORT', message: 'reset' } } }
+        return
+      }
+      yield { type: 'text-delta', index: 0, text: [1,4].includes(requests.length) ? '{"needs":["filesystem.read"]}' : 'OK' }
       yield { type: 'finish', reason: { kind: 'stop' } }
     } }
   } })
+  prompt.context({ name: 'subagent:identity', order: 100, required: true, text: () => 'ROOT IDENTITY' })
+  prompt.context({ name: 'sandbox:policy', order: 80, required: true, text: () => 'KEEP SANDBOX' })
+  ctx.on('agent/pre-step', async (_, next) => {
+    const decision = await next()
+    return { ...decision, messages: [...decision.messages, ...['time-context','ptc-mode'].map(kind => ({
+      role: 'user', source: { kind }, content: [{ type: 'text', text: 'EXTRA REMINDER' }]
+    }))] }
+  }, { prepend: true })
   const loop = new (await host('dsh-agent-loop')).AgentLoop(ctx, { maxParallelToolCalls: 1 })
   await loop[Service.init]()
   const f = await fixture(t)
   const opt = createWorkerOptimizer(ctx, f.abort.signal, f.home)
-  ctx.on('agent/pre-step', opt.preStep, { prepend: true })
+  let native
+  ctx.on('agent/pre-step', (payload, next) => native?.get(payload.agent.session)
+    ? native.step(payload, next) : opt.preStep(payload, next), { prepend: true })
   ctx.on('system-prompt/assemble', async (_, context, next) => {
     const assembly = await next()
     return { ...assembly, sections: [...assembly.sections,
@@ -177,16 +193,88 @@ test('installed DSH loop admits a tool-free worker request and continues automat
   const handle = await ctx.agents.createFromData(memory, { mode: 'create', agentOptions: { provider: 'fixture', model: 'test' } })
   t.after(() => handle.dispose())
   const agent = handle.agent
+  // DSH CUA installs a program registry directly on a second scope for
+  // this same agent. Even an empty inherited allow list leaves it visible.
+  const { createScope } = await host('dsh-scope')
+  const own = createScope(agent.ctx, agent)
+  t.after(() => own.dispose())
+  const entries = ['cua_run_code', 'mcp__local__owned'].map(name => ({ name, description: name,
+    parameters: { type: 'object', properties: {} }, output: { schema: { type: 'object' }, render: () => [] },
+    execute: async () => ({}) }))
+  own.ctx.get('tools').include({ getAll: () => entries, get: name => entries.find(t => t.name === name) })
+  const scoped = agent.ctx.get('tools')
+  const undo = scoped.restrict({ allow: [], deny: ['cua_run_code'] })
+  assert.deepEqual(tools.getAll(agent).map(t => t.name), entries.map(t => t.name))
+  undo()
+  const root = tools.selectRoot(agent)
+  const peer = {}
+  const peerTools = tools.getAll(peer)
   ctx.on('session/event', (session, event) => opt.pool.event(session, event))
   opt.prepare(agent, undefined, false, () => ({ task: { id: 'test' } }), { taskId: 'test', mode: 'lite' })
+  assert.deepEqual(tools.getAll(agent), [])
+  assert.deepEqual(tools.getAll(peer), peerTools)
+  assert.equal(tools.get('cua_run_code', agent), undefined)
   agent.followup({ id: 'worker-input', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'Inspect' }] })
   await agent.whenIdle()
   assert.equal(requests.length, 2, JSON.stringify(agent.session.snapshotEvents().at(-1)))
+  const admitted = JSON.stringify(agent.session.snapshotEvents().filter(e => e.type === 'user/message'))
+  assert.ok(!/ROOT IDENTITY|EXTRA REMINDER/.test(admitted), admitted.slice(0, 800))
+  assert.match(admitted, /KEEP SANDBOX/)
   assert.equal(requests[0].tools?.length ?? 0, 0)
   assert.deepEqual(requests[1].tools.map(t => t.name), ['read'])
   assert.ok(!JSON.stringify(requests).includes('unrelated instruction'))
   assert.doesNotMatch(JSON.stringify(requests[0]), /read for files/)
   assert.match(JSON.stringify(requests[1]), /read for files/)
+  assert.doesNotMatch(JSON.stringify(requests), /cua_run_code|mcp__local__owned/)
+  assert.equal(tools.selectRoot(agent), root)
+  assert.equal(tools.get('cua_run_code', agent), entries[0])
+  assert.deepEqual(tools.getAll(peer), peerTools)
+  assert.deepEqual((await opt.pool.scan()).isolation, { status: 'filtered', tools: entries.map(t => t.name) })
+  const { isolateHistory } = await import('../lib/worker-history.mjs')
+  const { TokenMeter } = await host('dsh-token-meter')
+  const env = { get: () => ({ estimateMessage: m => TokenMeter.prototype.estimateMessage(m) }) }
+  const prior = agent.session.snapshotEvents()
+  assert.equal(isolateHistory(env, agent.session, { previousStageId: 'test', eventStart: prior.length }), true)
+  assert.ok(agent.session.snapshotEvents().some(e => e.type === 'user/message' && e.data.id === 'worker-input'))
+  assert.ok(!agent.session.deriveMessages().some(m => m.id === 'worker-input'))
+  agent.followup({ id: 'next-input', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'Next assignment' }] })
+  await agent.whenIdle()
+  assert.equal(requests.length, 3)
+  assert.match(JSON.stringify(requests[2].messages), /Next assignment/)
+  assert.doesNotMatch(JSON.stringify(requests[2].messages), /worker-input|Inspect/)
+  assert.match(JSON.stringify(requests[2].messages), /KEEP SANDBOX/)
+  const { standardWorkers } = await import('../lib/standard-workers.mjs')
+  native = standardWorkers(ctx, { isActive: () => true, taskId: () => 1, transport: (...args) => switches.push(args[3]) }, opt, f.abort.signal)
+  const header = { ...buildSessionHeader('native-child'), parentSession: agent.session.id,
+    origin: 'subagent', agentPreset: 'pstack-readonly', delegationDepth: 1 }
+  const child = await ctx.agents.createFromData(new ArraySessionData({ header, events: [], inheritedEventCount: 0 }, data),
+    { mode: 'create', agentOptions: { provider: 'fixture', model: 'test' } })
+  t.after(() => child.dispose())
+  native.attach(child.agent)
+  assert.ok(native.get(child.agent.session))
+  child.agent.followup({ id: 'native-input', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'Inspect' }] })
+  await child.agent.whenIdle()
+  assert.equal(requests.length, 5)
+  assert.equal(requests[3].tools?.length ?? 0, 0)
+  assert.deepEqual(requests[4].tools.map(t => t.name).sort(), ['pstack_worker','read'])
+  native.get(child.agent.session).dispatch = { taskId: 1, route: 'fixture/test', candidates: [
+    { route: 'fixture/backup', status: 'available', invocation: { provider: 'fixture', model: 'backup' } }] }
+  child.agent.followup({ id: 'native-retry', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'Continue' }] })
+  await child.agent.whenIdle()
+  await new Promise(resolve => setImmediate(resolve))
+  await child.agent.whenIdle()
+  assert.deepEqual(switches, ['fixture/backup'])
+  assert.deepEqual(routes.slice(5), ['test','backup'])
+  child.agent.followup({ id: 'native-exhausted', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'Continue' }] })
+  await child.agent.whenIdle()
+  assert.deepEqual(switches, ['fixture/backup', undefined])
+  assert.equal(requests.length, 8)
+  // Simulate shutdown between capture and pre-step.
+  opt.pool.capture(agent.session)
+  assert.deepEqual(tools.getAll(agent).map(t => t.name), ['read'])
+  f.abort.abort()
+  assert.equal(tools.selectRoot(agent), root)
+  assert.equal(tools.get('cua_run_code', agent), entries[0])
 })
 
 test('no saved plan needed for worker filtering and Full coordinator purge opt-in', async t => {
@@ -230,7 +318,7 @@ test('worker prompt follows visible tools, grants, browser leases and role chang
     'harness:source', 'app:web-surface', 'tool:bridge-browser', 'host:security'].map(name => ({ name, text: name }))
   const contexts = ['sandbox:policy', 'approval:policy', 'harness:source', 'app:web-surface'].map(name => ({ name }))
   const declarations = ['read', 'glob', 'grep', 'write', 'browser_click'].map(name => ({ name }))
-  const run = () => f.hooks['system-prompt/assemble']({}, { session, toolStep: { declarations } },
+  const run = () => f.hooks['system-prompt/assemble']({}, { session, toolStep: { declarations: events.length ? declarations : [] } },
     async () => ({ sections, contexts }))
   const names = async () => (await run()).sections.map(s => s.name)
   opt.prepare(agent, undefined, false, current)
@@ -293,4 +381,72 @@ test('hosts without injection expose only the capability entry before execution'
   assert.equal(opt.pool.request(agent, 'read').status, 'granted')
   opt.pool.event(session, { type: 'step/end' })
   assert.deepEqual(f.services.tools.getAll().map(t => t.name), ['pstack_work','read'])
+})
+
+test('unsupported agent-owned tool filtering identifies the plugin and removes the inherited mask', async t => {
+  const f = await fixture(t), opt = f.make()
+  let masked = false
+  const session = { id: 'owned', snapshotEvents: () => [] }
+  const agent = { session, inject() {}, ctx: { get: () => ({ restrict() {
+    masked = true
+    return () => { masked = false }
+  } }) } }
+  f.services.tools = { getAll: () => [{ name: 'custom_plugin_tool' }] }
+  assert.throws(() => opt.prepare(agent), /残留工具 custom_plugin_tool/)
+  assert.equal(masked, false)
+  assert.deepEqual((await opt.pool.scan()).isolation, { status: 'blocked', tools: ['custom_plugin_tool'] })
+})
+
+test('a late declaration cannot leak into the first request or bypass the next capability selection', async t => {
+  const f = await fixture(t), opt = f.make()
+  const session = { id: 'late', snapshotEvents: () => [] }
+  const agent = { session, inject() {}, ctx: { get: () => ({ restrict: () => () => {} }) } }
+  opt.prepare(agent, undefined, false, () => ({ task: { id: 't' } }), { taskId: 't', mode: 'lite' })
+  const run = name => f.hooks['system-prompt/assemble']({}, { session, toolStep: { declarations: [{ name }] } },
+    async () => ({ sections: [] }))
+  await assert.rejects(run('late_tool'), /残留工具 late_tool/)
+  await opt.preStep({ agent }, async () => ({ kind: 'enter', messages: [] }))
+  await assert.rejects(run('bash'), /残留工具 bash/)
+  await run('pstack_work')
+})
+
+test('worker removes host reminders by source while retaining sandbox, approval and user text', async t => {
+  const f = await fixture(t), opt = f.make()
+  const session = { snapshotEvents: () => [] }
+  const agent = { session, inject() {}, ctx: { get: () => ({ restrict: () => () => {} }) } }
+  opt.prepare(agent)
+  const sections = [{ name: 'sandbox:policy', text: 'read-only' }, { name: 'subagent:identity', text: 'root agent' }, { name: 'approval:policy', text: 'never' }]
+  const next = async () => ({ kind: 'enter', messages: [
+    { source: { kind: 'user' }, content: [{ type: 'text', text: 'time-context request' }] },
+    { source: { kind: 'ptc-mode' } }, { source: { kind: 'time-context' } },
+    { source: { kind: 'runtime-context', sections }, content: [{ type: 'text', text: 'read-only\nroot agent\nnever' }] },
+  ] })
+  for (let i = 0; i < 2; i++) {
+    const result = await opt.preStep({ agent }, next)
+    assert.doesNotMatch(JSON.stringify(result), /root agent|ptc-mode|"time-context"/)
+    assert.match(result.messages[1].content[0].text, /read-only\s+never/)
+    assert.equal(result.messages[0].content[0].text, 'time-context request')
+  }
+})
+
+test('worker reads first capability selection from current step history before next capture', async t => {
+  const f = await fixture(t), opt = f.make()
+  const events = [], session = { snapshotEvents: () => events }
+  const names = ['glob','read','write','pstack_work']
+  const masks = []
+  f.services.tools = { getAll: () => names.filter(n => masks.every(m => !m.has(n))).map(name => ({ name })) }
+  const agent = { session, inject() {}, ctx: { get: () => ({ restrict({ allow, deny }) {
+    const mask = new Set(allow ? names : deny)
+    masks.push(mask)
+    return () => masks.splice(masks.indexOf(mask), 1)
+  } }) } }
+  const task = { id: 'task-1', status: 'starting' }
+  opt.prepare(agent, undefined, false, () => ({ task, readOnly: true }), { taskId: task.id, mode: 'lite' })
+  assert.deepEqual(f.services.tools.getAll(), [])
+  await opt.preStep({ agent }, async () => ({ kind: 'enter', messages: [] }))
+  events.push({ type: 'assistant/message', data: { turn: 1, step: 1, message: {
+    content: [{ type: 'text', text: '{"needs":["filesystem.read","filesystem.write"]}' }],
+  } } })
+  opt.pool.event(session, { type: 'step/end', data: { turn: 1, step: 1 } })
+  assert.deepEqual(f.services.tools.getAll().map(t => t.name), ['glob','read','pstack_work'])
 })
