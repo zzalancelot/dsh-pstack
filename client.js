@@ -317,6 +317,7 @@ window.__ModuleLoader__.load({
       efforts: { ...(config?.efforts ?? {}) }, cliPaths: { ...(config?.cliPaths ?? {}) },
       verificationModel: config?.verificationModel ?? '', verificationCli: config?.verificationCli ?? '', extraClis: config?.extraClis ?? '',
       collaboration: config?.collaboration ?? 'gated', humanConfirmation: config?.humanConfirmation === true,
+      defaultTaskMode: config?.defaultTaskMode ?? 'standard',
       discussionAgents: config?.discussionAgents ?? 3, taskConcurrency: config?.taskConcurrency ?? 0,
     })
 
@@ -1006,6 +1007,10 @@ window.__ModuleLoader__.load({
           h('input', { type: 'checkbox', 'aria-label': '自动授权子模型', checked: draft.autoAuthorizeModels !== false,
             onChange: event => setDraft({ ...draft, autoAuthorizeModels: event.target.checked }) }), '自动开启子代理选模并授权配置模型',
           h('span', { style: S.muted }, '对所有会话生效')),
+        h('div', { className: 'pstack-setting-label', style: S.name }, '新会话默认模式'),
+        h('select', { style: { ...S.field, ...S.wide }, 'aria-label': '新会话默认模式', value: draft.defaultTaskMode ?? 'standard',
+          onChange: event => setDraft({ ...draft, defaultTaskMode: event.target.value }) },
+          h('option', { value: 'standard' }, 'Standard（默认）'), h('option', { value: 'full' }, 'Full 多会话任务模式')),
         h('div', { className: 'pstack-setting-label', style: S.name }, '并行工作会话上限'),
         h('select', { style: { ...S.field, ...S.wide }, 'aria-label': '并行工作会话上限', value: draft.taskConcurrency,
           onChange: event => setDraft({ ...draft, taskConcurrency: Number(event.target.value) }) },

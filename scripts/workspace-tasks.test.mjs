@@ -4458,3 +4458,12 @@ test('Full skill delivery rejects a stale assignment and a changed skill policy'
   done.resolve()
   await assert.rejects(pending, /Stale skill request/)
 })
+
+test('New session default does not override a persisted mode', async t => {
+  const f = await fixture(t)
+  const make = () => registerWorkspaceTasks(f.ctx, { ...f.settings, defaultTaskMode: 'full' }, f.runtime)
+  const tasks = make()
+  assert.equal(await tasks.isEnabled('root'), true)
+  await tasks.setEnabled('root', false)
+  assert.equal(await make().isEnabled('root'), false)
+})
