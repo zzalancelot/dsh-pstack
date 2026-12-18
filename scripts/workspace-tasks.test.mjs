@@ -3851,3 +3851,11 @@ test('Full optional pools accept an empty list and need no artificial lease', as
   await f.finish(a)
   assert.equal((await f.view()).goals[0].tasks[0].status, 'completed')
 })
+
+test('Full permits host inventory but neither remote execution nor unleased device access', async t => {
+  const f = await fullFixture(t), a = await f.start('inventory')
+  const agent = f.agents.get(a.sessionId)
+  const deny = name => f.tasks.full.denial({ agent, name }, agent.session)
+  assert.equal(deny('remote_list_hosts'), undefined)
+  for (const name of ['remote_exec', 'bash', 'mobile_run_task', 'browser_click']) assert.ok(deny(name))
+})
