@@ -3904,3 +3904,10 @@ test('Full checks reject missing manifests and reuse only requested current proo
   await f.plan(task, 'src')
   assert.equal((await run('node')).reused, undefined)
 })
+
+test('Full worker issues are distinct from infrastructure failures', async t => {
+  const f = await fullFixture(t), a = await f.start('product')
+  await f.work(a, { action: 'report', verdict: 'ISSUES', evidence: 'Broken playback' })
+  f.stop(a); await f.sync()
+  assert.equal((await f.view()).goals[0].tasks[0].outcome, 'issues')
+})
