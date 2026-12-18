@@ -99,6 +99,10 @@ try {
   await evaluate(`document.querySelector('button[aria-label="查看 DSH pstack"]').click()`)
   await until(() => evaluate(`!!${field}`))
   record('Installed plugin detail exposes the real settings page')
+  const sections = await evaluate(`document.querySelector('.pstack-settings').innerText`)
+  assert.ok(sections.indexOf('独立评审') >= 0 && sections.indexOf('独立评审') < sections.indexOf('多 Agent 协作'))
+  assert.match(sections, /模型配置[\s\S]+CLI 配置[\s\S]+模型替换/)
+  record('Review precedes collaboration and model settings group CLI paths and route replacement')
   const timeoutField = 'document.querySelector("input[aria-label=评审超时秒数]")'
   assert.equal(await evaluate(`${timeoutField}.value`), '600')
   await evaluate(`(()=>{const e=${timeoutField};Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,'900');e.dispatchEvent(new Event('input',{bubbles:true}));return true})()`)
@@ -153,10 +157,10 @@ try {
   const reviewerPath = join(home, 'offline-codex')
   await writeFile(reviewerPath, '#!/bin/sh\n[ "$1" = "--version" ] && [ "$#" = "1" ]\n')
   await chmod(reviewerPath, 0o755)
-  await evaluate(`(()=>{const s=[...document.querySelectorAll('summary')].find(e=>e.textContent==='本地 CLI 路径');if(!s.parentElement.open)s.click();return true})()`)
+  await evaluate(`(()=>{const s=[...document.querySelectorAll('summary')].find(e=>e.textContent==='CLI 配置');if(!s.parentElement.open)s.click();return true})()`)
   const input = (label, value) => evaluate(`(()=>{const e=document.querySelector('input[aria-label=${JSON.stringify(label)}]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,${JSON.stringify(value)});e.dispatchEvent(new Event('input',{bubbles:true}));return true})()`)
   const addReviewer = async path => { await input('CLI 名称', 'codex'); await input('CLI 路径', path); await click('添加') }
-  const codexOption = `document.querySelector('select[aria-label="评审 CLI"] option[value="codex"]')`
+  const codexOption = `document.querySelector('select[aria-label="评审模型或 CLI"] option[value="codex"]')`
   await addReviewer(reviewerPath + '.missing')
   await until(() => evaluate(`!!${codexOption}?.textContent.includes('不可用')`))
   assert.equal(await evaluate(`${codexOption}.disabled`), true)
@@ -165,7 +169,7 @@ try {
   await addReviewer(reviewerPath)
   await until(() => evaluate(`!!${codexOption} && !${codexOption}.disabled`))
   assert.equal(await evaluate(`document.querySelectorAll('button[aria-label="移除 codex"]').length`), 1)
-  await evaluate(`(()=>{const s=document.querySelector('select[aria-label="评审 CLI"]');s.value='codex';s.dispatchEvent(new Event('change',{bubbles:true}));return true})()`)
+  await evaluate(`(()=>{const s=document.querySelector('select[aria-label="评审模型或 CLI"]');s.value='codex';s.dispatchEvent(new Event('change',{bubbles:true}));return true})()`)
   await click('保存设置')
   await saved()
   const reviewerConfig = await evaluate(`(async()=> (await fetch('/api/dsh-pstack/config').then(r=>r.json())).config)()`)
@@ -173,7 +177,7 @@ try {
   assert.equal(reviewerConfig.cliPaths.codex, reviewerPath)
   assert.equal(reviewerConfig.discussionAgents, 4)
   await click('重新读取')
-  await until(() => evaluate(`!!${codexOption} && !${codexOption}.disabled && document.querySelector('select[aria-label="评审 CLI"]').value==='codex'`))
+  await until(() => evaluate(`!!${codexOption} && !${codexOption}.disabled && document.querySelector('select[aria-label="评审模型或 CLI"]').value==='codex'`))
   record('A repaired custom Codex is immediately selectable as reviewer and survives save/reload without losing other settings')
   // Persisting a configured identity must not depend on filesystem health at
   // save time. Actual review/probing still refuses an unavailable executable.
@@ -189,11 +193,80 @@ try {
   await click('重新读取')
   await until(() => evaluate(`!!${codexOption} && !${codexOption}.disabled && ${field}.value==='5'`))
   record('A configured reviewer saves through full and partial updates even when its executable becomes unavailable; health still reports unavailable')
-  await evaluate(`(()=>{const s=[...document.querySelectorAll('summary')].find(e=>e.textContent==='本地 CLI 路径');if(!s.parentElement.open)s.click();return true})()`)
+  await evaluate(`(()=>{const s=[...document.querySelectorAll('summary')].find(e=>e.textContent==='CLI 配置');if(!s.parentElement.open)s.click();return true})()`)
   await evaluate(`document.querySelector('.pstack-settings').scrollIntoView()`)
   const clip = await evaluate(`(()=>{const r=document.querySelector('.pstack-settings').getBoundingClientRect();return {x:r.left+scrollX,y:r.top+scrollY,width:r.width,height:r.height,scale:1}})()`)
   const shot = await page.call('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true, clip })
   await writeFile(join(output, 'settings.png'), Buffer.from(shot.data, 'base64'))
+  // Supply just one offline catalogue response in this disposable profile.
+  // Exercise the actual client controls without contacting a model provider.
+  await evaluate(`(() => {
+    const original = window.fetch
+    window.fetch = async (url, init) => {
+      const response = await original(url, init)
+      if (!String(url).endsWith('/dsh-pstack/config') || (init?.method || 'GET') !== 'GET') return response
+      window.fetch = original
+      const data = await response.json()
+      data.catalogue = [{ provider: 'demo', models: ['coder', 'review', 'pro'] }]
+      data.annotations = { 'demo/pro': { efforts: ['high'] }, 'demo/coder': { efforts: ['high'] } }
+      data.config.models['bug-fix'] = 'cli:codex'
+      data.config.pools.strong = 'cli:codex,demo/coder@high,demo/review'
+      return Response.json(data)
+    }
+  })()`)
+  await click('重新读取')
+  const reviewSelect = `document.querySelector('select[aria-label="评审模型或 CLI"]')`
+  await until(() => evaluate(`!!${reviewSelect}?.querySelector('option[value="demo/coder"]')`))
+  await until(() => evaluate(`(() => {
+    if (document.body.innerText.includes('预览版说明')) {
+      Array.from(document.querySelectorAll('button')).find(el => el.textContent.trim() === '继续')?.click()
+      return false
+    }
+    if (document.body.innerText.includes('开始使用')) {
+      document.querySelector('button[aria-label="关闭"]')?.click()
+      return false
+    }
+    return true
+  })()`))
+  await evaluate(`(() => {
+    const summary = [...document.querySelectorAll('.pstack-settings summary')].find(e => e.textContent === '模型替换')
+    if (!summary.parentElement.open) summary.click()
+    summary.parentElement.scrollIntoView({ block: 'center', behavior: 'instant' })
+  })()`)
+  const replaceField = (name, source) => `document.querySelector('[aria-label="${name} ${source}"]')`
+  const chooseTarget = async (source, provider, model) => {
+    const change = (name, value) => evaluate(`(() => {
+      const select = ${replaceField(name, source)}
+      select.value = ${JSON.stringify(value)}
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    })()`)
+    await change('替换厂商', provider)
+    if (model) await change('替换模型', model)
+    else assert.equal(await evaluate(`${replaceField('替换模型', source)}.disabled`), true)
+    const apply = replaceField('应用替换', source)
+    await until(() => evaluate(`${apply}?.disabled === false`))
+    return async () => {
+      await evaluate(`${apply}.click()`)
+      await until(() => evaluate(`!${apply}`))
+    }
+  }
+  assert.equal(await evaluate('document.querySelectorAll(".pstack-replace-row").length'), 3)
+  const replaceCli = await chooseTarget('cli:codex', 'demo', 'coder')
+  await writeFile(join(output, 'model-settings.png'), Buffer.from((await page.call('Page.captureScreenshot', { format: 'png' })).data, 'base64'))
+  await replaceCli()
+  assert.equal(await evaluate(`${reviewSelect}.value`), 'demo/coder')
+  assert.equal(await evaluate('document.querySelectorAll(".pstack-replace-row").length'), 2)
+  const replaceModel = await chooseTarget('demo/coder', 'demo', 'pro')
+  await replaceModel()
+  assert.equal(await evaluate(`${reviewSelect}.value`), 'demo/pro')
+  assert.equal(await evaluate(`document.querySelector('select[aria-label="缺陷修复模型"]').value`), 'pro')
+  const restoreCli = await chooseTarget('demo/pro', 'cli:codex')
+  await restoreCli()
+  assert.equal(await evaluate(`${reviewSelect}.value`), 'codex')
+  assert.equal(await evaluate(`document.querySelector('select[aria-label="缺陷修复厂商"]').value`), 'cli:codex')
+  await click('重新读取')
+  await until(() => evaluate(`${reviewSelect}?.value === 'codex'`))
+  record('Provider and model selectors replace shared CLI bindings and native routes in both directions')
   const todoAction = action => evaluate(`(async()=>{const r=await fetch('/api/pstack-acceptance/todo',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action:${JSON.stringify(action)}})});const value=await r.json();if(!r.ok)throw new Error(value.error);return value})()`)
   const created = await todoAction('create')
   assert.equal(created.todos.filter(item => item.status === 'in_progress').length, 1)

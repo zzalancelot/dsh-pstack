@@ -29,7 +29,7 @@ In DeepSeek Harness, open **Plugins → Add plugin** and enter the npm package n
 ds-harness-pstack@0.70.3
 ```
 
-Enable the plugin and restart if prompted. Configure models and optional Codex or Cursor CLI review under **Plugins → DSH pstack**. See the [installation guide](docs/GUIDE.md#install) for CLI installation and updates.
+Enable the plugin and restart if prompted. Configure models under **Plugins → DSH pstack**. Independent review can use a configured model, Codex CLI or Cursor CLI. See the [installation guide](docs/GUIDE.md#install) for CLI installation and updates.
 
 ## Choose a mode
 

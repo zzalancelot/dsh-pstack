@@ -68,13 +68,17 @@ Authorization does not prove execution or adapter support for explicit model sel
 
 The settings page retains roles, pools, collaboration and CLI fields. Unsaved edits are kept as a browser-local draft for reload/navigation recovery; browsers may warn on refresh/close. Saves carry a revision checked under the host's configuration locks. A stale page cannot overwrite a newer save. Reloading server values requires confirmation before discarding a dirty draft.
 
-The page groups model roles, pools, collaboration and independent review. Local CLI paths are collapsed by default. Apply changes with “保存设置” (Save settings).
+The page lists model roles, pools, independent review, multi-agent collaboration and model settings. Apply changes with “保存设置” (Save settings).
+
+Under “独立评审” (Independent review), choose a configured DSH model or a local CLI. Model review sends the task scope and bounded change evidence to the selected provider in a fresh request without tools or prior conversation history. Include test results in the scope because the model cannot inspect files or run commands. Model reviews always run fresh.
+
+Under “模型配置” (Model settings), expand “CLI 配置” for executable paths or “模型替换” to replace a model across review, roles and pools. Each model or local CLI appears once with its uses. Select a provider and then a model, or choose a local CLI directly in the provider list. If a binding includes independent review, the target CLI must support read-only review. Click “替换” to update all matching uses in the draft. Compatible reasoning levels stay in place. A warning identifies levels that will reset or be removed when switching to a CLI. Identical pool entries merge. Inherited selections and CLI paths stay unchanged.
 
 “推荐” (Recommend) asks the current default model to compare every configured native model route and local CLI, then fills model roles, reasoning levels, pools and the verification CLI into the unsaved draft. It spends model tokens and reports an error without changing the draft when the evaluation fails.
 
 ### Health checks
 
-“健康度检查” probes the currently selected roles, extra bindings, pools and verification CLI without saving the form. It shows green “都可用” or a red list of unavailable routes/CLIs. Each unique model gets a small live test request; CLIs must successfully start with `--version`. Unselected CLIs and inherited session routes are skipped. Changing selections clears the old result. This checks neither per-session child authorization nor CLI login status.
+“健康度检查” probes the currently selected roles, extra bindings, pools and the selected review model or CLI without saving the form. It shows green “都可用” or a red list of unavailable routes/CLIs. Each unique model gets a small live test request; CLIs must successfully start with `--version`. Unselected CLIs and inherited session routes are skipped. Changing selections clears the old result. This checks neither per-session child authorization nor CLI login status.
 
 ### Five roles
 
@@ -146,7 +150,7 @@ Pass a role key or `pool:strong` as the binding. Failed explicit selection must 
 
 The delegation tool passes the authorized route and configured effort to DSH. Role configuration does not automatically launch workers: delegate an implementation brief permitting scoped writes and review its diff. A read-only review does not fulfill a coding role. `spawnVerified` records observed child output in this session during the current plugin lifetime, with its first observation time; closeout separately requires current-task source-write evidence for the coding route or an explicit fallback. Conflicting same-file or unobservable writes cannot establish reliable attribution. Report provider refusals as failed branches without automatic rephrasing or retry.
 
-With a verification CLI configured, `pstack_verify` runs independent review. The read-only adapters support Codex and Cursor; other CLI adapters report unsupported. Cursor results are accepted only from a successful JSON envelope whose `.result` text validates against the strict review schema; `is_error`, non-success envelopes, invalid JSON, nonzero exit, timeout, cancellation or a changed source fingerprint all remain BLOCKED. `pstack_closeout` checks reviewer identity, report, decision row and current source fingerprint. Missing, failed or stale evidence is `NOT_VERIFIED`, and degradation remains visible. Unchanged read-only tasks need no paid code review.
+When enabled, `pstack_verify` uses the selected model or CLI for independent review. The read-only adapters support Codex and Cursor; other CLI adapters report unsupported. Cursor results are accepted only from a successful JSON envelope whose `.result` text validates against the strict review schema; `is_error`, non-success envelopes, invalid JSON, nonzero exit, timeout, cancellation or a changed source fingerprint all remain BLOCKED. `pstack_closeout` checks reviewer identity, report, decision row and current source fingerprint. Missing, failed or stale evidence is `NOT_VERIFIED`, and degradation remains visible. Unchanged read-only tasks need no paid code review.
 
 ## Maintenance and limitations
 

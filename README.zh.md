@@ -29,7 +29,7 @@ DSH pstack 将 [Lauren Tan 的 pstack 工作方法](NOTICE)带到 DeepSeek Harne
 ds-harness-pstack@0.70.3
 ```
 
-安装并启用插件，按宿主提示重启。在 **插件 → DSH pstack** 中配置模型，也可以选用 Codex 或 Cursor CLI 进行独立评审。命令行安装与更新方式见[安装指南](docs/GUIDE.zh.md#安装)。
+安装并启用插件，按宿主提示重启。在 **插件 → DSH pstack** 中配置模型，独立评审可选已配置的模型、Codex CLI 或 Cursor CLI。命令行安装与更新方式见[安装指南](docs/GUIDE.zh.md#安装)。
 
 ## 选择模式
 

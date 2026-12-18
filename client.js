@@ -124,11 +124,14 @@ window.__ModuleLoader__.load({
       .pstack-settings input::placeholder { color: var(--dsw-alias-label-secondary); opacity: 1; }
       .pstack-settings summary { cursor: pointer; font-weight: 500; padding: 10px 0; }
       .pstack-settings details[open] > summary { margin-bottom: 8px; }
+      .pstack-replace-row { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0,4fr) minmax(0,3fr) minmax(0,4fr) auto; gap: 8px 12px; align-items: center; }
       .pstack-role-row { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(12,minmax(0,1fr)); gap: 12px; align-items: center; }
       .pstack-pools { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 20px; }
       .pstack-pool { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
       @container pstack-settings (max-width: 600px) {
         .pstack-settings :is(button,select,input:not([type=checkbox])) { min-height: 36px; }
+        .pstack-replace-row { grid-template-columns: minmax(0,1fr) minmax(0,1fr) auto; gap: 8px; }
+        .pstack-replace-row > div { grid-column: 1 / -1; }
         .pstack-role-row { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; padding: 8px 0; }
         .pstack-role-row > :first-child { grid-column: 1 / -1 !important; }
         .pstack-role-row > select { grid-column: auto !important; }
@@ -312,7 +315,7 @@ window.__ModuleLoader__.load({
       verificationTimeoutSeconds: config?.verificationTimeoutSeconds ?? 600,
       models: { ...(config?.models ?? {}) }, pools: { ...(config?.pools ?? {}) },
       efforts: { ...(config?.efforts ?? {}) }, cliPaths: { ...(config?.cliPaths ?? {}) },
-      verificationCli: config?.verificationCli ?? '', extraClis: config?.extraClis ?? '',
+      verificationModel: config?.verificationModel ?? '', verificationCli: config?.verificationCli ?? '', extraClis: config?.extraClis ?? '',
       collaboration: config?.collaboration ?? 'gated', humanConfirmation: config?.humanConfirmation === true,
       discussionAgents: config?.discussionAgents ?? 3, taskConcurrency: config?.taskConcurrency ?? 0,
     })
@@ -320,7 +323,7 @@ window.__ModuleLoader__.load({
     function SettingsCard(props) {
       const view = props?.view === 'summary' ? 'summary' : 'page'
       const [state, setState] = React.useState({ status: 'loading' })
-      const [draft, setDraft] = React.useState({ models: {}, pools: {}, efforts: {}, cliPaths: {}, verificationCli: '', extraClis: '', collaboration: 'gated', humanConfirmation: false, discussionAgents: 3, taskConcurrency: 0 })
+      const [draft, setDraft] = React.useState({ models: {}, pools: {}, efforts: {}, cliPaths: {}, verificationModel: '', verificationCli: '', extraClis: '', collaboration: 'gated', humanConfirmation: false, discussionAgents: 3, taskConcurrency: 0 })
       const [clear, setClear] = React.useState({ phase: 'idle' })
       const clearLedger = async () => {
         if (clear.phase !== 'confirm') return
@@ -334,6 +337,7 @@ window.__ModuleLoader__.load({
             (result.failed ? '，有 ' + result.failed + ' 个文件未能清除' : '') })
         } catch { setClear({ phase: 'error', message: '清除失败，请重试。' }) }
       }
+      const [replacements, setReplacements] = React.useState({})
       const [effortCache, setEffortCache] = React.useState({})
       const [save, setSave] = React.useState('idle')
       const [adding, setAdding] = React.useState({ id: '', path: '' })
@@ -394,6 +398,7 @@ window.__ModuleLoader__.load({
           .then((data) => {
             if (!alive) return
             setState({ status: 'ready', ...data })
+            setReplacements({})
             writeGate(data.config?.collaboration ?? 'gated')
             const initial = settingsDraft(data.config)
             let restored
@@ -454,6 +459,102 @@ window.__ModuleLoader__.load({
         return models
       }
 
+      const nativeRoutes = [...new Set(providers.flatMap(provider => modelsOf(provider).map(model => provider + '/' + model)))]
+      const routeOptions = nativeRoutes.map(route => h('option', { key: route, value: route }, route))
+      // Roles and pools store cli:<id>, while the reviewer stores just the CLI id.
+      const reviewRoute = draft.verificationModel || (draft.verificationCli ? 'cli:' + draft.verificationCli : '')
+      const used = new Map()
+      const track = (route, label, effort) => {
+        if (!route || route === 'inherit') return
+        if (!used.has(route)) used.set(route, { labels: new Set(), levels: new Set() })
+        const usage = used.get(route)
+        usage.labels.add(label)
+        if (effort) usage.levels.add(effort)
+      }
+      track(reviewRoute, '独立评审')
+      for (const { key, label } of ROLES) track(draft.models[key]?.trim(), label, draft.efforts[key])
+      for (const { key, label } of POOLS) {
+        for (const member of (draft.pools[key] || '').split(',')) {
+          const [route, effort] = member.trim().split('@')
+          track(route, label + '池', effort)
+        }
+      }
+
+      const chooseReplacement = async (source, target) => {
+        const update = patch => setReplacements(prev => ({ ...prev, [source]: patch }))
+        if (!target) return update(null)
+        if (target.startsWith('cli:')) return update({ target, efforts: [] })
+        const info = annotations[target]
+        if (info?.efforts && !info.error) return update({ target, efforts: info.efforts })
+        update({ target })
+        let result
+        try {
+          const response = await fetch(BASE + '/efforts?route=' + encodeURIComponent(target),
+            { credentials: 'same-origin', signal: AbortSignal.timeout(8000) })
+          const data = await response.json()
+          if (!response.ok || !data.ok || !Array.isArray(data.efforts)) throw Error()
+          result = { target, efforts: data.efforts }
+        } catch { result = { target, error: '无法读取推理等级，请重新选择。' } }
+        setReplacements(prev => prev[source]?.target === target ? { ...prev, [source]: result } : prev)
+      }
+
+      const replaceRoute = (source, { target, efforts: supported }) => {
+        const level = effort => supported.includes(effort) ? effort : ''
+        const models = { ...draft.models }, efforts = { ...draft.efforts }, pools = { ...draft.pools }
+        for (const { key } of ROLES) {
+          if (models[key]?.trim() !== source) continue
+          models[key] = target
+          efforts[key] = level(efforts[key] || '')
+        }
+        for (const { key } of POOLS) {
+          const members = (pools[key] || '').split(',').map(part => part.trim()).filter(Boolean)
+          if (!members.some(part => part.split('@')[0] === source)) continue
+          pools[key] = [...new Set(members.map(part => {
+            const [route, effort] = part.split('@')
+            if (route !== source) return part
+            const next = level(effort)
+            return next ? target + '@' + next : target
+          }))].join(',')
+        }
+        const review = target.startsWith('cli:')
+          ? { verificationModel: '', verificationCli: target.slice(4) }
+          : { verificationModel: target, verificationCli: '' }
+        setDraft({ ...draft, models, efforts, pools, ...(reviewRoute === source ? review : {}) })
+        setReplacements({})
+      }
+      const replacementRow = ([source, { labels, levels }]) => {
+        const choice = replacements[source]
+        const target = choice?.target || ''
+        const isCli = target.startsWith('cli:')
+        const [provider, model] = isCli ? [target, ''] : split(target)
+        const alternatives = name => modelsOf(name).filter(id => name + '/' + id !== source)
+        const eligible = cli => cli.available && (source !== reviewRoute || cli.reviewSupported)
+        const ready = !!choice?.efforts && target !== source && (isCli
+          ? allClis.some(cli => 'cli:' + cli.id === target && eligible(cli))
+          : nativeRoutes.includes(target))
+        const reset = ready ? [...levels].filter(value => !choice.efforts.includes(value)) : []
+        return h('div', { key: source, className: 'pstack-replace-row' },
+          h('div', { style: { minWidth: 0, overflowWrap: 'anywhere' } },
+            h('div', null, source), h('small', { style: S.muted }, [...labels].join(' · '))),
+          h('select', { style: S.field, 'aria-label': '替换厂商 ' + source, value: provider,
+            onChange: event => {
+              const next = event.target.value
+              return chooseReplacement(source, !next || next.startsWith('cli:') ? next : next + '/' + alternatives(next)[0])
+            } },
+            h('option', { value: '' }, '选择厂商'),
+            ...providers.map(name => h('option', { key: name, value: name, disabled: !alternatives(name).length }, name)),
+            cliOptions(source, eligible)),
+          h('select', { style: S.field, 'aria-label': '替换模型 ' + source, value: model,
+            disabled: !provider || isCli, onChange: event => chooseReplacement(source, provider + '/' + event.target.value) },
+            !provider || isCli ? h('option', { value: '' }, isCli ? '—' : '选择模型')
+              : alternatives(provider).map(id => h('option', { key: id, value: id }, id))),
+          h('button', { type: 'button', style: S.ghost, disabled: !ready, 'aria-label': '应用替换 ' + source,
+            onClick: () => ready && replaceRoute(source, choice) }, '替换'),
+          target && (!ready || reset.length > 0) && h('small', { style: { ...S.muted, gridColumn: '1 / -1' } },
+            choice.error || (!ready ? isCli ? '请选择可用且支持所列用途的 CLI。' : '读取推理等级…'
+              : isCli ? '替换为 CLI 后将清除推理等级。' : '目标模型不支持 ' + reset.join('、') + '，替换后这些等级将使用默认值。')))
+      }
+
       const effortsFor = (route) => {
         if (route === null || route === '') return []
         const annotated = annotations[route]?.efforts
@@ -489,6 +590,12 @@ window.__ModuleLoader__.load({
       }
       const allClis = [...candidates.values()].map(cliStatus)
       const visibleClis = allClis.filter(cli => !extraIds.has(cli.id))
+      const cliOptions = (exclude = '', eligible = cli => cli.available) => {
+        const choices = allClis.filter(cli => 'cli:' + cli.id !== exclude)
+        return choices.length ? h('optgroup', { key: 'cli', label: '本地 CLI' },
+          choices.map(cli => h('option', { key: cli.id, value: 'cli:' + cli.id, disabled: !eligible(cli) },
+            cli.id + (!cli.available ? '（不可用）' : !eligible(cli) ? '（不支持独立评审）' : '')))) : null
+      }
       const checkCli = async (id, path) => {
         cliProbe.requests.get(id)?.abort()
         const controller = new AbortController()
@@ -508,7 +615,7 @@ window.__ModuleLoader__.load({
         }
       }
       const healthInput = { models: draft.models, pools: draft.pools, efforts: draft.efforts,
-        cliPaths: draft.cliPaths, verificationCli: draft.verificationCli, extraClis: draft.extraClis }
+        cliPaths: draft.cliPaths, verificationModel: draft.verificationModel, verificationCli: draft.verificationCli, extraClis: draft.extraClis }
       const healthKey = JSON.stringify(healthInput)
       const healthResult = health.key === healthKey ? health.result : null
       const healthError = health.key === healthKey ? health.error : ''
@@ -636,10 +743,7 @@ window.__ModuleLoader__.load({
       }, [
         h('option', { key: '', value: '' }, '选择厂商'),
         ...providers.map((p) => h('option', { key: p, value: p }, p)),
-        ...visibleClis.length === 0
-          ? []
-          : [h('optgroup', { key: 'cli', label: '本地 CLI' },
-            visibleClis.map((cli) => h('option', { key: `cli:${cli.id}`, value: `cli:${cli.id}` }, cli.id)))],
+        cliOptions(),
       ]),
       h('select', {
         style: { ...S.field },
@@ -715,10 +819,7 @@ window.__ModuleLoader__.load({
           }, [
             h('option', { key: '', value: '' }, '跟随会话'),
             ...providers.map((p) => h('option', { key: p, value: p }, p)),
-            ...visibleClis.length === 0
-              ? []
-              : [h('optgroup', { key: 'cli', label: '本地 CLI' },
-                visibleClis.map((cli) => h('option', { key: `cli:${cli.id}`, value: `cli:${cli.id}` }, cli.id)))],
+            cliOptions(),
           ]),
           h('select', {
             key: `${role}-model`, 'aria-label': `${name}模型`,
@@ -767,7 +868,7 @@ window.__ModuleLoader__.load({
                   models: { ...previous.models, ...(plan.models ?? {}) },
                   efforts: { ...previous.efforts, ...(plan.efforts ?? {}) },
                   pools: { ...previous.pools, ...(plan.pools ?? {}) },
-                  ...(typeof plan.verificationCli === 'string' ? { verificationCli: plan.verificationCli } : {}),
+                  ...(!previous.verificationModel && typeof plan.verificationCli === 'string' ? { verificationCli: plan.verificationCli } : {}),
                 }))
                 setSave('idle')
               } catch (error) {
@@ -795,6 +896,32 @@ window.__ModuleLoader__.load({
         ),
         poolDialogView,
 
+        h('div', { style: S.divider }),
+        h('div', { style: S.sectionTitle }, '独立评审'),
+        h('div', { className: 'pstack-setting-label', style: S.name }, '评审模型或 CLI'),
+        h('select', {
+          style: { ...S.field, ...S.wide }, 'aria-label': '评审模型或 CLI',
+          value: draft.verificationModel || draft.verificationCli || '',
+          onChange: event => {
+            const value = event.target.value
+            const native = nativeRoutes.includes(value)
+            setDraft({ ...draft, verificationCli: native ? '' : value, verificationModel: native ? value : '' })
+          },
+        }, [
+          h('option', { key: '', value: '' }, '不启用'),
+          h('optgroup', { key: 'native', label: '已配置模型' }, routeOptions),
+          ...(draft.verificationModel && !nativeRoutes.includes(draft.verificationModel)
+            ? [h('option', { key: 'missing', value: draft.verificationModel, disabled: true }, draft.verificationModel + '（不可用）')] : []),
+          ...allClis.map(cli => h('option', { key: cli.id, value: cli.id, disabled: !cli.available || !cli.reviewSupported },
+            `${cli.id}（${cli.checking ? '检查中' : !cli.available ? cli.checked ? '不可用' : '待检查' : cli.reviewSupported ? '只读独立评审' : '暂不支持独立评审'}）`)),
+          ...(draft.verificationCli && !candidates.has(draft.verificationCli)
+            ? [h('option', { key: draft.verificationCli, value: draft.verificationCli, disabled: true }, `${draft.verificationCli}（不可用）`)] : []),
+        ]),
+
+        draft.verificationModel && h('div', { style: S.intro }, '将任务范围和变更证据发送给所选模型单独评审。模型无法调用工具或运行测试。'),
+        h('div', { className: 'pstack-setting-label', style: S.name }, '评审超时（秒）'),
+        h('input', { type: 'number', min: 30, max: 1800, step: 30, 'aria-label': '评审超时秒数', style: { ...S.field, ...S.wide },
+          value: draft.verificationTimeoutSeconds ?? 600, onChange: event => setDraft({ ...draft, verificationTimeoutSeconds: Number(event.target.value) }) }),
         h('div', { style: S.divider }),
         h('div', { style: S.sectionTitle }, '多 Agent 协作'),
         h('label', { title: '同步到 DSH 宿主设置，对所有会话生效。关闭后停止自动同步，不撤销已保存的授权。', style: { gridColumn: '1 / -1', display: 'flex', alignItems: 'center', gap: 8 } },
@@ -825,25 +952,9 @@ window.__ModuleLoader__.load({
 
 
         h('div', { style: S.divider }),
-        h('div', { style: S.sectionTitle }, '独立评审'),
-        h('div', { className: 'pstack-setting-label', style: S.name }, '评审 CLI'),
-        h('select', {
-          style: { ...S.field, ...S.wide }, 'aria-label': '评审 CLI',
-          value: draft.verificationCli ?? '',
-          onChange: (event) => setDraft({ ...draft, verificationCli: event.target.value }),
-        }, [
-          h('option', { key: '', value: '' }, '不启用'),
-          ...allClis.map(cli => h('option', { key: cli.id, value: cli.id, disabled: !cli.available || !cli.reviewSupported },
-            `${cli.id}（${cli.checking ? '检查中' : !cli.available ? cli.checked ? '不可用' : '待检查' : cli.reviewSupported ? '只读独立评审' : '暂不支持独立评审'}）`)),
-          ...(draft.verificationCli && !candidates.has(draft.verificationCli)
-            ? [h('option', { key: draft.verificationCli, value: draft.verificationCli, disabled: true }, `${draft.verificationCli}（不可用）`)] : []),
-        ]),
-
-        h('div', { className: 'pstack-setting-label', style: S.name }, '评审超时（秒）'),
-        h('input', { type: 'number', min: 30, max: 1800, step: 30, 'aria-label': '评审超时秒数', style: { ...S.field, ...S.wide },
-          value: draft.verificationTimeoutSeconds ?? 600, onChange: event => setDraft({ ...draft, verificationTimeoutSeconds: Number(event.target.value) }) }),
+        h('div', { style: S.sectionTitle }, '模型配置'),
         h('details', { style: { gridColumn: '1 / -1' } },
-          h('summary', null, '本地 CLI 路径'),
+          h('summary', null, 'CLI 配置'),
           h('div', { className: 'pstack-settings-grid', style: S.grid },
         ...visibleClis.flatMap((cli) => [
           h('div', { key: `${cli.id}-name`, className: 'pstack-setting-label', style: S.cliName },
@@ -910,6 +1021,13 @@ window.__ModuleLoader__.load({
           }, '添加'),
         ),
         )),
+        h('details', { style: { gridColumn: '1 / -1' } },
+          h('summary', null, '模型替换'),
+          h('div', { className: 'pstack-settings-grid', style: S.grid },
+            h('div', { style: S.intro }, used.size
+              ? '选择厂商和模型，或直接选择本地 CLI。替换会更新所列全部用途，保存后生效。'
+              : '独立评审、模型池和模型分工暂未指定模型或 CLI。'),
+            ...[...used].map(replacementRow))),
         h('div', { style: S.divider }),
         h('div', { style: S.sectionTitle }, '运行账本'),
         h('div', { style: { gridColumn: '1 / -1', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },

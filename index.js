@@ -115,14 +115,15 @@ export const Config = schema === undefined
         ),
       )
       .description('本地 CLI（ACP 后端）的路径修正。填了就以它为准，用来补 PATH 里找不到的 codex / kimi。'),
+    verificationModel: schema.string().default('').description('独立评审使用的 DSH 模型，格式为 provider/model。与评审 CLI 二选一。'),
     verificationCli: schema
       .string()
       .default('')
-      .description('独立评审 CLI。当前执行适配器支持 codex；会运行只读评审并核对证据。留空不启用独立 CLI 验证，进程独立不代表厂商一定不同。'),
+      .description('独立评审 CLI。支持 codex 和 cursor，会运行只读评审并核对证据。留空不启用独立 CLI 验证，进程独立不代表厂商一定不同。'),
     verificationReuse: schema.union([schema.const('reuse'), schema.const('off')]).default('reuse').description('Reuse identical fingerprint-bound reviews with explicit degradation; off always runs a fresh reviewer.'),
     verificationMaxCommands: schema.number().min(1).max(100).default(4).description('Maximum commands the independent reviewer may run; at least 1 so a zero-budget rubber stamp is impossible.'),
     verificationEvidenceCharacters: schema.number().min(1).max(240000).default(24000).description('Hard character budget for local reviewer evidence.'),
-    verificationTimeoutSeconds: schema.number().min(30).max(1800).default(600).description('独立 CLI 评审超时秒数，整数 30–1800，默认 600。超时保留诊断并保持未验证。'),
+    verificationTimeoutSeconds: schema.number().min(30).max(1800).default(600).description('独立评审超时秒数，整数 30–1800，默认 600。超时保留诊断并保持未验证。'),
     models: schema
       .object(
         Object.fromEntries(

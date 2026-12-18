@@ -1581,7 +1581,7 @@ if (card !== undefined) {
   const render = () => instance.render(card, { view: 'page' })
   const field = label => nodes(render()).find(node => node.props?.['aria-label'] === label)
   const button = label => nodes(render()).find(node => node.type === 'button' && node.children.includes(label))
-  const option = () => nodes(field('评审 CLI')).find(node => node.type === 'option' && node.props.value === 'codex')
+  const option = () => nodes(field('评审模型或 CLI')).find(node => node.type === 'option' && node.props.value === 'codex')
   const add = async path => {
     field('CLI 名称').props.onChange({ target: { value: 'codex' } })
     field('CLI 路径').props.onChange({ target: { value: path } })
@@ -1613,11 +1613,73 @@ if (card !== undefined) {
   host.cliCheck = request => ({ ...request, available: true, reviewSupported: true })
   await field('检查 codex').props.onClick()
   if (option()?.props.disabled) failures.push('retrying a repaired CLI did not re-enable review')
-  field('评审 CLI').props.onChange({ target: { value: 'codex' } })
+  field('评审模型或 CLI').props.onChange({ target: { value: 'codex' } })
   button('保存设置').props.onClick(); await instance.settle()
   if (host.savedConfig?.verificationCli !== 'codex' || host.savedConfig.cliPaths.codex !== '/fixture/broken-codex') failures.push('added reviewer path or selection did not save')
   field('移除 codex').props.onClick()
-  if (option() || field('评审 CLI').props.value !== '') failures.push('removed custom CLI remained selected')
+  if (option() || field('评审模型或 CLI').props.value !== '') failures.push('removed custom CLI remained selected')
+  instance.unmount()
+}
+
+// Route identity includes the provider but excludes per-use reasoning levels.
+{
+  const from = 'deepseek-official/deepseek-flash', to = 'openai/gpt-6.1-sol'
+  const host = { payload: { ...PAYLOAD, acp: [...PAYLOAD.acp,
+    { id: 'cursor', available: true, path: '/fixture/cursor', source: 'extra', reviewSupported: true },
+    { id: 'other', available: true, path: '/fixture/other', source: 'scan', reviewSupported: false }],
+    config: { ...PAYLOAD.config, extraClis: 'cursor=/fixture/cursor',
+    models: { ...PAYLOAD.config.models, 'bug-fix': from },
+    efforts: { 'bug-fix': 'high', 'judgment-and-prose': 'max' },
+    pools: { strong: from + '@high,' + to + '@high,' + from + '@low',
+      medium: from + '@max,another/deepseek-flash', weak: 'inherit' } } } }
+  const instance = loadClient({ host })
+  const flatten = node => !node || typeof node !== 'object' ? [] : Array.isArray(node) ? node.flatMap(flatten) : [node, ...node.children.flatMap(flatten)]
+  const render = () => flatten(instance.render(instance.seats['dsh-pstack'], { view: 'page' }))
+  const field = name => render().find(node => node.props?.['aria-label'] === name)
+  render(); await instance.settle()
+  const reviewer = field('评审模型或 CLI')
+  if (!flatten(reviewer).some(node => node.props?.value === from)) failures.push('native reviewer is missing from the configured catalogue')
+  reviewer.props.onChange({ target: { value: from } })
+  const rows = render().filter(node => node.props?.className === 'pstack-replace-row')
+  if (rows.length !== 3 || !field('替换厂商 another/deepseek-flash')) failures.push('replacement routes were not deduplicated by provider and model')
+  const choose = (name, value) => field(name).props.onChange({ target: { value } })
+  const options = name => flatten(field(name)).filter(el => el.type === 'option')
+  await choose('替换厂商 ' + from, 'openai')
+  if (options('替换模型 ' + from).map(el => el.props.value).join(',') !== 'gpt-5.4,gpt-6.1-sol') failures.push('model choices must be scoped to the replacement provider')
+  await choose('替换模型 ' + from, 'gpt-6.1-sol')
+  if (field('应用替换 ' + from).props.disabled || !JSON.stringify(render()).includes('目标模型不支持 max')) failures.push('missing effort reset warning')
+  field('应用替换 ' + from).props.onClick()
+  if (host.savedConfig || field('评审模型或 CLI').props.value !== to || field('替换厂商 ' + from)) failures.push('replacement did not update just the draft')
+  await render().find(node => node.type === 'button' && node.children.includes('保存设置')).props.onClick()
+  await instance.settle()
+  const saved = host.savedConfig
+  if (saved?.verificationModel !== to || saved.verificationCli || saved.models['bug-fix'] !== to ||
+    saved.models['judgment-and-prose'] !== to || saved.efforts['bug-fix'] !== 'high' || saved.efforts['judgment-and-prose'] !== '' ||
+    saved.pools.strong !== to + '@high,' + to + '@low' || saved.pools.medium !== to + ',another/deepseek-flash' ||
+    saved.pools.weak !== 'inherit') failures.push('model replacement lost a reference, provider, pool entry or reasoning effort')
+  const replace = async (source, provider) => {
+    await choose('替换厂商 ' + source, provider)
+    if (provider.startsWith('cli:') && !field('替换模型 ' + source).props.disabled) failures.push('CLI target requested a model')
+    const apply = field('应用替换 ' + source)
+    if (apply.props.disabled) failures.push('valid replacement disabled: ' + provider)
+    apply.props.onClick()
+  }
+  if (!options('替换厂商 ' + to).find(el => el.props.value === 'cli:other')?.props.disabled) failures.push('unsupported CLI allowed for independent review')
+  await replace(to, 'cli:codex')
+  if (field('评审模型或 CLI').props.value !== 'codex' || field('缺陷修复厂商').props.value !== 'cli:codex' ||
+    field('缺陷修复推理等级').props.value || render().filter(el => el.props?.['aria-label'] === '替换厂商 cli:codex').length !== 1) failures.push('CLI bindings were not normalized across roles, pools and review')
+  await replace('cli:codex', 'cli:cursor')
+  await render().find(node => node.type === 'button' && node.children.includes('保存设置')).props.onClick()
+  await instance.settle()
+  const cli = host.savedConfig
+  if (cli.verificationModel || cli.verificationCli !== 'cursor' || cli.models['bug-fix'] !== 'cli:cursor' ||
+    cli.pools.strong !== 'cli:cursor' || cli.pools.medium !== 'cli:cursor,another/deepseek-flash' ||
+    cli.efforts['bug-fix'] || cli.cliPaths.codex !== '/fixture/codex') failures.push('CLI replacement did not persist correctly')
+  await choose('替换厂商 cli:cursor', 'openai')
+  await choose('替换模型 cli:cursor', 'gpt-6.1-sol')
+  field('应用替换 cli:cursor').props.onClick()
+  if (field('评审模型或 CLI').props.value !== to || field('缺陷修复模型').props.value !== 'gpt-6.1-sol' ||
+    field('替换厂商 cli:cursor')) failures.push('replacing a CLI with a native model left stale bindings')
   instance.unmount()
 }
 
