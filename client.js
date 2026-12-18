@@ -1305,7 +1305,7 @@ window.__ModuleLoader__.load({
     let workspace
     const goalLabels = { dispatched: '已派发', developing: '开发中', approval: '待审批', repair: '修复中', acceptance: '整体验收',
       blocked: '已阻塞', verified: '验收通过', cancelled: '已取消', design: '方案设计', implementation: '已授权开发',
-      resources: '资源排队', parked: '已挂起', completed: '已结束', queued: '排队中', starting: '启动中', failed: '失败', reported: '已报告' }
+      resources: '资源排队', parked: '已挂起', completed: '已结束', queued: '排队中', starting: '启动中', failed: '执行失败', reported: '已报告' }
 
     async function postGoalAction(session, action, fields) {
       const res = await fetch(BASE + '/goals', { method: 'POST', credentials: 'same-origin',
@@ -1405,7 +1405,7 @@ window.__ModuleLoader__.load({
         const live = !['failed','completed','cancelled'].includes(t.status)
         return h('details', { key: t.id, style: { marginTop: 6 } },
           h('summary', { style: { cursor: 'pointer' } }, t.id + ' · ' + t.title + ' · ' + t.mode + ' · ' +
-            (t.paused ? '已暂停' : ({ blocked: '已阻塞', issues: t.status === 'completed' ? '已完成 · 发现问题' : '发现问题', failed: '执行失败' }[t.outcome]) || goalLabels[t.status] || goalLabels[t.phase] || t.status)),
+            (t.paused ? '已暂停' : ({ blocked: '已阻塞', issues: t.status === 'completed' ? '已完成 · 发现问题' : '执行失败 · 发现问题', failed: '执行失败' }[t.outcome]) || goalLabels[t.status] || goalLabels[t.phase] || t.status)),
           h('div', { style: S.muted }, t.plan, ' ', t.progress || '', ' ', t.error || ''),
           t.role === 'acceptance' && h('div', null, '独立验收'),
           t.taskType && h('div', { style: S.muted }, '任务类型 · ',
@@ -1427,7 +1427,7 @@ window.__ModuleLoader__.load({
       }
       return h('section', { 'aria-label': '任务中心', style: { padding: 8, whiteSpace: 'normal', overflowWrap: 'anywhere', lineHeight: 1.55 } },
         h('strong', null, '任务与审批中心 · ' + goals.length),
-        h('div', null, ...Object.entries({ all: '全部', approval: '审批', blocked: '阻塞', verified: '验收通过' }).map(([key, label]) =>
+        h('div', null, ...Object.entries({ all: '全部', approval: '审批', failed: '执行失败', blocked: '阻塞', verified: '验收通过' }).map(([key, label]) =>
           button(label, () => setFilter(key), key === filter))),
         (pollError || actionError) && h('div', { role: 'alert', style: { color: '#da7755' } }, pollError || actionError),
         ...goals.slice().reverse().filter(g => filter === 'all' || g.status === filter).map(g =>
@@ -1717,6 +1717,7 @@ window.__ModuleLoader__.load({
         style: { width: 18, height: 18, borderRadius: '50%', objectFit: 'cover', display: 'block' },
       })),
       goalStatus ? (busy ? '执行中' : '可接单') + ' · 后台 ' + goalStatus.active + (goalStatus.pending ? ' · 待审批 ' + goalStatus.pending : '') +
+        (goalStatus.failed ? ' · 执行失败 ' + goalStatus.failed : '') +
         (goalStatus.blocked ? ' · 阻塞 ' + goalStatus.blocked : '') + ' · 验收通过 ' + goalStatus.verified : working ? '执行中' : '空闲中',
       h('svg', { width: 14, height: 14, viewBox: '1 1 14 14', fill: 'none', stroke: 'currentColor',
         strokeWidth: 1.2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true',

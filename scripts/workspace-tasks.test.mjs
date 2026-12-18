@@ -3930,6 +3930,10 @@ test('Full worker issues are distinct from infrastructure failures', async t => 
   assert.equal(row.outcome, 'issues')
   assert.equal(row.reportVerdict, 'ISSUES')
   assert.equal(row.executionStatus, 'failed')
+  assert.equal((await f.view()).goals[0].status, 'failed')
+  const counts = f.tasks.full.status('root')
+  assert.equal(counts.failed, 1)
+  assert.equal(counts.active + counts.blocked, 0)
 })
 
 test('Full Linux fallback stops repeated empty discovery before another shell call', async t => {
@@ -4030,4 +4034,19 @@ test('Full report types reject stale findings and never waive development checks
   await f.work(task, report)
   f.stop(task); await f.sync()
   assert.equal((await f.view()).goals[0].tasks[0].status, 'failed')
+})
+
+test('Full historical failures use only current unreplaced tasks and preserve explicit blockers', async () => {
+  const { goalStatus } = await import('../lib/workspace-goals.mjs')
+  const goal = { id: 'G-2', revision: 2, status: 'blocked' }
+  const task = { goalId: goal.id, revision: 2, status: 'failed', verdict: 'ISSUES' }
+  const tree = { data: { tasks: [{ ...task, revision: 1 }, task] } }
+  assert.equal(goalStatus(tree, goal), 'failed')
+  delete task.verdict
+  task.report = { verdict: 'BLOCKED' }
+  assert.equal(goalStatus(tree, goal), 'failed')
+  task.retriedBy = 'new'
+  tree.data.tasks.push({ ...task, id: 'new', retriedBy: undefined, verdict: 'BLOCKED' })
+  assert.equal(goalStatus(tree, goal), 'blocked')
+  assert.equal(goal.status, 'blocked')
 })
