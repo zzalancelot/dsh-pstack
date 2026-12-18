@@ -4709,3 +4709,32 @@ test('Full evidence index replays only authorized original lines from the curren
   event.data.message.content[0].text = 'redacted'
   await assert.rejects(f.work(review, query), /changed/)
 })
+
+test('Full verification issues reopen read-only acceptance, preserve reports and bound revisions', async t => {
+  const f = await fullFixture(t)
+  const task = await f.start('work')
+  await f.finish(task)
+  const review = await f.started((await f.view()).goals[0].tasks[1])
+  const session = f.agents.get(review.sessionId).session
+  const current = () => f.tasks.assignment(session)
+  const submit = evidence => f.work(review, { action: 'report', verdict: 'PASS', evidence, coverage: ['yes'] })
+  const reopen = job => f.tasks.full.reopen(session, { id: 'verify', verdict: 'ISSUES', summary: 'line mismatch' }, job)
+  await f.check(review)
+  await submit('first')
+  const first = current()
+  assert.equal((await reopen(first)).status, 'revision')
+  assert.equal(current().context.policy.readOnly, true)
+  await f.check(review)
+  await submit('second')
+  await assert.rejects(reopen(first), /Stale/)
+  assert.equal((await reopen(current())).remaining, 0)
+  await submit('third')
+  assert.equal((await reopen(current())).status, 'BLOCKED')
+  f.stop(review)
+  await f.sync()
+  const final = (await f.view()).goals[0].tasks[1]
+  assert.equal(final.status, 'failed')
+  assert.match(final.error, /修订次数/)
+  assert.deepEqual(final.reportHistory.map(v => v.report.evidence), ['first','second'])
+  assert.equal(final.report.version, 3)
+})
