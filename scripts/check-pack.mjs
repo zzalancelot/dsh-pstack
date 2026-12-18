@@ -99,8 +99,17 @@ try {
   for (const script of ['check-assets.mjs', 'check-links.mjs', 'check-client.mjs']) {
     process.stdout.write(run(process.execPath, [join(installed, 'scripts', script)], temporary))
   }
-  process.stdout.write(run(process.execPath, ['--test', '--test-name-pattern=^Full ',
-    join(installed, 'scripts/workspace-tasks.test.mjs')], temporary))
+  try {
+    process.stdout.write(run(process.execPath, ['--test', '--test-name-pattern=^Full ',
+      join(installed, 'scripts/workspace-tasks.test.mjs')], temporary))
+  } catch (error) {
+    if (process.env.GITHUB_ACTIONS && error.stdout) {
+      const detail = error.stdout.split('✖ failing tests:').at(-1).trim().slice(-2800)
+      const escaped = detail.replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A')
+      console.error(`::error title=Installed package tests (${pkg.name})::${escaped}`)
+    }
+    throw error
+  }
   await writeFile(join(temporary, 'smoke.mjs'), `
     import assert from 'node:assert/strict';
     import { readFile, access } from 'node:fs/promises';

@@ -19,7 +19,16 @@ function deferred() {
 
 async function fixture(t, options = {}) {
   const cwd = await mkdtemp(join(tmpdir(), 'pstack-tasks-'))
-  t.after(() => rm(cwd, { recursive: true, force: true }))
+  // Unload like the host before removing the workspace. Scheduled refreshes
+  // otherwise recreate the task store during or after recursive cleanup.
+  const disposers = []
+  t.after(async () => {
+    try {
+      for (const dispose of disposers.reverse()) await dispose()
+    } finally {
+      await rm(cwd, { recursive: true, force: true, maxRetries: 3 })
+    }
+  })
   const calls = [], definitions = new Map(), agents = new Map(), states = new Map()
   const session = (id, path = cwd) => ({ id, header: { cwd: path, agentPreset: 'fixture' }, active: id === 'root', events: [],
     append(type, data) { this.active = true; this.events.push({ type, data }) }, snapshotEvents() { return this.events } })
@@ -50,7 +59,7 @@ async function fixture(t, options = {}) {
     delete services[name]
   }
   const hooks = new Map()
-  const ctx = { get: name => services[name], effect() {}, on: (key, fn) => hooks.set(key, fn), hooks }
+  const ctx = { get: name => services[name], effect(setup) { disposers.push(setup()) }, on: (key, fn) => hooks.set(key, fn), hooks }
   const runtime = { enabled: true, isActive: session => session.active, execution: () => ({ participants: [] }) }
   const settings = normalizeConfig({ taskConcurrency: options.concurrency ?? 2 })
   const make = () => registerWorkspaceTasks(ctx, settings, runtime)
@@ -3786,8 +3795,9 @@ test('Full writer barrier blocks overlapping cross-coordinator and legacy writer
   // while a disjoint legacy writer on src/d starts immediately.
   const legacyBlocked = await f.tasks.create(f.root, { ...taskArgs, writeScopes: ['src/b'] })
   assert.equal(legacyBlocked.status, 'queued')
-  const legacyFree = await f.tasks.create(f.root, { ...taskArgs, writeScopes: ['src/d'] })
-  assert.notEqual(legacyFree.status, 'queued')
+  // Wait for startup to persist its final state before tearing down the store.
+  const legacyFree = await f.started(f.tasks.create(f.root, { ...taskArgs, writeScopes: ['src/d'] }))
+  assert.equal(legacyFree.status, 'running')
 })
 
 test('Full re-registering scopes wakes a parked peer coordinator waiting on the released grant', async t => {
