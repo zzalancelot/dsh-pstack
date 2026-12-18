@@ -1432,7 +1432,7 @@ window.__ModuleLoader__.load({
         (pollError || actionError) && h('div', { role: 'alert', style: { color: '#da7755' } }, pollError || actionError),
         ...goals.slice().reverse().filter(g => filter === 'all' || g.status === filter).map(g =>
           h('article', { key: g.id, style: { borderTop: '1px solid #8884', marginTop: 10, paddingTop: 8 } },
-            h('strong', null, g.id + ' · ' + g.title + ' · ' + (goalLabels[g.status] || g.status)),
+            h('strong', null, g.id + ' · ' + g.title + ' · ' + (g.status === 'verified' && g.productVerdict === 'ISSUES' ? '报告已验收 · 发现问题' : goalLabels[g.status] || g.status)),
             ...g.approvals.filter(a => a.status === 'pending').map(a => question(g, a)),
             ...g.tasks.map(t => row(g, t)),
             h('details', null, h('summary', null, '需求与审批记录 · v' + g.revision),

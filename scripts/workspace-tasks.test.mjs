@@ -3986,3 +3986,48 @@ test('Full typed dispatch supports mixed work, revision inheritance and legacy d
   assert.equal((await f.view()).goals[0].tasks.at(-1).taskType, 'test')
   await assert.rejects(f.dispatch('bad type', { taskType: 'other' }), /Unknown taskType/)
 })
+
+test('Full findings require fresh terminal evidence and independent report acceptance', async t => {
+  const f = await fullFixture(t)
+  await writeFile(join(f.cwd, 'package.json'), JSON.stringify({ scripts: { 'test:integration': 'node --test' } }))
+  const task = await f.start('测试新打出的 Linux 包')
+  const report = { action: 'report', verdict: 'ISSUES', evidence: 'No build metadata' }
+  await assert.rejects(f.work(task, report), /coverage/)
+  report.coverage = ['Missing commit field']
+  await assert.rejects(f.work(task, report), /terminal/)
+  const native = f.services.tools.execute
+  f.services.tools.execute = async () => ({ results: [{ result: { value: {
+    exitCode: 1, stdout: { text: 'missing manifest' },
+  } } }] })
+  assert.equal((await f.check(task)).passed, false)
+  f.services.tools.execute = native
+  await f.work(task, report)
+  f.stop(task); await f.sync()
+  const goal = (await f.view()).goals[0]
+  assert.equal(goal.tasks[0].status, 'completed')
+  assert.equal(goal.tasks[0].outcome, 'issues')
+  assert.equal(goal.status, 'acceptance')
+  const review = await f.started(goal.tasks.at(-1))
+  await f.check(review)
+  await f.work(review, { action: 'report', verdict: 'PASS', evidence: 'confirmed', coverage: ['verified manifest'] })
+  finishChild(f, review)
+  f.stop(review)
+  await f.sync()
+  const accepted = (await f.view()).goals[0]
+  assert.equal(accepted.status, 'verified')
+  assert.equal(accepted.productVerdict, 'ISSUES')
+  assert.equal(accepted.repairs, 0)
+})
+
+test('Full report types reject stale findings and never waive development checks for writers', async t => {
+  const f = await fullFixture(t)
+  const task = await f.start('review', { taskType: 'review' })
+  await f.check(task)
+  await writeFile(join(f.cwd, 'change.txt'), 'changed')
+  const report = { action: 'report', verdict: 'ISSUES', evidence: 'problem', coverage: ['found'] }
+  await assert.rejects(f.work(task, report), /terminal/)
+  await f.plan(task, 'src')
+  await f.work(task, report)
+  f.stop(task); await f.sync()
+  assert.equal((await f.view()).goals[0].tasks[0].status, 'failed')
+})
