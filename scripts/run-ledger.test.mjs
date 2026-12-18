@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
-import { createRunLedger, runDirectory } from '../lib/run-ledger.mjs'
+import { createRunLedger, runDirectory, readRunLedger } from '../lib/run-ledger.mjs'
 import { foldSessionUsage, totalsOfBuckets } from '../lib/session-usage.mjs'
 
 async function fixture(t) {
@@ -169,7 +169,7 @@ test('native prunes preserve event continuity without recording phantom results'
   assert.deepEqual(run.sessions[0].tools, [{ ...step, name: 'read', outcome: 'ok' }])
 })
 
-test('ledger API uses the host workspace and skips broken records without exposing arbitrary fields', async t => {
+test('ledger API spans workspaces and skips broken records without exposing arbitrary fields', async t => {
   const { registerConfigRoute } = await import('../lib/settings-route.mjs')
   const f = await fixture(t)
   const saved = process.env.PSTACK_RUNS_ROOT
@@ -180,7 +180,7 @@ test('ledger API uses the host workspace and skips broken records without exposi
   })
   let handler
   const services = {
-    sessions: { get: key => key === 'root' ? f.session : undefined },
+    sessions: { get: key => key === 'root' ? f.session : key === 'peer' ? { header: { cwd: join(f.cwd, 'elsewhere') } } : undefined },
     workingDirectory: { get: session => session === f.session ? f.cwd : undefined },
     webServer: { register: spec => { assert.equal(spec.auth, 'required'); handler = spec.handler } },
   }
@@ -207,10 +207,14 @@ test('ledger API uses the host workspace and skips broken records without exposi
   await writeFile(join(f.dir, 'first.json'), JSON.stringify(record))
   await writeFile(join(f.dir, 'bad.json'), '{')
   start('second')
+  ledger.start({ id: 'peer', snapshotEvents: () => [] }, join(f.cwd, 'elsewhere'), 'third', [])
   const { status, body } = await get('root')
   assert.equal(status, 200)
   assert.equal(body.unreadable, 1)
-  assert.equal(body.runs.length, 2)
+  assert.equal(body.runs.length, 3)
+  assert.deepEqual((await get('peer')).body, body)
+  assert.equal(body.runs.find(r => r.taskId === 'third').rootSession, 'peer')
+  assert.ok(body.runs.every((r, i) => !i || r.started <= body.runs[i - 1].started))
   assert.equal(body.runs.find(r => r.taskId === 'second').tokens, null)
   const first = body.runs.find(r => r.taskId === 'first')
   assert.deepEqual(first.efficiency, [{ checks: 1, passed: 1, checkMs: 45, retries: 0, blocked: 0 }])
@@ -258,4 +262,26 @@ test('confirmed global clear serializes with pending saves and preserves new run
   assert.equal(await readFile(exportPath, 'utf8'), original)
   assert.equal((await clear('POST', headers)).body.removed, 1)
   assert.equal((await clear('POST', headers)).body.removed, 0)
+})
+
+test('Full history shows only coordinator runs and counts child usage once', async t => {
+  const f = await fixture(t)
+  const { ledger, start, emit } = f.open()
+  start('parent')
+  emit('assistant/message', message(20))
+  ledger.workers([{ coordinatorTaskId: 'parent', sessionId: 'worker', id: 'task-1', status: 'running' }])
+  ledger.event({ id: 'worker' }, { type: 'assistant/message', seq: 0, data: message(10) })
+  await ledger.flush()
+  const parent = await f.read('parent')
+  const old = f.open()
+  old.ledger.start({ id: 'worker', snapshotEvents: () => [] }, join(f.cwd, 'child-worktree'), 'standalone', [])
+  await old.ledger.flush()
+  start('another')
+  await ledger.flush()
+  const { runs } = await readRunLedger(f.root)
+  assert.deepEqual(runs.map(r => r.taskId).sort(), ['another', 'parent'])
+  const row = runs.find(r => r.taskId === 'parent')
+  assert.deepEqual(row.sessions.map(s => s.id), ['root', 'worker'])
+  assert.deepEqual(row.tokens, parent.tokens)
+  assert.equal(row.tokens.total, row.sessions[0].tokens + row.sessions[1].tokens)
 })

@@ -334,23 +334,52 @@ else if (composerUsageRegistration.spec.priority !== -1) failures.push('composer
 
 {
   const session = id => ({ id, role: 'root', tools: [], skills: [], verification: [], closeout: [], retries: 0 })
-  const host = { runs: ['other', 'here'].map(id => ({ taskId: id, started: 1700000000000, sessions: [session(id)],
+  const host = { runs: ['other', 'here'].map(id => ({ key: id, taskId: id, rootSession: id, started: 1700000000000, sessions: [session(id)],
     complete: id === 'other', issues: ['missing-usage'], models: [], tokens: { total: 1234, input: 234, output: 0, cacheRead: 1000, cacheWrite: 0 } })) }
+  const child = { ...session('child'), role: 'worker', tokens: 234, calls: 1 }
+  const primary = { ...session('other'), tokens: 1000, calls: 1 }
+  host.runs[0].sessions = [primary, child]
+  host.runs[0].models = [{ name: 'demo/fast', calls: 2, tokens: 1234 }]
+  host.runs[1].models = [{ name: 'demo/fast (推测)', calls: 1, tokens: 234 }, { name: 'demo/pro', calls: 1, tokens: 1000 }]
+  host.runs.push({ ...host.runs[0], key: 'older', taskId: 'older', started: 1600000000000 })
   const instance = loadClient({ host })
   const { spec, component } = instance.registrations.find(r => r.spec.id === 'pstack-run-ledger')
   if (spec.name !== 'conversation.session.header.actions' || spec.order !== -9) failures.push('ledger placement')
-  const draw = (sessionId = 'here') => instance.render(component, { sessionId })
+  const byId = { here: { title: '创造模式开发' }, other: { title: '修复发版' } }
+  const draw = (sessionId = 'here') => instance.render(component, { sessionId, useSessions: select => select({ byId }) })
   const nodes = n => !n || typeof n !== 'object' ? [] : Array.isArray(n) ? n.flatMap(nodes) : [n, ...n.children.flatMap(nodes)]
   const click = label => nodes(draw()).find(n => n.type === 'button' && n.children.includes(label)).props.onClick()
   click('运行账本')
   if (host.runReads) failures.push('ledger read while closed')
   draw(); await instance.settle()
-  if (!JSON.stringify(draw()).includes('1,234')) failures.push('ledger totals')
-  click('当前会话')
-  if (!JSON.stringify(draw()).includes('用量缺失') || JSON.stringify(draw()).includes('"other"')) failures.push('ledger scope')
+  const entries = () => nodes(draw()).filter(n => n.props?.className === 'entry')
+  if (!JSON.stringify(draw()).includes('按会话') || /全部工作区|当前会话/.test(JSON.stringify(draw())) || entries().length !== 2) failures.push('global ledger default')
+  const entry = entries()[0]
+  if (entry.children[1].children[0] !== '修复发版' || entry.children.at(-1).children[0] !== '2,468') failures.push('ledger title and token rows')
+  const details = () => nodes(draw()).filter(n => n.type === 'summary')
+  const picker = () => nodes(draw()).find(n => n.props?.['aria-label'] === '查看运行')
+  if (details().length !== 2 || !details()[0].children.includes('2,000') || !details()[1].children.includes('468')) failures.push('ledger must combine repeated parent and child sessions')
+  if (!picker().children[0].children.includes(2)) failures.push('ledger run count')
+  picker().props.onChange({ target: { value: 'older' } })
+  if (!details()[1].children.includes('234') || !JSON.stringify(draw()).includes('运行 ID')) failures.push('ledger single run breakdown')
+  picker().props.onChange({ target: { value: '' } })
+  byId.other.title = '已重命名'
+  if (entries()[0].props.title !== '已重命名') failures.push('ledger stale session title')
+  delete byId.other
+  if (entries()[0].props.title !== '未命名会话') failures.push('ledger missing title fallback')
+  click('按模型')
+  const modelRows = () => nodes(nodes(draw()).find(n => n.props?.['aria-label'] === '模型用量排名')).filter(n => n.type === 'button')
+  if (modelRows().length !== 2 || modelRows()[0].props.title !== 'demo/fast' ||
+      !modelRows()[0].children.at(-1).children.includes('2,702') || !JSON.stringify(draw()).includes('来自推测')) failures.push('global model ranking')
+  modelRows()[1].props.onClick()
+  const target = nodes(draw()).find(n => n.props?.title === '查看会话 · 创造模式开发')
+  if (!JSON.stringify(target).includes('1,000')) failures.push('model usage by session')
+  target.props.onClick()
+  if (!entries()[1].props['aria-pressed'] || !JSON.stringify(draw()).includes('用量缺失')) failures.push('model session drill down')
+  if (host.runReads !== 1) failures.push('ledger views refetched the same data')
   host.runs = []
   click('刷新'); draw(); await instance.settle()
-  if (!JSON.stringify(draw()).includes('当前会话暂无')) failures.push('empty ledger')
+  if (!JSON.stringify(draw()).includes('暂无运行记录')) failures.push('empty ledger')
   if (draw('next').props['aria-expanded'] !== false) failures.push('ledger leaked into next session')
   instance.unmount()
 }

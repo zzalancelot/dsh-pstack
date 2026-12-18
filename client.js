@@ -1101,12 +1101,59 @@ window.__ModuleLoader__.load({
       'sequence-gap': '事件不连续', 'missing-sequence': '缺少事件序号', 'missing-log': '日志缺失',
       'storage-error': '写入失败', 'invalid-event': '事件异常', disposed: '会话已释放', superseded: '任务已替换', 'unmatched-result': '工具结果未匹配' }
 
-    function runDetail(run) {
+    // The API returns newest first. Each run total already includes its
+    // descendants. Aggregate session rows separately for the breakdown.
+    function groupLedgerRuns(runs) {
+      const groups = new Map()
+      const add = (a, b) => a == null && b == null ? null : (a ?? 0) + (b ?? 0)
+      for (const run of runs) {
+        const key = run.rootSession
+        if (!groups.has(key)) groups.set(key, { key, rootSession: key, started: run.started,
+          history: [], sessions: new Map(), models: new Map(), issues: new Set(), complete: true, tokens: null })
+        const group = groups.get(key)
+        group.history.push(run)
+        group.complete &&= run.complete
+        for (const issue of run.issues) group.issues.add(issue)
+        if (run.tokens) {
+          group.tokens ??= { total: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+          for (const bucket of Object.keys(group.tokens)) group.tokens[bucket] += run.tokens[bucket]
+        }
+        for (const model of run.models) {
+          const item = group.models.get(model.name) ?? { name: model.name, calls: 0, tokens: null }
+          item.calls += model.calls
+          item.tokens = add(item.tokens, model.tokens)
+          group.models.set(model.name, item)
+        }
+        for (const row of run.sessions) {
+          const item = group.sessions.get(row.id) ?? { ...row, calls: 0, retries: 0, tokens: null,
+            tools: [], skills: new Set(), verification: [], closeout: [] }
+          item.calls += row.calls
+          item.retries += row.retries
+          item.tokens = add(item.tokens, row.tokens)
+          for (const skill of row.skills) item.skills.add(skill)
+          for (const field of ['tools', 'verification', 'closeout']) item[field].push(...row[field])
+          group.sessions.set(row.id, item)
+        }
+      }
+      return Array.from(groups.values(), group => ({ ...group, issues: [...group.issues],
+        models: [...group.models.values()].sort((a, b) => b.tokens - a.tokens),
+        sessions: Array.from(group.sessions.values(), row => ({ ...row, skills: [...row.skills] })) }))
+    }
+
+    function runDetail(group, selectedRun, selectRun) {
+      const run = group.history.find(item => item.key === selectedRun) ?? group
       const total = run.tokens?.total
       const billable = total - run.tokens?.output
       const hit = billable > 0 ? (100 * run.tokens.cacheRead / billable).toFixed(1) + '%' : '—'
-      return h('article', { key: run.taskId, className: 'pane', 'aria-label': '运行详情' },
-        h('div', { className: 'row' }, h('small', null, new Date(run.started).toLocaleString('zh-CN')), h('small', null, '缓存命中率 ', hit)),
+      return h('article', { key: run.key, className: 'pane', 'aria-label': '运行详情' },
+        h('div', { className: 'row' },
+          h('select', { 'aria-label': '查看运行', value: run === group ? '' : run.key,
+            onChange: event => selectRun(event.target.value), style: { maxWidth: '100%', font: 'inherit', color: 'inherit',
+              padding: '5px 8px', background: 'var(--dsw-alias-bg-layer-2)', border: '1px solid var(--line)', borderRadius: 6 } },
+            h('option', { value: '' }, '会话合计 · ', group.history.length, ' 次运行'),
+            group.history.map(item => h('option', { key: item.key, value: item.key },
+              runDate(item.started), ' · ', runCount(item.tokens?.total), ' Tokens'))),
+          h('small', null, '缓存命中率 ', hit)),
         h('div', null, h('strong', { style: { fontSize: 26, letterSpacing: '-.5px' } }, runCount(total)),
           h('small', null, run.complete ? '  Tokens' : '  Tokens · 已观测')),
         !run.complete && h('div', { className: 'warn' }, '记录不完整 · ', run.issues.map(k => Object.hasOwn(runIssue, k) ? runIssue[k] : k).join('、')),
@@ -1137,16 +1184,72 @@ window.__ModuleLoader__.load({
             className: tool.outcome === 'ok' ? '' : 'warn' }, j ? '、' : '', tool.name, tool.outcome === 'ok' ? '' : tool.outcome === 'failed' ? '（失败）' : '（未知）'))),
           s.verification.length > 0 && h('div', null, '验证 · ', s.verification.join(' / ')),
           s.closeout.length > 0 && h('div', null, '收尾 · ', s.closeout.join(' / ')))),
-        h('small', null, '运行 ID · ', run.taskId))
+        h('small', null, run === group ? '主会话 ID · ' : '运行 ID · ', run === group ? group.rootSession : run.taskId))
     }
 
-    function RunLedger({ sessionId }) {
+    function groupLedgerModels(groups) {
+      const models = new Map()
+      for (const group of groups) {
+        for (const model of group.models) {
+          // A hinted route and a confirmed route can refer to the same model.
+          const key = model.name.replace(/ \(推测\)$/, '')
+          if (!models.has(key)) models.set(key, { key, calls: 0, hinted: 0, total: null, sessions: new Map(), complete: true })
+          const item = models.get(key)
+          const session = item.sessions.get(group.key) ?? { rootSession: group.rootSession, calls: 0, total: null }
+          if (key !== model.name) item.hinted += model.calls
+          if (!group.complete || model.tokens == null) item.complete = false
+          for (const target of [item, session]) {
+            target.calls += model.calls
+            if (model.tokens != null) target.total = (target.total ?? 0) + model.tokens
+          }
+          item.sessions.set(group.key, session)
+        }
+      }
+      const descending = (a, b) => (b.total ?? -1) - (a.total ?? -1)
+      return Array.from(models.values(), item => ({ ...item, sessions: [...item.sessions.values()].sort(descending) })).sort(descending)
+    }
+
+    function modelLedger(models, selected, select, runTitle, openSession) {
+      if (!models.length) return h('p', null, '暂无模型用量记录。')
+      const current = models.find(m => m.key === selected) ?? models[0]
+      const sum = models.reduce((n, m) => n + (m.total ?? 0), 0)
+      const share = (n, total) => n == null || !total ? '—' : (n * 100 / total).toFixed(1) + '%'
+      const bar = (n, total) => h('div', { className: 'track' },
+        h('span', { style: { background: '#508dea', width: (total ? n * 100 / total : 0) + '%' } }))
+      return h('div', { className: 'split' },
+        h('nav', { className: 'pane', 'aria-label': '模型用量排名' }, models.map(m =>
+          h('button', { key: m.key, type: 'button', className: 'entry', title: m.key,
+            'aria-pressed': m === current, onClick: () => select(m.key) },
+            h('div', { className: 'row' }, h('small', null, m.key.split('/')[0]), h('small', null, share(m.total, sum))),
+            h('strong', null, m.key.slice(m.key.indexOf('/') + 1)),
+            bar(m.total, sum),
+            h('small', null, runCount(m.total), ' Tokens · ', runCount(m.calls), ' 次调用')))),
+        h('article', { key: current.key, className: 'pane', 'aria-label': '模型用量详情' },
+          h('div', { className: 'row' }, h('strong', null, current.key), h('small', null, '占已观测用量 ', share(current.total, sum))),
+          h('div', null, h('strong', { style: { fontSize: 26 } }, runCount(current.total)), h('small', null, ' Tokens')),
+          h('small', null, runCount(current.calls), ' 次调用 · ', current.sessions.length, ' 个主会话'),
+          !current.complete && h('div', { className: 'warn' }, '部分会话记录不完整，仅统计已观测用量。'),
+          current.hinted > 0 && h('div', { className: 'warn' }, current.hinted, ' 次调用的模型名称来自推测。'),
+          h('div', { className: 'section' }, '主会话用量'),
+          current.sessions.map(s => h('button', { key: s.rootSession, type: 'button', className: 'entry',
+            title: '查看会话 · ' + runTitle(s), onClick: () => openSession(s.rootSession) },
+            h('div', { className: 'row' }, h('strong', null, runTitle(s)), h('small', null, share(s.total, current.total))),
+            bar(s.total, current.total),
+            h('small', null, runCount(s.total), ' Tokens · ', runCount(s.calls), ' 次调用')))))
+    }
+
+    function RunLedger({ sessionId, useSessions }) {
       const [opened, setOpened] = React.useState(null)
       const [selected, select] = React.useState('')
-      const [local, setLocal] = React.useState(false)
+      const [selectedRun, selectRun] = React.useState('')
+      const [byModel, setByModel] = React.useState(false)
       const [version, refresh] = React.useState(0)
       const [data, setData] = React.useState(null)
       const open = !!sessionId && opened === sessionId
+      // Resolve titles from DSH so renames apply to historical runs without
+      // copying conversation titles into ledger files or exported snapshots.
+      const byId = useSessions?.(state => open ? state.byId : undefined)
+      const runTitle = run => byId?.[run.rootSession]?.title?.trim() || '未命名会话'
       React.useEffect(() => {
         if (!open) { setOpened(null); return }
         let alive = true
@@ -1155,41 +1258,48 @@ window.__ModuleLoader__.load({
           .then(async response => {
             const payload = await response.json()
             if (!response.ok || !Array.isArray(payload.runs)) throw Error(payload.reason || '读取失败')
-            if (alive) setData(payload)
+            if (alive) {
+              const runs = groupLedgerRuns(payload.runs)
+              setData({ ...payload, runs, models: groupLedgerModels(runs) })
+            }
           }).catch(() => { if (alive) setData({ error: true }) })
         return () => { alive = false }
       }, [sessionId, open, version])
       if (!sessionId) return null
       const trigger = h('button', { type: 'button', 'aria-haspopup': 'dialog', 'aria-expanded': open,
-        onClick: () => { select(''); setLocal(false); setData(null); setOpened(sessionId) },
+        onClick: () => { select(''); selectRun(''); setByModel(false); setData(null); setOpened(sessionId) },
         style: { display: 'inline-flex', alignItems: 'center', gap: 4, whiteSpace: 'nowrap', cursor: 'pointer',
           color: 'var(--dsw-alias-label-tertiary)', background: 'transparent', border: 0, padding: '0 3px', fontSize: 12, height: 22 } },
         h('svg', { width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.4,
           strokeLinecap: 'round', 'aria-hidden': true }, h('rect', { x: 1.5, y: 1.5, width: 13, height: 13, rx: 3 }),
           h('path', { d: 'M5 11V8m3 3V5m3 6V7' })), '运行账本')
       if (!open) return trigger
-      const runs = (data?.runs || []).filter(r => !local || r.sessions.some(s => s.id === sessionId))
-      const current = runs.find(r => r.taskId === selected) || runs[0]
+      const runs = data?.runs || []
+      const current = runs.find(r => r.key === selected) || runs[0]
       const max = runs.reduce((n, r) => Math.max(n, r.tokens?.total || 0), 1)
-      const scope = (value, label) => h('button', { type: 'button', 'aria-pressed': value === local,
-        onClick: () => { setLocal(value); select('') } }, label)
+      const viewButton = (value, label) => h('button', { type: 'button', 'aria-pressed': value === byModel,
+        onClick: () => { setByModel(value); select(''); selectRun('') } }, label)
       return h(React.Fragment, null, trigger, h(Modal, { open: true, title: '运行账本', closeLabel: '关闭', className: 'ps-run-modal', contentClassName: 'ps-run-content',
         onClose: () => setOpened(null) },
         h('div', { className: 'ps-runs' }, h('style', null, ledgerCss),
           h('div', { className: 'row' },
-            h('div', { className: 'row' }, scope(false, '工作区'), scope(true, '当前会话'), data?.runs && h('small', null, runs.length, ' 次运行')),
+            h('div', { className: 'row' }, viewButton(false, '按会话'), viewButton(true, '按模型'),
+              data?.runs && h('small', null, byModel ? data.models.length + ' 个模型' : runs.length + ' 个主会话')),
             h('button', { type: 'button', onClick: () => refresh(v => v + 1) }, '刷新')),
           data?.unreadable > 0 && h('p', { className: 'warn' }, '已跳过 ', data.unreadable, ' 条无法读取的记录'),
           !data ? h('p', { role: 'status' }, '正在读取运行账本…') : data.error ? h('p', { role: 'alert' }, '读取失败，请刷新重试。')
-            : !current ? h('p', null, local ? '当前会话暂无运行记录。' : '此工作区暂无运行记录。使用 /pstack 后将自动记录。')
+            : byModel ? modelLedger(data.models, selected, select, runTitle, id => {
+              setByModel(false); select(id); selectRun('')
+            })
+            : !current ? h('p', null, '暂无运行记录。使用 /pstack 后将自动记录。')
             : h('div', { className: 'split' },
               h('nav', { className: 'pane', 'aria-label': '运行历史' }, runs.map(r =>
-                h('button', { key: r.taskId, type: 'button', className: 'entry', title: r.taskId,
-                  'aria-pressed': r === current, onClick: () => select(r.taskId) },
+                h('button', { key: r.key, type: 'button', className: 'entry', title: runTitle(r),
+                  'aria-pressed': r === current, onClick: () => { select(r.key); selectRun('') } },
                   h('div', { className: 'row' }, h('small', null, runDate(r.started)), !r.complete && h('small', { className: 'warn' }, '不完整')),
-                  h('strong', null, runCount(r.tokens?.total)), ' Tokens',
+                  h('strong', { style: { display: 'block', overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' } }, runTitle(r)),
                   h('div', { className: 'track' }, h('span', { style: { background: '#1eac89', width: (100 * (r.tokens?.total || 0) / max) + '%' } })),
-                  h('small', null, r.taskId.slice(0, 8), ' · ', r.sessions.length, ' 个会话')))), runDetail(current)))))
+                  h('small', null, runCount(r.tokens?.total), ' Tokens · ', r.history.length, ' 次运行 · ', r.sessions.length, ' 个会话')))), runDetail(current, selectedRun, selectRun)))))
     }
 
     let workspace
