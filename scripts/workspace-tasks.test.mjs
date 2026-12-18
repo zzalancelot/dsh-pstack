@@ -3920,3 +3920,15 @@ test('Full worker issues are distinct from infrastructure failures', async t => 
   f.stop(a); await f.sync()
   assert.equal((await f.view()).goals[0].tasks[0].outcome, 'issues')
 })
+
+test('Full Linux fallback stops repeated empty discovery before another shell call', async t => {
+  const f = await fullFixture(t), a = await f.start('Linux artifact')
+  let calls = 0
+  f.services.tools.execute = async () => {
+    calls++
+    return { results: [{ result: { value: { exitCode: 0, stdout: { text: 'tests 0' } } } }] }
+  }
+  for (let i = 0; i < 2; i++) assert.equal((await f.check(a)).passed, false)
+  await assert.rejects(f.check(a), /PSTACK_EMPTY_SUITE/)
+  assert.equal(calls, 2)
+})
