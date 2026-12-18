@@ -19,7 +19,7 @@
 
 DSH pstack brings [Lauren Tan’s pstack workflow](NOTICE) to DeepSeek Harness. Use `/pstack` to investigate a bug, compare proposals and review a fix in one conversation. For work across modules, dispatch tasks to separate sessions and keep taking requests in the parent conversation.
 
-[Install](#install) · [Choose a mode](#choose-a-mode) · [Work across modules](#work-across-modules) · [Concurrency and approvals](#concurrency-and-approvals) · [Project actions](#project-actions)
+[Install](#install) · [Choose a mode](#choose-a-mode) · [Parallel development across sessions](#parallel-development-across-sessions) · [Concurrency and approvals](#concurrency-and-approvals) · [Project actions](#project-actions)
 
 ## Install
 
@@ -37,7 +37,7 @@ Enable the plugin and restart if prompted. Configure models under **Plugins → 
 | --- | --- | --- |
 | **Lite** | Leave pstack off or enter `/pstack-off` | Use the normal DSH conversation. A managed Lite worker handles its own assignment without delegating. |
 | **Standard** | Enter `/pstack` with multi-session mode off | Run the workflow in this conversation. Agents can investigate, implement or review a change in stages. |
-| **Full** | In the parent, enter `/pstack`, then enable **Multi-session task mode** (多会话任务模式) in the status menu beside the composer | The parent dispatches work to separate sessions in the same workspace. An independent session checks the combined result. |
+| **Full** | In the parent, enter `/pstack`, then enable **Multi-session task mode** (多会话任务模式) in the status menu beside the composer | The parent dispatches work to separate sessions in the same workspace. Risk and evidence coverage determine the [acceptance level](docs/GUIDE.md#full-acceptance-levels). |
 
 ### Start a task
 
@@ -47,9 +47,11 @@ Enable the plugin and restart if prompted. Configure models under **Plugins → 
 
 Assign models and reasoning effort to five roles, choose from strong, medium and weak model pools, or use `inherit` to follow the session model. Preflight checks route availability. Role settings guide delegation but do not start agents on their own. Research agents work read-only.
 
-## Work across modules
+## Parallel development across sessions
 
-Enable [Full mode](docs/GUIDE.md#multi-session-task-mode) before sending a request like this.
+**Start your next request while the first one is still in progress.**
+
+Enable [Full mode](docs/GUIDE.md#multi-session-task-mode) and ask the parent session to coordinate orders and inventory.
 
 ```text
 Assign orders and inventory to separate sessions. Run each module’s unit tests.
@@ -57,23 +59,46 @@ Check that placing an order reduces stock exactly once and that a failed order
 leaves it unchanged. Run the integration tests and report any gaps.
 ```
 
+Once the parent confirms dispatch, ask it to improve the login page in the same conversation. You can track each request separately in the task center. In this example, the login page passes verification first.
+
 ```mermaid
-flowchart TD
-    P["Parent dispatches tasks and saves the receipt"] --> N(["Parent ready for the next request"])
-    P --> R["Workers register resources and queue on conflicts"]
-    R --> A["Build and test orders"]
-    R --> B1["Build and test inventory"]
-    A --> V["Independent session tests both modules together"]
-    B1 --> V
-    V -->|Pass| D(["Verified"])
-    V -->|Defect traced to a task| F["Targeted repair, up to two rounds"]
-    F -->|Retest| V
-    V -->|Missing evidence or unresolved issues| B["Blocked"]
+sequenceDiagram
+    actor U as User
+    participant P as Parent
+    participant S as Scheduler
+    participant A as Orders
+    participant B as Inventory
+    participant C as Login
+    participant V as Verifier
+
+    U->>+P: ① Orders and inventory
+    P->>S: Split and dispatch
+    P-->>-U: Ready for more
+    S->>+A: Build orders
+    S->>+B: Build inventory
+
+    U->>+P: ② Improve login
+    P->>S: Dispatch login task
+    P-->>-U: Ready for more
+    S->>+C: Improve login
+    Note over A,C: Three sessions work in parallel
+    C-->>-S: Login passes verification
+    S-->>U: ② Login finishes first
+
+    A-->>-S: Order tests pass
+    B-->>-S: Inventory tests pass
+    S->>V: Test orders and inventory together
+    V-->>S: Stock drops twice per order
+    S->>B: Fix the double deduction
+    B-->>S: Fix ready
+    S->>V: Rerun integration tests
+    V-->>S: Verification passes
+    S-->>U: ① Orders and inventory complete
 ```
 
-Workers follow the parent’s assignments and register their interfaces before editing. The parent resolves incompatible plans. Workers acquire [exclusive resources](docs/GUIDE.md#exclusive-resources) only when needed.
+Workers plan their assignments and register file access and interfaces before editing. Conflicting file access queues automatically. The parent resolves incompatible interface contracts. Workers acquire [exclusive resources](docs/GUIDE.md#exclusive-resources) only when needed.
 
-After all required tasks pass, a separate Standard session checks the original request and any revisions. If the root `package.json` defines `test:integration` or `test:e2e`, each declared suite must pass.
+Once both modules pass their own tests, a separate Standard session checks the combined result against the original request and any revisions. If the root `package.json` defines `test:integration` or `test:e2e`, each declared suite must pass. Defects traced to a specific task get up to two automatic repair rounds. Unresolved issues or missing evidence block completion.
 
 **Is work still running?** The parent can be idle while workers are active. Open **Task and approval center** (任务与审批中心) in the same status menu. Expand a task to see its mode, write scope, blockers and test results. The DSH subagent count alone cannot tell you how many independent sessions are running.
 
@@ -90,7 +115,7 @@ Upgrades preserve saved limits. With **3 sessions** and **2 participants**, a fo
 
 - **Worker upgrades.** Development and repair workers start in Lite. Only you can approve a request to enable `/pstack` (Standard) on the native DSH card. A Standard worker can delegate one level. Workers cannot enter Full or create more sessions.
 - **Questions and proposals.** Worker questions go to you by default. You can delegate one question or future questions for the same request to the parent. **选定方案后继续** separately pauses a discussion until you pick a proposal.
-- **Workflow activation.** **启用方式** controls whether `/pstack` stays active after entry (default), applies to one task or starts automatically. The Full switch is separate.
+- **Workflow activation.** **启用方式** controls whether `/pstack` stays active after entry (default), applies to one task or starts automatically. Choose Standard or Full for new sessions under 新会话默认模式. Saved session modes take precedence.
 - **Model authorization.** Automatic authorization is on by default. On supported hosts it enables child-model selection and adds validated native models to the DSH allowlist for all sessions. Turning it off leaves existing grants in place. [Authorization details](docs/GUIDE.md#entry-authorization)
 
 ## Project actions
