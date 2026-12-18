@@ -4224,3 +4224,39 @@ test('Full child tool approval waits on the parent DSH card and grants only a ma
   }
   assert.equal(await request({ agent, toolName: 'read' }), 'unavailable')
 })
+
+test('Full task center recovers usage from worker logs across retries and reloads', async t => {
+  const f = await fullFixture(t), first = await f.start('test package')
+  const child = f.agents.get(first.sessionId).session
+  const sample = (turn, inputTokens) => child.append('assistant/message', { turn, step: 1,
+    usage: { inputTokens, outputTokens: 5, cacheReadTokens: 100, cacheWriteTokens: 3 } })
+  sample(1, 9)
+  sample(1, 10)
+  await f.work(first, { action: 'report', verdict: 'BLOCKED', evidence: 'offline' })
+  f.stop(first); await f.sync()
+  await f.control(first.goalId, { action: 'retry', taskId: first.id })
+  const retry = await f.started((await f.view()).goals[0].tasks.at(-1))
+  sample(2, 20)
+  assert.deepEqual((await f.view()).goals[0].tasks.map(t => t.tokens), [118, 128])
+  await f.work(retry, { action: 'report', verdict: 'BLOCKED', evidence: 'still offline' })
+  f.stop(retry); await f.sync()
+  let reads = 0
+  f.services.sessionQuery = {
+    traceSession: async id => ({ target: { header: { id } }, complete: true }),
+    observeSession: async id => {
+      assert.equal(id, child.id)
+      return { data: { seq: child.events.length, readEvents(start, end) {
+        reads++
+        return child.events.map((e, seq) => ({ ...e, seq })).slice(start, end)
+      } } }
+    },
+  }
+  const restored = f.make()
+  for (let i = 0; i < 2; i++) {
+    const goal = (await restored.full.center('root')).goals[0]
+    assert.deepEqual(goal.tasks.map(t => t.tokens), [118, 128])
+    assert.equal(goal.usage.total, 246)
+    assert.equal(goal.usage.incomplete, true)
+  }
+  assert.equal(reads, 1)
+})

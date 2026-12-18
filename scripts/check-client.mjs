@@ -985,7 +985,7 @@ if (card !== undefined) {
   if (control()?.props['aria-checked'] !== true) failures.push('successful task mode change bounced back')
   host.goals = [{ id: 'G-1', title: 'Intake', revision: 2, status: 'approval', criteria: ['works'], tasks: [
     { id: 'task-1', title: 'Implement', mode: 'lite', status: 'parked', writeScopes: [] },
-    { id: 'task-5', title: 'Test', mode: 'lite', status: 'failed', verdict: 'BLOCKED', outcome: 'failed', writeScopes: [] }],
+    { id: 'task-5', title: 'Test', mode: 'lite', status: 'failed', verdict: 'BLOCKED', outcome: 'failed', tokens: 1211964, writeScopes: [] }],
     approvals: [{ id: 'question', kind: 'upgrade', taskIds: ['task-1'], status: 'pending', question: 'Need review' }] }]
   const center = () => {
     const component = find(node => node.type?.name === 'TaskCenter')
@@ -993,6 +993,7 @@ if (card !== undefined) {
   }
   center()
   await instance.settle()
+  if (!center().some(node => node.children.includes('1,211,964 Tokens'))) failures.push('task token count missing')
   const labels = center().filter(node => node.type === 'summary').map(node => node.children.join(''))
   if (!labels.some(label => label.startsWith('task-1') && label.endsWith('阻塞 · 待审批')) ||
       !labels.some(label => label.startsWith('task-5') && label.endsWith('执行失败'))) {

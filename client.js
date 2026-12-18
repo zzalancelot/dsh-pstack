@@ -1550,7 +1550,7 @@ window.__ModuleLoader__.load({
             ' · ', t.capabilities.manifests.join('、') || '未识别项目入口', '（权限以宿主为准）'),
           h('div', null, '写入范围 ', t.writeScopes.join(', ') || '无', t.blockers?.length ? ' 等待 ' + t.blockers.join(', ') : ''),
           h('div', null, '测试 ', (t.checks || []).map(c => c.suite + (c.passed ? ' ✓' : ' ×')).join(' · '),
-            ' · ', t.tokens ?? '?', ' tokens'),
+            ' · ', t.tokens != null ? runCount(t.tokens) + ' Tokens' : live ? '用量统计中' : '未记录用量'),
           t.sessionId && t.sessionId !== goal.sessionId && (workspace?.openSession ? button('打开会话', () => workspace.openSession(t.sessionId)) : t.sessionId),
           live && button(t.paused ? '恢复' : '暂停', () => action(t.paused ? 'resume' : 'pause')),
           live && button('取消', () => action('cancel')),
@@ -1573,7 +1573,7 @@ window.__ModuleLoader__.load({
             ...turns(g),
             h('details', null, h('summary', null, '需求与审批记录 · v' + g.revision),
               h('div', null, g.original), h('div', null, g.criteria.join(' · ')),
-              h('div', null, '接单 ' + (g.usage?.buckets?.intake ?? '?') + ' · 合计 ' + (g.usage?.total ?? '?') + ' tokens' +
+              h('div', null, '接单 ' + runCount(g.usage?.buckets?.intake) + ' · 合计 ' + runCount(g.usage?.total) + ' Tokens' +
                 (g.usage?.incomplete ? '（部分记录）' : '') + ' · ' + Math.round((g.updatedAt - g.createdAt) / 1000) + ' 秒'),
               ...g.approvals.map(a => h('div', { key: a.id }, a.question + ' · ' + (a.answer || a.status))),
               g.status !== 'cancelled' && h('div', null, input(g.id, '追加或修改需求'),
