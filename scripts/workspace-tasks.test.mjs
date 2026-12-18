@@ -3956,3 +3956,17 @@ test('Full build runs in scratch with private Gradle state and no external netwo
     { agent: f.agents.get(task.sessionId) })
   assert.ok(result.passed)
 })
+
+test('Full revision replaces obsolete commands and criteria while retaining the audit history', async t => {
+  const f = await fullFixture(t), a = await f.start('test package', { prompt: 'obsolete', criteria: ['device'] })
+  await f.control(a.goalId, { action: 'revise', taskIds: [a.id], prompt: 'offline only', criteria: ['local'] })
+  const goal = (await f.view()).goals[0]
+  const next = await f.started(goal.tasks.at(-1))
+  assert.deepEqual(goal.versions[0].criteria, ['device'])
+  await f.finish(next)
+  const data = JSON.parse(await readFile(join(f.cwd, '.pstack/workspace-tasks/root.json'), 'utf8'))
+  const replacement = data.tasks.find(t => t.id === next.id)
+  assert.equal(replacement.prompt, 'offline only')
+  assert.deepEqual(replacement.criteria, ['local'])
+  assert.doesNotMatch(data.tasks.at(-1).prompt, /obsolete|device/)
+})
