@@ -3921,7 +3921,10 @@ test('Full worker issues are distinct from infrastructure failures', async t => 
   const f = await fullFixture(t), a = await f.start('product')
   await f.work(a, { action: 'report', verdict: 'ISSUES', evidence: 'Broken playback' })
   f.stop(a); await f.sync()
-  assert.equal((await f.view()).goals[0].tasks[0].outcome, 'issues')
+  const row = (await f.view()).goals[0].tasks[0]
+  assert.equal(row.outcome, 'issues')
+  assert.equal(row.reportVerdict, 'ISSUES')
+  assert.equal(row.executionStatus, 'failed')
 })
 
 test('Full Linux fallback stops repeated empty discovery before another shell call', async t => {

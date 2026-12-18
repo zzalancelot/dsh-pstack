@@ -1405,7 +1405,7 @@ window.__ModuleLoader__.load({
         const live = !['failed','completed','cancelled'].includes(t.status)
         return h('details', { key: t.id, style: { marginTop: 6 } },
           h('summary', { style: { cursor: 'pointer' } }, t.id + ' · ' + t.title + ' · ' + t.mode + ' · ' +
-            (t.paused ? '已暂停' : ({ blocked: '已阻塞', issues: '发现问题', failed: '执行失败' }[t.outcome]) || goalLabels[t.status] || goalLabels[t.phase] || t.status)),
+            (t.paused ? '已暂停' : ({ blocked: '已阻塞', issues: t.status === 'completed' ? '已完成 · 发现问题' : '发现问题', failed: '执行失败' }[t.outcome]) || goalLabels[t.status] || goalLabels[t.phase] || t.status)),
           h('div', { style: S.muted }, t.plan, ' ', t.progress || '', ' ', t.error || ''),
           t.role === 'acceptance' && h('div', null, '独立验收'),
           t.capabilities && h('div', { style: S.muted },
