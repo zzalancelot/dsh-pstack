@@ -4785,3 +4785,15 @@ test('Evidence citations bind contiguous ranges across pages and flag gaps', asy
   assert.deepEqual(row.references.map(r => r.captured), [true,false,false])
   assert.deepEqual(row.references[0].ids, ['ev-1','ev-2'])
 })
+
+test('Evidence accepts DSH grep citations only on matched lines', async () => {
+  const { evidenceIndex, citationIndex } = await import('../lib/workspace-evidence.mjs')
+  const events = [
+    { seq: 1, type: 'tool/call', data: { callId: 'grep1', name: 'grep', arguments: '{}' } },
+    { seq: 2, type: 'tool/result', surfaceOp: 'append', sourceEventSeqs: [1], data: { message: {
+      toolCallId: 'grep1', content: [{ type: 'text', text: 'Found 2 matches\n\nlib/a.mjs\nLine 1: first\nLine 3: third' }] } } },
+  ]
+  const index = evidenceIndex({ id: 's', snapshotEvents: () => events }, { sessionId: 's' })
+  const [row] = citationIndex(index, ['lib/a.mjs:1 a.mjs:3 lib/a.mjs:1-3'])
+  assert.deepEqual(row.references.map(r => r.captured), [true,true,false])
+})
