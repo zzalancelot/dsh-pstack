@@ -187,6 +187,7 @@ function loadClient({ gate = 'gated', host = {}, notes = new Map(), withEffect =
       }
       if (String(url).endsWith('/optimize-workers')) {
         host.optimized = options
+        if (host.optimizeResponse) return host.optimizeResponse(url, options)
         return { ok: true, json: async () => ({ ok: true, route: 'pool/strong', count: 4 }) }
       }
       if (String(url).endsWith('/recommend')) {
@@ -1515,6 +1516,27 @@ if (card !== undefined) {
   await ledgerButton('子对话优化').props.onClick()
   if (host.optimized?.method !== 'POST' || host.optimized.headers['x-pstack-action'] !== 'optimize-workers' ||
       !JSON.stringify(renderCard()).includes('pool/strong 已生成优化方案')) failures.push('worker optimization did not run')
+  const attempts = []
+  const optimizeWith = async (reply, expected, count) => {
+    attempts.length = 0
+    host.optimizeResponse = (url, options) => {
+      attempts.push(url)
+      if (options.headers['x-pstack-action'] !== 'optimize-workers' || options.credentials !== 'same-origin')
+        failures.push('optimization request lost same-origin credentials or action')
+      return reply(url)
+    }
+    await ledgerButton('子对话优化').props.onClick()
+    if (attempts.length !== count || !JSON.stringify(renderCard()).includes(expected))
+      failures.push('unexpected worker optimization response or retry: ' + expected)
+  }
+  const missing = () => new Response('not found', { status: 404 })
+  await optimizeWith(missing, '请完全退出并重新打开 DSH', 2)
+  await optimizeWith(url => url === '/dsh-pstack/optimize-workers'
+    ? Response.json({ ok: true, route: 'bare/strong', count: 3 }) : missing(), 'bare/strong 已生成优化方案', 2)
+  await optimizeWith(() => new Response('bad gateway', { status: 502 }), 'HTTP 502', 1)
+  await optimizeWith(() => Response.json({ ok: false, reason: '强池返回格式错误' }, { status: 502 }), '强池返回格式错误', 1)
+  await optimizeWith(() => new Response('unauthorized', { status: 401 }), '登录已失效', 1)
+  await optimizeWith(() => new Response('not found'), '无法确认是否已保存', 1)
   ledgerButton('清除账本').props.onClick()
   ledgerButton('取消').props.onClick()
   if (host.cleared) failures.push('cancelled clear deleted runs')

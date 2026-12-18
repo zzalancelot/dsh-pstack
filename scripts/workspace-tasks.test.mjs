@@ -4312,8 +4312,100 @@ test('Full acceptance kickoff uses a delivery index and retrieves only the selec
   assert.match(ctx.instructions[0], /worker\.md$/)
   const agent = f.agents.get(review.sessionId)
   assert.match(f.tasks.full.denial({ agent, name: 'pstack_subagent' }, agent.session), /Delegation prohibited/)
+  assert.match(brief, /pstack_work\(action="skills"/)
+  const entry = { name: 'review-security', provider: 'fixture', invocation: { modelInvocable: true } }
+  f.services.skills = { list: async () => [entry], get: async () => ({ ...entry, content: 'review instructions' }) }
+  await f.ctx.hooks.get('agent/pre-step')({ agent }, async () => ({ kind: 'enter', messages: [
+    { source: { kind: 'skill-catalog', entries: [entry] } },
+  ] }))
+  assert.equal((await f.work(review, { action: 'skills', capability: '安全审计' })).status, 'loaded')
+  assert.match(f.tasks.full.denial({ agent, name: 'write' }, agent.session), /Read-only/)
   const result = await f.work(review, { action: 'details', taskId: task.id })
   assert.equal(result.delivery.result, evidence)
   assert.equal(result.delivery.checks[0].passed, true)
   await assert.rejects(f.work(review, { action: 'details', taskId: 'task-unknown' }), /Unknown delivery/)
+})
+
+test('Full workers ask their own coordinator for one live skill category without publishing the catalog', async t => {
+  const f = await fullFixture(t)
+  const task = await f.start('inspect web page')
+  const child = f.agents.get(task.sessionId)
+  const peer = await f.start('unrelated task')
+  const entry = (name, modelInvocable = true) => ({ name, provider: 'fixture', invocation: { modelInvocable },
+    description: 'private summary', content: 'instructions for ' + name, resourceBase: { kind: 'directory', path: '/skills/' + name } })
+  const pool = [entry('moli-websearch'), entry('moli-webfetch'), entry('office'), entry('private-web', false),
+    entry('excluded-web'), entry('pstack'), entry('review-security'), entry('custom-lint')]
+  const lookups = [], bodies = []
+  f.services.skills = {
+    async list({ scope, cwd }) {
+      assert.equal(cwd, f.cwd)
+      lookups.push(scope)
+      return scope === f.root ? pool : [...pool, entry('child-web')]
+    },
+    async get(name, { scope }) {
+      assert.equal(scope, child)
+      bodies.push(name)
+      return pool.find(s => s.name === name)
+    },
+  }
+  const step = f.ctx.hooks.get('agent/pre-step')
+  const catalog = { source: { kind: 'skill-catalog', entries: [...pool.filter(s => s.name !== 'excluded-web'), entry('child-web')] } }
+  const user = { source: { kind: 'user' } }
+  const next = async () => ({ kind: 'enter', messages: [catalog, user] })
+  assert.deepEqual((await step({ agent: f.root }, next)).messages, [catalog, user])
+  for (let i = 0; i < 2; i++) assert.deepEqual((await step({ agent: child }, next)).messages, [user])
+  assert.equal(lookups.length, 0)
+  const ask = capability => f.work(task, { action: 'skills', capability })
+  const loaded = await ask('需要抓取网页')
+  assert.equal(loaded.status, 'loaded')
+  assert.equal(loaded.category, 'web')
+  assert.deepEqual(lookups, [f.root, child])
+  assert.deepEqual(bodies, ['moli-websearch', 'moli-webfetch'])
+  assert.equal(loaded.skills[1].content, 'instructions for moli-webfetch')
+  assert.equal(loaded.skills[1].resourceBase.path, '/skills/moli-webfetch')
+  assert.doesNotMatch(JSON.stringify(loaded), /private|office|excluded|child-web/)
+  assert.deepEqual(await ask('网页和表格'), { status: 'choose', categories: ['web', 'office'] })
+  assert.deepEqual(await ask('量子模拟'), { status: 'unavailable' })
+  assert.deepEqual(await ask('pstack'), { status: 'unavailable' })
+  assert.deepEqual(await ask('excluded-web'), { status: 'unavailable' })
+  assert.deepEqual(await ask('child-web'), { status: 'unavailable' })
+  assert.deepEqual(await f.work(peer, { action: 'skills', capability: 'web' }), { status: 'unavailable' })
+  await assert.rejects(ask(' '), /capability/)
+  assert.equal(bodies.length, 2)
+  assert.equal((await ask('custom-lint')).skills[0].name, 'custom-lint')
+  const history = [{ role: 'tool', content: [{ type: 'text', text: JSON.stringify(loaded) }] }]
+  child.session.deriveMessages = () => history
+  assert.deepEqual(await ask('web'), { status: 'loaded', category: 'web', skills: [],
+    alreadyInContext: ['moli-websearch', 'moli-webfetch'] })
+  pool[1].content = 'updated fetch instructions'
+  const refreshed = await ask('web')
+  assert.deepEqual(refreshed.alreadyInContext, ['moli-websearch'])
+  assert.deepEqual(refreshed.skills.map(s => s.content), ['updated fetch instructions'])
+  history.push({ source: { kind: 'compact-checkpoint' } })
+  assert.equal((await ask('web')).skills.length, 2)
+  assert.ok(f.tasks.full.denial({ agent: child, name: 'bash' }, child.session))
+  assert.equal(f.calls.filter(([kind]) => kind === 'prompt').length, 2)
+  await step({ agent: child }, async () => ({ kind: 'enter', messages: [{ source: { kind: 'skill-catalog', entries: [] } }] }))
+  assert.deepEqual(await ask('web'), { status: 'unavailable' })
+})
+
+test('Full skill delivery rejects a stale assignment and a changed skill policy', async t => {
+  const f = await fullFixture(t)
+  const task = await f.start('review')
+  const agent = f.agents.get(task.sessionId)
+  const skill = { name: 'office', provider: 'fixture', invocation: { modelInvocable: true } }
+  const ask = () => f.work(task, { action: 'skills', capability: '表格' })
+  const started = deferred(), done = deferred()
+  f.services.skills = { list: async () => [skill],
+    get: async () => ({ ...skill, invocation: { modelInvocable: false }, content: 'hidden' }) }
+  await f.ctx.hooks.get('agent/pre-step')({ agent }, async () => ({ kind: 'enter', messages: [
+    { source: { kind: 'skill-catalog', entries: [skill] } },
+  ] }))
+  assert.deepEqual(await ask(), { status: 'unavailable' })
+  f.services.skills.get = async () => { started.resolve(); await done.promise; return { ...skill, content: 'late' } }
+  const pending = ask()
+  await started.promise
+  await f.work(task, { action: 'report', verdict: 'BLOCKED', evidence: 'ended' })
+  done.resolve()
+  await assert.rejects(pending, /Stale skill request/)
 })

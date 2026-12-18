@@ -221,6 +221,23 @@ const mode=await readFile(join(process.cwd(),'mode'),'utf8');if(mode==='exit')pr
   assert.deepEqual(names(intakeWorker), ['pstack_check','pstack_work'])
   const submit = async (id, args) => tools.execute({ agent: intakeWorker, signal: new AbortController().signal,
     calls: [{ type: 'tool-call', id, name: 'pstack_work', arguments: JSON.stringify(args) }] })
+  const skills = new (await host('dsh-skill')).SkillRegistry(ctx)
+  skills.register({ name: 'office', source: 'runtime', description: 'spreadsheets', content: 'Use the sheet template',
+    resourceBase: { kind: 'directory', path: cwd } })
+  const catalog = { source: { kind: 'skill-catalog', entries: [{ name: 'office', description: 'spreadsheets' }] } }
+  const step = await ctx.waterfall('agent/pre-step', { agent: intakeWorker, messages: [], signal: new AbortController().signal },
+    async () => ({ kind: 'enter', messages: [catalog] }))
+  assert.deepEqual(step.messages, [])
+  const skillRequest = { action: 'skills', capability: '电子表格' }
+  const loaded = (await submit('load-office', skillRequest)).results[0].result
+  assert.equal(loaded.isError, false, JSON.stringify(loaded))
+  assert.equal(loaded.value.skills[0].content, 'Use the sheet template')
+  assert.deepEqual(JSON.parse(loaded.content[0].text), loaded.value)
+  lite.append('tool/result', { turn: 1, step: 1, message: createToolResultMessage({
+    callId: 'load-office', content: loaded.content, isError: false }) }, { surfaceOp: 'append' })
+  const reused = (await submit('reuse-office', skillRequest)).results[0].result
+  assert.deepEqual(reused.value.alreadyInContext, ['office'])
+  assert.deepEqual(reused.value.skills, [])
   assert.equal((await submit('plan', { action: 'register', plan: 'change file', writeScopes: ['src'] })).results[0].result.value.phase, 'implementation')
   // Native tool policy must allow the exact nested check while rejecting
   // direct worker shell calls. Keep this host fixture independent of OS sandboxes.

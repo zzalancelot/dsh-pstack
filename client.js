@@ -352,13 +352,24 @@ window.__ModuleLoader__.load({
       async function optimizeWorkers() {
         setOptimization({ phase: 'pending' })
         try {
-          const response = await fetch(BASE + '/optimize-workers', { method: 'POST', credentials: 'same-origin',
-            headers: { 'x-pstack-action': 'optimize-workers' }, signal: AbortSignal.timeout(120000) })
-          const data = await response.json()
-          if (!response.ok || !data.ok) throw new Error(data.reason || '优化失败')
+          const signal = AbortSignal.timeout(120000)
+          const post = base => fetch(base + '/optimize-workers', { method: 'POST', credentials: 'same-origin',
+            headers: { 'x-pstack-action': 'optimize-workers' }, signal })
+          // Only a missing route is safe to retry. A lost response may already have cost tokens.
+          let response = await post(BASE)
+          if (response.status === 404) response = await post('/dsh-pstack')
+          if (response.status === 404) throw new Error('未找到优化接口（HTTP 404）。请完全退出并重新打开 DSH，确保已加载新版 pstack。')
+          if (response.status === 401) throw new Error('DSH 登录已失效，请重新登录。')
+          if (response.status === 403) throw new Error('DSH 拒绝了请求，请从本机插件设置页操作。')
+          const data = await response.json().catch(() => null)
+          if (data?.ok === false && data.reason) throw new Error(data.reason)
+          if (!response.ok || data?.ok !== true || !data.route || !Number.isInteger(data.count)) {
+            throw new Error('优化接口响应异常（HTTP ' + response.status + '），无法确认是否已保存。')
+          }
           setOptimization({ phase: 'done', message: data.route + ' 已生成优化方案，选中 ' + data.count + ' 类提示。新子对话首步不加载工具。' })
         } catch (error) {
-          setOptimization({ phase: 'error', message: '子对话优化失败，原配置不变。' + error.message })
+          setOptimization({ phase: 'error', message: '子对话优化失败。' +
+            (error.name === 'TimeoutError' ? '等待响应超时，无法确认是否已保存。' : error.message) })
         }
       }
       const [suggesting, setSuggesting] = React.useState(false)

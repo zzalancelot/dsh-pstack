@@ -86,6 +86,16 @@ Click “子对话优化” to run one available agent from the saved strong poo
 
 The policy applies to new Full worker and acceptance sessions. The first model request has no tools. After acknowledgment, a second request automatically restores the previously authorized tools. The extra request means net savings depend on prompt content and model caching.
 
+### Skills on demand
+
+Full coordinators retain the skill catalog. Workers and acceptance sessions filter automatic catalog messages at every step, independently of the optimization button. Existing history is preserved.
+
+When a worker needs guidance, it calls `pstack_work(action="skills", capability="web scraping")`. The parent coordinator selects a category from the live workspace pool and returns instructions and resource locations only to that worker. An exact skill name such as `moli-webfetch` loads one skill. For ambiguous requests, `choose` lists matching categories to request individually. Missing capabilities return `unavailable`.
+
+Categories cover web search and fetching, browsers, desktop, mobile, office, visualization, review, Git, automation, DSH, authoring, SDKs, settings and sharing. New skills are classified by name, description and usage hints. Unclassified skills remain addressable by name.
+
+Routing runs without a parent model turn or user prompt. Identical instructions still in context are referenced by name. After changes or compaction, the next request retrieves the full instructions again. Skills grant no additional tools, write access or resource leases.
+
 ### Five roles
 
 - `feature-refactoring`: development and refactoring.
