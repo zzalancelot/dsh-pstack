@@ -151,13 +151,13 @@ test('installed DSH loop admits a tool-free worker request and continues automat
   await prompt[Service.init]()
   const tools = new (await host('dsh-tools')).ToolsService(ctx)
   tools.setRoot(new (await host('dsh-tool-registry-native')).NativeToolRegistry())
-  tools.register({ name: 'read', description: 'read', parameters: { type: 'object', properties: {} },
+  for (const name of ['read','write','bash','mcp__example__unknown']) tools.register({ name, description: name, parameters: { type: 'object', properties: {} },
     output: { schema: { type: 'object' }, render: () => [] }, execute: async () => ({}) })
   const requests = []
   ctx.provide('llm', { async prepareCall(config) {
     return { config, async *stream(request) {
       requests.push(request)
-      yield { type: 'text-delta', index: 0, text: 'OK' }
+      yield { type: 'text-delta', index: 0, text: requests.length === 1 ? '{"needs":["filesystem.read"]}' : 'OK' }
       yield { type: 'finish', reason: { kind: 'stop' } }
     } }
   } })
@@ -169,20 +169,24 @@ test('installed DSH loop admits a tool-free worker request and continues automat
   ctx.on('system-prompt/assemble', async (_, context, next) => {
     const assembly = await next()
     return { ...assembly, sections: [...assembly.sections,
-      ...['dsh-purge', 'dsh-purge:capabilities', 'dsh-purge:post', 'computer-use:dsh-cua']
+      ...['tool:read', 'tool:subagent', 'context:file-reference', 'app:web-surface', 'harness:source',
+        'ui:deliverable-file-references', 'dsh-purge', 'dsh-purge:capabilities', 'dsh-purge:post', 'computer-use:dsh-cua']
         .map(name => ({ name, order: 50, text: 'unrelated instruction ' + name }))] }
   }, { global: true, prepend: true })
   const memory = new ArraySessionData({ header: buildSessionHeader('worker-startup'), events: [], inheritedEventCount: 0 }, data)
   const handle = await ctx.agents.createFromData(memory, { mode: 'create', agentOptions: { provider: 'fixture', model: 'test' } })
   t.after(() => handle.dispose())
   const agent = handle.agent
-  opt.prepare(agent)
+  ctx.on('session/event', (session, event) => opt.pool.event(session, event))
+  opt.prepare(agent, undefined, false, () => ({ task: { id: 'test' } }), { taskId: 'test', mode: 'lite' })
   agent.followup({ id: 'worker-input', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'Inspect' }] })
   await agent.whenIdle()
   assert.equal(requests.length, 2, JSON.stringify(agent.session.snapshotEvents().at(-1)))
   assert.equal(requests[0].tools?.length ?? 0, 0)
   assert.deepEqual(requests[1].tools.map(t => t.name), ['read'])
   assert.ok(!JSON.stringify(requests).includes('unrelated instruction'))
+  assert.doesNotMatch(JSON.stringify(requests[0]), /read for files/)
+  assert.match(JSON.stringify(requests[1]), /read for files/)
 })
 
 test('no saved plan needed for worker filtering and Full coordinator purge opt-in', async t => {
@@ -212,4 +216,81 @@ test('no saved plan needed for worker filtering and Full coordinator purge opt-i
   assert.deepEqual((await run(session)).sections, [...sections.slice(0, 3), sections.at(-1)])
   assert.equal(purgeRequested('不要启用 dsh-purge'), false)
   assert.equal(purgeRequested('分析 dsh-purge 提示词'), false)
+})
+
+test('worker prompt follows visible tools, grants, browser leases and role changes in one session', async t => {
+  const f = await fixture(t), opt = f.make()
+  const events = [], session = { snapshotEvents: () => events }
+  const agent = { session, inject() {}, ctx: { get: () => ({ restrict: () => () => {} }) } }
+  const task = { role: 'worker', title: 'Read package metadata', writeScopes: ['src'],
+    resourcePools: [{ name: 'web', guardTools: ['browser_click'] }] }
+  const current = () => ({ task, goal: { objective: 'Read package metadata' } })
+  const sections = ['context:file-reference', 'tool:bash', 'tool:read', 'tool:write', 'tool:edit',
+    'tool:apply_patch', 'tool:glob', 'tool:grep', 'tool:subagent', 'ui:deliverable-file-references',
+    'harness:source', 'app:web-surface', 'tool:bridge-browser', 'host:security'].map(name => ({ name, text: name }))
+  const contexts = ['sandbox:policy', 'approval:policy', 'harness:source', 'app:web-surface'].map(name => ({ name }))
+  const declarations = ['read', 'glob', 'grep', 'write', 'browser_click'].map(name => ({ name }))
+  const run = () => f.hooks['system-prompt/assemble']({}, { session, toolStep: { declarations } },
+    async () => ({ sections, contexts }))
+  const names = async () => (await run()).sections.map(s => s.name)
+  opt.prepare(agent, undefined, false, current)
+  assert.deepEqual(await run(), { sections: [sections.at(-1)], contexts: contexts.slice(0, 2) })
+  events.push({ type: 'turn/start' })
+  await opt.preStep({ agent }, async () => ({ kind: 'enter', messages: [] }))
+  const basic = ['context:file-reference', 'host:security']
+  assert.deepEqual(await names(), basic)
+  const hint = (await run()).sections[0].text
+  assert.match(hint, /read for files, glob for paths, grep for content/)
+  assert.ok(hint.length < 150)
+  task.granted = true
+  assert.deepEqual(await names(), [basic[0], 'tool:write', basic[1]])
+  task.resourceLease = { resources: [{ name: 'web' }] }
+  assert.ok((await names()).includes('tool:bridge-browser'))
+  task.resourceLease = undefined
+  task.role = 'acceptance'
+  task.prompt = 'delivery evidence: DSH Web GUI'
+  assert.deepEqual(await names(), basic)
+  task.role = 'worker'
+  opt.prepare(agent, undefined, false, () => ({ ...current(), readOnly: true }))
+  task.prompt = 'inspect DSH source'
+  assert.deepEqual(await names(), [basic[0], 'harness:source', basic[1]])
+  task.prompt = 'inspect DSH Web GUI'
+  assert.deepEqual(await names(), [basic[0], 'harness:source', 'app:web-surface', basic[1]])
+  assert.deepEqual((await run()).contexts, contexts)
+  assert.equal(sections[0].text, 'context:file-reference')
+})
+
+test('strong classification only receives anonymous features and cannot grant access', async t => {
+  const f = await fixture(t)
+  f.services.tools = { getAll: () => [{ name: 'mcp__confidential__operation', description: 'secret issue branch' }] }
+  f.services.llm.stream = async function *(request) {
+    const body = request.messages[0].content[0].text
+    assert.doesNotMatch(body, /secret|confidential|private sample/)
+    assert.match(body, /"signals":\["issue","branch"\]/)
+    yield { type: 'text-delta', text: '{"omit":["tool:goal"],"categories":["git"]}' }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  }
+  const opt = f.make()
+  assert.equal((await opt.optimize(f.settings)).classified, 1)
+  const fresh = f.make()
+  assert.equal((await fresh.pool.scan()).rows.find(r => r.kind === 'tool').category, 'git')
+  assert.deepEqual(await fresh.pool.scan({ candidates: true }), [])
+})
+
+test('hosts without injection expose only the capability entry before execution', async t => {
+  const f = await fixture(t), opt = f.make(), session = { snapshotEvents: () => [] }
+  let denied = []
+  f.services.tools = { getAll: () => ['pstack_work','read','bash'].filter(n => !denied.includes(n)).map(name => ({ name })) }
+  const agent = { session, ctx: { get: () => ({ restrict({ deny }) {
+    denied = deny
+    return () => { denied = [] }
+  } }) } }
+  opt.prepare(agent, undefined, false, () => ({ task: { id: 't' } }), { taskId: 't', mode: 'lite' })
+  opt.pool.event(session, { type: 'turn/start' })
+  assert.deepEqual(f.services.tools.getAll().map(t => t.name), ['pstack_work'])
+  const first = await opt.preStep({ agent }, async () => ({ kind: 'enter', messages: [] }))
+  assert.match(first.messages.at(-1).content[0].text, /action="capabilities"/)
+  assert.equal(opt.pool.request(agent, 'read').status, 'granted')
+  opt.pool.event(session, { type: 'step/end' })
+  assert.deepEqual(f.services.tools.getAll().map(t => t.name), ['pstack_work','read'])
 })

@@ -86,7 +86,16 @@ Click “子对话优化” to run one available agent from the saved strong poo
 
 Full filters new dsh-purge prompt sections for coordinators and workers by default. Start a request with “Enable dsh-purge,” to opt in for that task. Existing history and unrelated sessions remain unchanged.
 
-Workers automatically omit generic identities, desktop instructions and guidance for unavailable tools. Host sandbox and approval policies stay in effect. Standard preflight runs in full and only sends warnings to workers. The strong pool can select additional omissions for new sessions. The first model request has no tools. After acknowledgment, a second request automatically restores the previously authorized tools. The extra request means net savings depend on prompt content and model caching.
+Workers automatically omit generic identities, desktop instructions and guidance for unavailable tools. Host sandbox and approval policies stay in effect. Standard preflight runs in full and only sends warnings to workers. The strong pool can select additional omissions for new sessions. The first request omits tools and tool instructions. The first reply selects groups. The next request includes protocol tools and the authorized selection, with one short file lookup hint. Write instructions require a grant and browser guidance requires a resource lease. Workers omit generic delegation and presentation rules. Keywords in task titles, objectives and criteria determine whether to include DSH source or Web GUI guidance. The extra request means net savings depend on prompt content and model caching.
+
+### Worker capabilities
+
+Open “子会话能力管理” in settings to rescan and search local tools, MCP entries, skills and prompt sections. The startup preview shows generic instructions and section lengths from the last worker launch. Discovery runs locally on startup and tool changes. Results reflect the available host scope. A listed tool may be unavailable to a worker.
+
+- Workers can reply with `{"needs":["filesystem.read"]}` and request further groups through `pstack_work(action="capabilities", capability="filesystem.read")`. Invalid JSON adds no on-demand tools. Hosts with scoped restrictions but no message injection start with only `pstack_work`.
+- Choose on-demand, automatic after authorization, or hidden for file reads, file changes, browser, mobile and remote inspection. A pending request requires a write scope or resource lease. Unavailable tools stay hidden. Each new task starts with a fresh selection even in a reused session.
+- New MCP providers enter the inventory. Only tools supported by Full execution policy can be exposed. Explicit strong-pool optimization can classify up to 64 unmatched tools with recognizable features per run using indices and fixed vocabulary tags. Suggestions affect the inventory only.
+- Under the DSH user directory, `pstack/capabilities.json` stores names, categories, lengths and fingerprints. `pstack/capability-overrides.json` stores local policy. The cache excludes raw prompts and schemas. Unchanged entries reuse classifications. Live grants and tool availability are checked separately.
 
 ### Skills on demand
 

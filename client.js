@@ -320,6 +320,60 @@ window.__ModuleLoader__.load({
       discussionAgents: config?.discussionAgents ?? 3, taskConcurrency: config?.taskConcurrency ?? 0,
     })
 
+    function CapabilityPanel({ generation }) {
+      const [inventory, setInventory] = React.useState(null)
+      const [busy, setBusy] = React.useState(false)
+      const [error, setError] = React.useState('')
+      const [open, setOpen] = React.useState(false)
+      const [query, setQuery] = React.useState('')
+      const [preview, setPreview] = React.useState(false)
+      async function inspect(change = {}) {
+        if (busy) return
+        setBusy(true)
+        setError('')
+        try {
+          const response = await fetch(BASE + '/capabilities', { method: 'POST', credentials: 'same-origin',
+            headers: { 'content-type': 'application/json', 'x-pstack-action': 'capabilities' },
+            body: JSON.stringify({ sessionId: HOST_MODE.session, ...change }), signal: AbortSignal.timeout(15000) })
+          const data = await response.json().catch(() => null)
+          if (!response.ok || !data?.ok) throw new Error(data?.reason || '无法读取能力池，请检查 DSH 插件版本')
+          setInventory(data)
+        } catch (e) { setError(e.message) } finally { setBusy(false) }
+      }
+      React.useEffect(() => { if (open) inspect() }, [open, generation])
+      const labels = { 'filesystem.read': '文件读取', 'filesystem.write': '文件修改', browser: '浏览器', mobile: '移动设备', 'remote.read': '远程只读' }
+      const rows = inventory?.rows || []
+      const counts = kind => rows.filter(r => r.kind === kind).length
+      const card = { border: '1px solid var(--dsw-border-default, #8885)', borderRadius: 8, padding: 12, marginTop: 8, minWidth: 0, width: '100%', boxSizing: 'border-box' }
+      return h('details', { style: card, onToggle: e => setOpen(e.currentTarget.open) },
+        h('summary', { style: { cursor: 'pointer', fontWeight: 600 } }, '子会话能力管理'),
+        h('p', { style: S.muted }, '本机扫描不调用模型。策略只控制工具展示，不能授予权限。未接入 Full 执行规则的工具仅列入清单。'),
+        h('button', { type: 'button', style: S.ghost, disabled: busy, onClick: () => inspect() }, busy ? '扫描中…' : '重新扫描'),
+        error && h('p', { role: 'alert' }, error),
+        inventory && h('div', null,
+          h('p', { role: 'status' }, '工具 ' + counts('tool') + ' · 技能 ' + counts('skill') + ' · 提示段 ' + counts('prompt') +
+            ' · 新增或变化 ' + inventory.changed + ' · 移除 ' + inventory.removed),
+          ...inventory.warnings.map(w => h('p', { key: w }, w)),
+          ...Object.entries(inventory.policies).map(([category, mode]) => h('label', { key: category,
+            style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '5px 0' } },
+            labels[category] + ' · ' + rows.filter(r => r.kind === 'tool' && r.category === category).length,
+            h('select', { value: mode, disabled: busy, onChange: e => inspect({ category, mode: e.target.value }) },
+              h('option', { value: 'on-demand' }, '按需申请'), h('option', { value: 'automatic' }, '授权后自动加载'),
+              h('option', { value: 'disabled' }, '不加载')))),
+          h('p', { style: S.muted }, '选择后自动保存，从下一次工具捕获开始生效。'),
+          h('button', { type: 'button', style: S.ghost, onClick: () => setPreview(!preview) }, preview ? '收起启动提示词' : '查看启动提示词'),
+          preview && h('div', null, h('pre', { style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } },
+            inventory.firstInstruction + '\n\n' + inventory.continueInstruction),
+            h('p', { style: S.muted }, inventory.preview ? '最近首轮系统提示段（不含任务正文） ' +
+              (inventory.preview.map(s => s.name + ' (' + s.chars + ')').join('、') || '无') : '尚无本次运行的启动记录')),
+          h('input', { type: 'search', value: query, placeholder: '搜索名称、提供方、分类', 'aria-label': '搜索能力',
+            onChange: e => setQuery(e.target.value), style: { width: '100%', boxSizing: 'border-box', margin: '10px 0' } }),
+          h('div', { style: { maxHeight: 260, overflow: 'auto', overflowWrap: 'anywhere' } },
+            ...rows.filter(r => [r.name, r.category, r.provider].join(' ').toLowerCase().includes(query.toLowerCase())).map((r,i) =>
+              h('div', { key: i, style: { padding: '4px 0' } }, r.name, h('div', { style: S.muted },
+                [({ tool: '工具', skill: '技能', prompt: '提示段' })[r.kind], r.provider, r.category, r.chars + ' 字符'].filter(Boolean).join(' · ')))))))
+    }
+
     function SettingsCard(props) {
       const view = props?.view === 'summary' ? 'summary' : 'page'
       const [state, setState] = React.useState({ status: 'loading' })
@@ -366,7 +420,7 @@ window.__ModuleLoader__.load({
           if (!response.ok || data?.ok !== true || !data.route || !Number.isInteger(data.count)) {
             throw new Error('优化接口响应异常（HTTP ' + response.status + '），无法确认是否已保存。')
           }
-          setOptimization({ phase: 'done', message: data.route + ' 已生成优化方案，选中 ' + data.count + ' 类提示。新子对话首步不加载工具。' })
+          setOptimization({ phase: 'done', message: data.route + ' 已生成优化方案，选中 ' + data.count + ' 类提示。新子对话首步不加载工具。' + (data.classified ? ' 已分类 ' + data.classified + ' 个工具。' : '') })
         } catch (error) {
           setOptimization({ phase: 'error', message: '子对话优化失败。' +
             (error.name === 'TimeoutError' ? '等待响应超时，无法确认是否已保存。' : error.message) })
@@ -1078,6 +1132,7 @@ window.__ModuleLoader__.load({
             color: healthResult?.available ? 'var(--dsw-alias-state-success-primary)' : 'var(--dsw-alias-state-error-primary)' } }, healthError || healthResult.message) : null),
 
           h('span', { style: { ...S.muted, flexBasis: '100%', order: 3 } }, '健康度检查、推荐和子对话优化会消耗模型 Token。子对话优化使用已保存的强池。'),
+          h(CapabilityPanel, { generation: optimization.phase === 'done' }),
           save === 'saved' && !dirty
             ? h('div', { style: { color: 'var(--dsw-alias-state-success-primary)', fontSize: 12 } }, '已保存')
             : null,

@@ -185,6 +185,12 @@ function loadClient({ gate = 'gated', host = {}, notes = new Map(), withEffect =
         const cli = await (host.cliCheck?.(request) ?? { ...request, available: true, reviewSupported: request.id === 'codex' || request.id === 'cursor' })
         return { ok: true, json: async () => ({ ok: true, cli }) }
       }
+      if (String(url).endsWith('/capabilities')) {
+        host.capability = JSON.parse(options.body)
+        return { ok: true, json: async () => ({ ok: true, changed: 1, removed: 0, warnings: [],
+          policies: { browser: host.capability.mode ?? 'on-demand' }, firstInstruction: 'request groups',
+          continueInstruction: 'execute', preview: [], rows: [{ kind: 'tool', name: 'browser_click', category: 'browser', chars: 60 }] }) }
+      }
       if (String(url).endsWith('/optimize-workers')) {
         host.optimized = options
         if (host.optimizeResponse) return host.optimizeResponse(url, options)
@@ -1513,6 +1519,21 @@ if (card !== undefined) {
   if (!automatic?.props.checked) failures.push('automatic host model authorization is not on by default')
   automatic.props.onChange({ target: { checked: false } })
   const ledgerButton = label => nodes(renderCard(), n => n.type === 'button' && n.children.includes(label))[0]
+  const probe = loadClient({ host })
+  const probeCard = () => probe.render(probe.seats['dsh-pstack'], { view: 'page' })
+  probeCard(); await probe.settle()
+  const panel = nodes(probeCard(), n => n.type?.name === 'CapabilityPanel')[0]
+  probe.unmount()
+  const drawPanel = () => probe.render(panel.type, panel.props)
+  drawPanel().props.onToggle({ currentTarget: { open: true } })
+  drawPanel()
+  await probe.settle()
+  if (!JSON.stringify(drawPanel()).includes('browser_click')) failures.push('capability inventory missing')
+  await nodes(drawPanel(), n => n.type === 'select')[0].props.onChange({ target: { value: 'disabled' } })
+  if (host.capability.category !== 'browser' || host.capability.mode !== 'disabled') failures.push('capability policy missing')
+  nodes(drawPanel(), n => n.children.includes('查看启动提示词'))[0].props.onClick()
+  if (!JSON.stringify(drawPanel()).includes('request groups')) failures.push('startup preview missing')
+  probe.unmount()
   await ledgerButton('子对话优化').props.onClick()
   if (host.optimized?.method !== 'POST' || host.optimized.headers['x-pstack-action'] !== 'optimize-workers' ||
       !JSON.stringify(renderCard()).includes('pool/strong 已生成优化方案')) failures.push('worker optimization did not run')

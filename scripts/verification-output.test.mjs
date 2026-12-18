@@ -231,6 +231,14 @@ const mode=await readFile(join(process.cwd(),'mode'),'utf8');if(mode==='exit')pr
   assert.deepEqual(step.messages.map(m => m.source.kind), ['pstack-audit'])
   assert.equal(queued.length, 1)
   assert.deepEqual(names(intakeWorker), ['pstack_check','pstack_work'])
+  const unknown = await submit('unknown-tool', { action: 'capabilities', capability: 'mcp__custom__operation' })
+  assert.equal(unknown.results[0].result.value.status, 'unavailable')
+  const removeRead = tools.register({ name: 'read', description: 'Local fixture',
+    parameters: { type: 'object', properties: {} },
+    output: { schema: { type: 'string' }, render: () => [] }, execute: async () => 'unused' })
+  const read = await submit('need-read', { action: 'capabilities', capability: 'filesystem.read' })
+  assert.deepEqual(read.results[0].result.value.tools, ['read'])
+  removeRead()
   const skillRequest = { action: 'skills', capability: '电子表格' }
   const loaded = (await submit('load-office', skillRequest)).results[0].result
   assert.equal(loaded.isError, false, JSON.stringify(loaded))
