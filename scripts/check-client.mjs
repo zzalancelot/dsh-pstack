@@ -984,7 +984,8 @@ if (card !== undefined) {
   instance.advanceTime(220)
   if (control()?.props['aria-checked'] !== true) failures.push('successful task mode change bounced back')
   host.goals = [{ id: 'G-1', title: 'Intake', revision: 2, status: 'approval', criteria: ['works'], tasks: [
-    { id: 'task-1', title: 'Implement', mode: 'lite', status: 'parked', writeScopes: [] }],
+    { id: 'task-1', title: 'Implement', mode: 'lite', status: 'parked', writeScopes: [] },
+    { id: 'task-5', title: 'Test', mode: 'lite', status: 'failed', verdict: 'BLOCKED', outcome: 'failed', writeScopes: [] }],
     approvals: [{ id: 'question', kind: 'upgrade', taskIds: ['task-1'], status: 'pending', question: 'Need review' }] }]
   const center = () => {
     const component = find(node => node.type?.name === 'TaskCenter')
@@ -992,6 +993,11 @@ if (card !== undefined) {
   }
   center()
   await instance.settle()
+  const labels = center().filter(node => node.type === 'summary').map(node => node.children.join(''))
+  if (!labels.some(label => label.startsWith('task-1') && label.endsWith('阻塞 · 待审批')) ||
+      !labels.some(label => label.startsWith('task-5') && label.endsWith('执行失败'))) {
+    failures.push('task center confused a failed report with a pending approval')
+  }
   if (center().some(node => node.children.includes('允许开启 /pstack') || node.children.includes('保持 Lite'))) {
     failures.push('task center duplicates native approval controls')
   }
@@ -1137,13 +1143,13 @@ if (card !== undefined) {
   const instance = loadClient({ host: { mode: 'on', execution: { coordinator: 'deepseek/flash', participants: [] } } }), mark = instance.seats['dsh-pstack-mode-mark']
   const props = { sessionId: 'mode-width', input: { draft: '/pstack' }, useSessionStatus: () => 'running' }
   let right = 800, peerWidth = 100, visible = true
-  const group = { computedStyle: Object.freeze({ display: 'flex' }), parentElement: null, contains: () => true }
+  const group = { computedStyle: Object.freeze({ display: 'flex' }), parentElement: null, contains: () => true, getBoundingClientRect: () => ({ right: 400 }) }
   const peer = { computedStyle: Object.freeze({ get display() { return visible ? 'flex' : 'none' }, marginLeft: '999px' }),
     style: Object.freeze({ marginLeft: 'auto' }), contains: () => false, getBoundingClientRect: () => ({ width: peerWidth }) }
   const row = { computedStyle: Object.freeze({ display: 'flex', paddingRight: '8px', columnGap: '12px' }),
     children: [group, peer], parentElement: null, getBoundingClientRect: () => ({ right }) }
   group.parentElement = row
-  const node = { isConnected: true, parentElement: group, getBoundingClientRect: () => ({ left: 200 }) }
+  const node = { isConnected: true, parentElement: group, getBoundingClientRect: () => ({ left: 200, right: 400 }) }
   let tree = instance.render(mark, props)
   await instance.settle()
   tree.props.ref(node); instance.render(mark, props); tree = instance.render(mark, props)
@@ -1174,6 +1180,9 @@ if (card !== undefined) {
   if (tree.props.style.width !== 140 || peer.style.marginLeft !== 'auto') failures.push('mode width failed to reserve changed controls without styling them')
   visible = false; instance.observers.at(-1).callback(); tree = instance.render(mark, props)
   if (tree.props.style.width !== 292) failures.push('a hidden control still consumes mode width')
+  group.getBoundingClientRect = () => ({ right: 518 })
+  instance.observers.at(-1).callback(); tree = instance.render(mark, props)
+  if (tree.props.style.width !== 174) failures.push('mode width did not reserve controls following the mark in the left group')
   props.useSessionStatus = () => 'idle'
   tree = instance.render(mark, props)
   const idleTrigger = tree.children.find(child => child?.props?.['data-pstack-mode-trigger'] === '')

@@ -56,6 +56,12 @@ export function apply(ctx) {
               await holdWorker(worker, cwd, 'agent/pre-step')
               await holdWorker(second, cwd, 'agent/request')
               goal.status = 'developing'
+              // Include a historical failure in the composer summary alongside live work.
+              const failed = intake({ data }, { title: '历史任务', prompt: '检查历史任务' },
+                '历史任务', randomUUID(), randomUUID())
+              failed.goal.status = 'failed'
+              failed.tasks[0].status = 'failed'
+              Object.assign(data, failed.data)
             } else {
               requestDecision(goal, worker, { action: 'upgrade', question: '需要独立评审库存接口' })
               Object.assign(worker, { status: 'parked', phase: 'approval', paused: true })

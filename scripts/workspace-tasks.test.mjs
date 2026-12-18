@@ -2836,7 +2836,7 @@ test('Full acceptance bounds repair cycles and stops after two unsuccessful repa
   }
   const goal = (await f.view()).goals[0]
   assert.equal(goal.repairs, 2)
-  assert.equal(goal.status, 'blocked')
+  assert.equal(goal.status, 'failed')
 })
 
 test('Full revisions expire pending approvals, pause and cancellation are scoped, stop-all is user-only', async t => {
@@ -3157,18 +3157,18 @@ test('Full cancelling one task progresses the goal and acceptance covers the rem
   assert.equal((await f.view()).goals[0].status, 'verified')
 })
 
-test('Full cancelling every worker blocks the goal without opening an empty acceptance', async t => {
+test('Full cancelling every worker cancels the goal without opening an empty acceptance', async t => {
   const f = await fullFixture(t)
   const goal = await f.dispatch('all cancelled', { tasks: [taskArgs, taskArgs] })
   const [a, b] = await Promise.all(goal.tasks.map(row => f.started(row)))
   await f.control(goal.goalId, { action: 'cancel', taskId: a.id })
   await f.control(goal.goalId, { action: 'cancel', taskId: b.id })
   const group = (await f.view()).goals[0]
-  assert.equal(group.status, 'blocked')
+  assert.equal(group.status, 'cancelled')
   assert.equal(group.tasks.filter(t => t.role === 'acceptance').length, 0)
 })
 
-test('Full failed deliverable still blocks the goal while siblings complete', async t => {
+test('Full failed deliverable still fails the goal while siblings complete', async t => {
   const f = await fullFixture(t)
   const goal = await f.dispatch('failed blocks', { tasks: [taskArgs, taskArgs] })
   const [a, b] = await Promise.all(goal.tasks.map(row => f.started(row)))
@@ -3176,7 +3176,7 @@ test('Full failed deliverable still blocks the goal while siblings complete', as
   f.stop(a)
   await f.plan(b, 'src')
   await f.finish(b)
-  assert.equal((await f.view()).goals[0].status, 'blocked')
+  assert.equal((await f.view()).goals[0].status, 'failed')
 })
 
 test('Full cancel-goal failure keeps the goal retryable and a later stop succeeds', async t => {
@@ -3638,7 +3638,7 @@ test('two coordinators saving terminal transitions in one tick both wake and res
   assert.equal(await awaitStatus(bFile, b.id, 'running'), 'running')
 })
 
-test('Full cancelling a prerequisite fails its dependent and blocks the goal instead of parking forever', async t => {
+test('Full cancelling a prerequisite fails its dependent and the goal instead of parking forever', async t => {
   const f = await fullFixture(t)
   const goal = await f.dispatch('dependency cancel', { tasks: [taskArgs, taskArgs, taskArgs] })
   const [a, b, c] = await Promise.all(goal.tasks.map(row => f.started(row)))
@@ -3648,10 +3648,10 @@ test('Full cancelling a prerequisite fails its dependent and blocks the goal ins
   await f.sync()
   assert.equal((await f.view()).goals[0].tasks.find(t => t.id === b.id).status, 'parked')
 
-  // Cancel A: B can never proceed, so it must be failed and the goal blocked.
+  // Cancel A: B can never proceed, so it must be failed and the goal must fail.
   await f.control(goal.goalId, { action: 'cancel', taskId: a.id })
   const group = (await f.view()).goals[0]
-  assert.equal(group.status, 'blocked')
+  assert.equal(group.status, 'failed')
   const dependent = group.tasks.find(t => t.id === b.id)
   assert.equal(dependent.status, 'failed')
   assert.match(dependent.error, /Dependency cancelled/)
@@ -3839,10 +3839,10 @@ test('Full BLOCKED evidence survives unavailable pools and is not a delivery', a
   await f.work(a, { action: 'report', verdict: 'BLOCKED', evidence: 'No target runtime' })
   f.stop(a); await f.sync()
   const goal = (await f.view()).goals[0]
-  assert.equal(goal.status, 'blocked')
+  assert.equal(goal.status, 'failed')
   assert.equal(goal.tasks[0].error, 'No target runtime')
   assert.equal(goal.tasks[0].verdict, 'BLOCKED')
-  assert.equal(goal.tasks[0].outcome, 'blocked')
+  assert.equal(goal.tasks[0].outcome, 'failed')
   await f.control(goal.id, { action: 'retry', taskId: a.id }, 'user')
   const next = (await f.view()).goals[0].tasks.at(-1)
   assert.equal(next.retryOf, a.id)
@@ -4036,7 +4036,7 @@ test('Full report types reject stale findings and never waive development checks
   assert.equal((await f.view()).goals[0].tasks[0].status, 'failed')
 })
 
-test('Full historical failures use only current unreplaced tasks and preserve explicit blockers', async () => {
+test('Full historical failures use only current unreplaced tasks and classify BLOCKED reports as failed', async () => {
   const { goalStatus } = await import('../lib/workspace-goals.mjs')
   const goal = { id: 'G-2', revision: 2, status: 'blocked' }
   const task = { goalId: goal.id, revision: 2, status: 'failed', verdict: 'ISSUES' }
@@ -4047,6 +4047,180 @@ test('Full historical failures use only current unreplaced tasks and preserve ex
   assert.equal(goalStatus(tree, goal), 'failed')
   task.retriedBy = 'new'
   tree.data.tasks.push({ ...task, id: 'new', retriedBy: undefined, verdict: 'BLOCKED' })
-  assert.equal(goalStatus(tree, goal), 'blocked')
+  assert.equal(goalStatus(tree, goal), 'failed')
   assert.equal(goal.status, 'blocked')
+})
+
+test('Full long assignments retain constraints and expose originals only to the assigned worker', async t => {
+  const { goalBrief } = await import('../lib/workspace-goals.mjs')
+  const f = await fullFixture(t)
+  const prompt = '禁止修改用户文件。\n' + 'git log -1\n'.repeat(150) + 'Never deploy.'
+  const task = await f.start('测试包', { prompt, criteria: ['verify SHA'] })
+  const data = JSON.parse(await readFile(join(f.cwd, '.pstack/workspace-tasks/root.json'), 'utf8'))
+  const brief = goalBrief({ data }, data.tasks[0])
+  assert.ok(brief.length < prompt.length / 2)
+  assert.match(brief, /禁止修改用户文件/)
+  assert.match(brief, /Never deploy/)
+  assert.match(brief, /verify SHA/)
+  assert.equal((await f.work(task, { action: 'details' })).prompt, prompt)
+})
+
+test('Full package checks discover a named remote once, respect offline limits and still run locally', async t => {
+  const f = await fullFixture(t)
+  const local = f.services.tools.execute, names = []
+  f.services.tools.get = name => name === 'remote_list_hosts'
+  f.services.tools.execute = async request => {
+    const call = request.calls[0]
+    names.push(call.name)
+    if (call.name === 'bash') return local(request)
+    if (call.name === 'remote_list_workspaces') assert.deepEqual(JSON.parse(call.arguments), { hostId: 'host-1' })
+    const value = call.name === 'remote_list_hosts' ? { hosts: [{ name: 'builder', hostId: 'host-1' }] }
+      : { workspaces: [{ workspaceId: 'repo', path: 'SECRET' }] }
+    return { results: [{ result: { value } }] }
+  }
+  const a = await f.start('测试新包', { prompt: '打包机 builder，允许 Gradle --offline 重试' })
+  const result = await f.check(a)
+  assert.deepEqual(result.remote, { status: 'workspaces', hostIds: ['host-1'], workspaceIds: ['repo'] })
+  await f.check(a)
+  await f.check(await f.start('测试本地包', { constraints: ['禁止远程访问'] }))
+  assert.deepEqual(names, ['remote_list_hosts', 'remote_list_workspaces', 'bash', 'bash', 'bash'])
+})
+
+test('Full deployment guard refuses the old invocation and matches only a complete manifest revision', async t => {
+  const { artifactScript, checkScript } = await import('../lib/workspace-checks.mjs')
+  const { execFileSync, spawnSync } = await import('node:child_process')
+  assert.throws(() => checkScript('runtime', 'set +e\ntimeout 40 ./ci/h133-deploy.sh old.tar.gz'), /DEPLOY_DENIED/)
+  assert.doesNotThrow(() => checkScript('inspect', 'cat ci/h133-deploy.sh'))
+  assert.throws(() => artifactScript('../bad.tar.gz', 'board'), /ARTIFACT_INPUT/)
+  const f = await fullFixture(t)
+  const opts = { cwd: f.cwd, env: { ...process.env, PSTACK_TASK_TMP: f.cwd } }
+  const git = (...args) => execFileSync('git', args, opts).toString().trim()
+  git('init', '-q')
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgSign=false', 'commit', '--allow-empty', '-qm', 'fixture')
+  const head = git('rev-parse', 'HEAD')
+  for (const revision of [head, head.slice(0, 8), 'source-archive', '0'.repeat(40)]) {
+    await writeFile(join(f.cwd, 'manifest.txt'), 'commit: ' + revision + '\n')
+    execFileSync('tar', ['-czf', 'package.tar.gz', 'manifest.txt'], opts)
+    const script = checkScript('artifact', artifactScript('package.tar.gz', 'board'))
+    const result = spawnSync('/bin/sh', ['-c', script], opts)
+    assert.equal(result.status, revision === head ? 0 : 4, result.stderr.toString())
+  }
+})
+
+test('Full command failures survive set +e, prefixed statuses and successful log tails', async t => {
+  const { checkScript } = await import('../lib/workspace-checks.mjs')
+  const { spawnSync } = await import('node:child_process')
+  const script = checkScript('runtime', 'set +e; (exit 19); echo tail')
+  assert.equal(spawnSync('/bin/sh', ['-c', script]).status, 19)
+  const f = await fullFixture(t), task = await f.start('exit codes')
+  f.services.tools.execute = async () => ({ results: [{ result: { value: { exitCode: 0,
+    stdout: { text: 'build_exit=0 arm_exit=1 nc_exit=1 deploy_exit=255\n' + 'tail'.repeat(800) } } } }] })
+  const check = await f.definitions.get('pstack_check').definition.execute({ suite: 'runtime', script: 'echo x' },
+    { agent: f.agents.get(task.sessionId) })
+  assert.equal(check.passed, false)
+  assert.deepEqual(check.failures.map(c => c.exitCode), [1, 1, 255])
+})
+
+test('Full partial delivery binds passing stages to live proof and keeps blockers through acceptance', async t => {
+  const f = await fullFixture(t), task = await f.start('测试 Linux 包')
+  const check = await f.check(task)
+  const report = { action: 'report', verdict: 'BLOCKED', evidence: 'Local only', coverage: ['device offline'],
+    stages: [{ name: 'local', verdict: 'PASS', evidence: 'verified', checkId: 'unknown' },
+      { name: 'device', verdict: 'BLOCKED', evidence: 'offline' }] }
+  await assert.rejects(f.work(task, report), /stage check/)
+  report.stages[0].checkId = check.id
+  await f.work(task, report)
+  f.stop(task); await f.sync()
+  const goal = (await f.view()).goals[0]
+  assert.equal(goal.tasks[0].outcome, 'partial')
+  assert.equal(goal.status, 'acceptance')
+  const review = await f.started(goal.tasks.at(-1))
+  await f.check(review)
+  await f.work(review, { action: 'report', verdict: 'PASS', evidence: 'confirmed scope', coverage: ['verified local results'] })
+  finishChild(f, review); f.stop(review); await f.sync()
+  const accepted = (await f.view()).goals[0]
+  assert.equal(accepted.status, 'verified')
+  assert.equal(accepted.productVerdict, 'PARTIAL')
+  assert.deepEqual(accepted.tasks[0].report.stages, report.stages)
+})
+
+test('Full goals keep distinct session IDs across revisions and retries without reusing grants', async t => {
+  const f = await fullFixture(t)
+  const a = await f.start('first')
+  const b = await f.start('second')
+  assert.notEqual(a.sessionId, b.sessionId)
+  await f.plan(b, 'old')
+  const output = text => f.agents.get(b.sessionId).session.append('assistant/message', { message: { content: [{ type: 'text', text }] } })
+  output('first response')
+  await f.work(b, { action: 'report', verdict: 'BLOCKED', evidence: 'offline' })
+  f.stop(b); await f.sync()
+  await f.control(b.goalId, { action: 'retry', taskId: b.id })
+  const retry = await f.started((await f.view()).goals[1].tasks.at(-1))
+  assert.equal(retry.sessionId, b.sessionId)
+  output('second response')
+  assert.notEqual(retry.id, b.id)
+  const agent = f.agents.get(retry.sessionId)
+  assert.ok(f.tasks.writeDenial(agent.session, f.cwd, { path: 'old/x' }))
+  await f.plan(retry, 'new')
+  assert.equal(f.tasks.writeDenial(agent.session, f.cwd, { path: 'new/x' }), undefined)
+  assert.ok(f.tasks.writeDenial(agent.session, f.cwd, { path: 'old/x' }))
+  await f.control(b.goalId, { action: 'revise', taskIds: [retry.id], prompt: 'updated' })
+  const next = await f.started((await f.view()).goals[1].tasks.at(-1))
+  assert.equal(next.sessionId, b.sessionId)
+  assert.equal(next.status, 'running')
+  assert.deepEqual(next.writeScopes, [])
+  assert.equal(f.calls.filter(([kind]) => kind === 'create').length, 2)
+  assert.equal(f.calls.filter(([kind, req]) => kind === 'prompt' && req.sessionId === b.sessionId).length, 3)
+  await f.finish(next)
+  const { goals } = await f.view()
+  assert.deepEqual(goals.map(g => g.sessionId), [a.sessionId, b.sessionId])
+  assert.equal(goals[1].tasks[0].report.verdict, 'BLOCKED')
+  assert.equal(goals[1].tasks[2].report.verdict, 'PASS')
+  const acceptance = await f.started(goals[1].tasks.at(-1))
+  assert.notEqual(acceptance.sessionId, b.sessionId)
+  const restored = f.make()
+  const after = await restored.full.center('root')
+  assert.equal(after.goals[1].sessionId, b.sessionId)
+  assert.equal(restored.assignment(agent.session).taskId, next.id)
+  assert.equal((await restored.output(f.root, { taskId: b.id })).text, 'first response')
+  assert.equal((await restored.output(f.root, { taskId: retry.id })).text, 'second response')
+})
+
+test('Full legacy goal uses the latest active worker session, excluding acceptance and old revisions', async () => {
+  const { goalSessionId } = await import('../lib/workspace-goals.mjs')
+  const goal = { id: 'G-2', revision: 4 }
+  const tasks = [1,2,3,4].map(revision => ({ id: 'task-' + (revision + 1), goalId: goal.id,
+    revision, role: 'worker', sessionId: 'child-' + revision }))
+  tasks.push({ ...tasks[3], role: 'acceptance', sessionId: 'independent' })
+  assert.equal(goalSessionId({ tasks }, goal), 'child-4')
+})
+
+test('Full child tool approval waits on the parent DSH card and grants only a matching live answer', async t => {
+  const f = await fullFixture(t)
+  const task = await f.start('test a package')
+  const agent = f.agents.get(task.sessionId)
+  const request = f.ctx.hooks.get('approval/request')
+  assert.equal(await request({ agent: f.root }, () => 'normal'), 'normal')
+  agent.session.append('tool/call', { name: 'read', callId: 'call', arguments: { path: 'build/output' } })
+  for (const outcome of ['allowed-once', 'rejected', 'cancelled', 'stale']) {
+    const asked = deferred(), reply = deferred(), abort = new AbortController()
+    f.services.userQuestions = { ask(args) { asked.resolve(args); return reply.promise } }
+    const pending = request({ agent, toolName: 'read', callId: 'call', reason: 'inspect package', signal: abort.signal })
+    const { agent: parent, questions: [item] } = await asked.promise
+    assert.equal(parent, f.root)
+    assert.equal(item.intent.kind, 'approval')
+    assert.match(item.detail, /G-1.*task-1/)
+    assert.match(item.detail, /build\/output/)
+    const goal = (await f.view()).goals[0]
+    assert.equal(goal.status, 'approval')
+    assert.equal(goal.approvals[0].kind, 'tool')
+    assert.equal(f.tasks.full.status('root').blocked, 1)
+    if (outcome === 'cancelled') abort.abort()
+    if (outcome === 'stale') await f.control(task.goalId, { action: 'cancel', taskId: task.id })
+    reply.resolve({ answers: [{ id: item.id, selected: [outcome === 'rejected' ? item.intent.reject : item.intent.approve] }] })
+    assert.equal(await pending, outcome === 'stale' ? 'cancelled' : outcome)
+    assert.equal(f.tasks.full.status('root').pending, 0)
+    assert.equal(f.tasks.full.status('root').blocked, 0)
+  }
+  assert.equal(await request({ agent, toolName: 'read' }), 'unavailable')
 })

@@ -1303,8 +1303,8 @@ window.__ModuleLoader__.load({
     }
 
     let workspace
-    const goalLabels = { dispatched: '已派发', developing: '开发中', approval: '待审批', repair: '修复中', acceptance: '整体验收',
-      blocked: '已阻塞', verified: '验收通过', cancelled: '已取消', design: '方案设计', implementation: '已授权开发',
+    const goalLabels = { dispatched: '已派发', developing: '执行中', approval: '阻塞 · 待审批', repair: '修复中', acceptance: '整体验收',
+      waiting: '等待输入', verified: '验收通过', cancelled: '已取消', design: '方案设计', implementation: '已授权执行',
       resources: '资源排队', parked: '已挂起', completed: '已结束', queued: '排队中', starting: '启动中', failed: '执行失败', reported: '已报告' }
 
     async function postGoalAction(session, action, fields) {
@@ -1400,14 +1400,30 @@ window.__ModuleLoader__.load({
             a.dismissed ? button('重新打开 DSH 审批', () => act(goal, 'reopen', { approvalId: a.id })) :
               a.kind === 'upgrade' ? '等待 DSH 审批开启 /pstack' : '等待在 DSH 中答复')
       }
-      function row(goal, t) {
+      function turns(goal) {
+        const current = [], history = []
+        for (const t of goal.tasks) {
+          const old = t.retriedBy || (t.revision != null && t.revision !== goal.revision)
+          ;(old ? history : current).push(row(goal, t, old))
+        }
+        if (history.length) current.push(h('details', { key: 'history', style: { marginTop: 6 } },
+          h('summary', { style: { cursor: 'pointer' } }, '历史轮次 · ' + history.length), ...history.reverse()))
+        return current
+      }
+      function row(goal, t, old) {
         const action = name => act(goal, name, { taskId: t.id })
         const live = !['failed','completed','cancelled'].includes(t.status)
+        const awaiting = live && goal.approvals.some(a => a.status === 'pending' && a.taskIds.includes(t.id))
         return h('details', { key: t.id, style: { marginTop: 6 } },
-          h('summary', { style: { cursor: 'pointer' } }, t.id + ' · ' + t.title + ' · ' + t.mode + ' · ' +
-            (t.paused ? '已暂停' : ({ blocked: '已阻塞', issues: t.status === 'completed' ? '已完成 · 发现问题' : '执行失败 · 发现问题', failed: '执行失败' }[t.outcome]) || goalLabels[t.status] || goalLabels[t.phase] || t.status)),
+          h('summary', { style: { cursor: 'pointer' } }, t.id + (t.title === goal.title ? '' : ' · ' + t.title) + ' · ' + t.mode + ' · ' +
+            (awaiting ? goalLabels.approval : live && t.paused ? '已暂停' : ({ partial: '部分完成', issues: t.status === 'completed' ? '已完成 · 发现问题' : '执行失败 · 发现问题', failed: '执行失败' }[t.outcome]) || goalLabels[t.status] || goalLabels[t.phase] || t.status)),
           h('div', { style: S.muted }, t.plan, ' ', t.progress || '', ' ', t.error || ''),
           t.role === 'acceptance' && h('div', null, '独立验收'),
+          t.report?.stages?.map(stage => h('div', { key: stage.name, style: S.muted },
+            stage.name, ' · ', ({ PASS: '通过', BLOCKED: '未完成', ISSUES: '发现问题' })[stage.verdict], ' · ', stage.evidence)),
+          t.remoteDiscovery && h('div', { style: S.muted }, '远程查询 · ',
+            ({ discovered: '已发现主机', workspaces: '已查询工作区', unavailable: '查询失败',
+              'no-online-host': '无在线主机', 'workspace-lookup-failed': '工作区查询失败' })[t.remoteDiscovery.status]),
           t.taskType && h('div', { style: S.muted }, '任务类型 · ',
             ({ development: '开发', test: '测试', review: '审查', research: '调研', diagnosis: '排查' })[t.taskType]),
           t.capabilities && h('div', { style: S.muted },
@@ -1417,24 +1433,26 @@ window.__ModuleLoader__.load({
           h('div', null, '写入范围 ', t.writeScopes.join(', ') || '无', t.blockers?.length ? ' 等待 ' + t.blockers.join(', ') : ''),
           h('div', null, '测试 ', (t.checks || []).map(c => c.suite + (c.passed ? ' ✓' : ' ×')).join(' · '),
             ' · ', t.tokens ?? '?', ' tokens'),
-          t.sessionId && (workspace?.openSession ? button('打开会话', () => workspace.openSession(t.sessionId)) : t.sessionId),
+          t.sessionId && t.sessionId !== goal.sessionId && (workspace?.openSession ? button('打开会话', () => workspace.openSession(t.sessionId)) : t.sessionId),
           live && button(t.paused ? '恢复' : '暂停', () => action(t.paused ? 'resume' : 'pause')),
           live && button('取消', () => action('cancel')),
-          t.recovery?.remaining > 0 && button(t.outcome === 'blocked' ? '阻塞已解除，继续执行' : '重试', () => action('retry')),
+          !old && t.recovery?.remaining > 0 && button('重试', () => action('retry')),
           h('details', null, h('summary', null, '资源与验证证据'),
             h('pre', { style: { whiteSpace: 'pre-wrap', fontSize: 11 } }, JSON.stringify({ resource: t.resource,
               interfaces: t.interfaces, checks: t.checks, report: t.report, result: t.result, review: t.verificationId }, null, 2))))
       }
       return h('section', { 'aria-label': '任务中心', style: { padding: 8, whiteSpace: 'normal', overflowWrap: 'anywhere', lineHeight: 1.55 } },
         h('strong', null, '任务与审批中心 · ' + goals.length),
-        h('div', null, ...Object.entries({ all: '全部', approval: '审批', failed: '执行失败', blocked: '阻塞', verified: '验收通过' }).map(([key, label]) =>
+        h('div', null, ...Object.entries({ all: '全部', approval: '阻塞（待审批）', failed: '执行失败', verified: '验收通过' }).map(([key, label]) =>
           button(label, () => setFilter(key), key === filter))),
         (pollError || actionError) && h('div', { role: 'alert', style: { color: '#da7755' } }, pollError || actionError),
         ...goals.slice().reverse().filter(g => filter === 'all' || g.status === filter).map(g =>
           h('article', { key: g.id, style: { borderTop: '1px solid #8884', marginTop: 10, paddingTop: 8 } },
-            h('strong', null, g.id + ' · ' + g.title + ' · ' + (g.status === 'verified' && g.productVerdict === 'ISSUES' ? '报告已验收 · 发现问题' : goalLabels[g.status] || g.status)),
+            h('strong', null, g.id + ' · ' + g.title + ' · ' + (g.status === 'verified' && g.productVerdict === 'PARTIAL' ? '报告已验收 · 部分完成' : g.status === 'verified' && g.productVerdict === 'ISSUES' ? '报告已验收 · 发现问题' : goalLabels[g.status] || g.status)),
+            g.sessionId && h('div', { style: S.muted, title: g.sessionId },
+              workspace?.openSession ? button('打开会话', () => workspace.openSession(g.sessionId)) : g.sessionId),
             ...g.approvals.filter(a => a.status === 'pending').map(a => question(g, a)),
-            ...g.tasks.map(t => row(g, t)),
+            ...turns(g),
             h('details', null, h('summary', null, '需求与审批记录 · v' + g.revision),
               h('div', null, g.original), h('div', null, g.criteria.join(' · ')),
               h('div', null, '接单 ' + (g.usage?.buckets?.intake ?? '?') + ' · 合计 ' + (g.usage?.total ?? '?') + ' tokens' +
@@ -1523,15 +1541,18 @@ window.__ModuleLoader__.load({
         let alive = true
         const measure = () => {
           if (!alive || modeNode.isConnected === false) return
-          const frameStyle = style(frame), groupStyle = group && row ? style(group) : null
+          const frameStyle = style(frame)
           const visiblePeers = peers.filter(node => style(node).display !== 'none')
           // Auto margins consume unused space; they are not reserved controls.
           const reserved = visiblePeers.reduce((total, node) => total + node.getBoundingClientRect().width, 0)
             + number(frameStyle.columnGap) * visiblePeers.length
           const edge = frame.getBoundingClientRect().right - number(frameStyle.paddingRight) - number(frameStyle.borderRightWidth)
-          const inset = groupStyle ? number(groupStyle.paddingRight) + number(groupStyle.borderRightWidth) : 0
+          // DSH may put another picker after us in the left group, even
+          // through display:contents slots. Reserve its actual footprint.
+          const mark = modeNode.getBoundingClientRect()
+          const trailing = row && group ? Math.max(0, group.getBoundingClientRect().right - mark.right) : 0
           // Read the surrounding allocation, but size only our own element.
-          setModeWidth(Math.max(0, Math.floor(edge - modeNode.getBoundingClientRect().left - reserved - inset)))
+          setModeWidth(Math.max(0, Math.floor(edge - mark.left - reserved - trailing)))
         }
         measure()
         const observer = new ResizeObserver(measure)
@@ -1686,15 +1707,30 @@ window.__ModuleLoader__.load({
           background: switchValue ? 'var(--dsw-alias-state-success-primary, #2f9e44)' : 'var(--dsw-alias-label-quaternary, #5a5a5a)' } },
         h('span', { style: { display: 'block', width: 14, height: 14, borderRadius: '50%', background: '#fff',
           transform: switchValue ? 'translateX(12px)' : 'translateX(0)', transition: 'transform 120ms ease' } }))), taskMode && !taskWorker && h(TaskCenter, { key: props.sessionId, session: props.sessionId })) : null
+      // Keep the avatar, chevron, gaps and padding accessible even when the
+      // host needs to collapse its model picker to free up space.
+      const markWidth = goalStatus ? Math.max(52, modeWidth) : modeWidth
+      function goalSummary(width = Infinity) {
+        const { active, pending, failed, verified } = goalStatus
+        const short = width < 200
+        return [
+          width >= 175 && (busy ? '执行中' : '可接单'), '后台 ' + active,
+          pending && (short ? '待批 ' : '待审批 ') + pending,
+          failed && (short ? '失败 ' : '执行失败 ') + failed,
+          (verified || width >= 270) && (short ? '通过 ' : '验收通过 ') + verified,
+        ].filter(Boolean).join(' · ')
+      }
+      const status = goalStatus && goalSummary()
       return h('div', {
-        title: '/pstack：多模型协作',
+        title: status || '/pstack：多模型协作',
         'data-pstack-mode-mark': '',
         ref: setModeNode,
-        style: { display: 'flex', flex: '0 1 auto', width: showModels ? modeWidth : 'auto', minWidth: 0, maxWidth: '100%', overflow: 'hidden',
+        style: { display: 'flex', flex: '0 1 auto', width: showModels ? markWidth : 'auto', minWidth: 0,
+          maxWidth: goalStatus ? markWidth : '100%', overflow: 'hidden',
           flexWrap: 'nowrap', whiteSpace: 'nowrap', alignItems: 'center', fontSize: 12, color: 'var(--dsw-alias-label-secondary)' },
       },
       h('button', { type: 'button', 'aria-haspopup': 'dialog', 'aria-expanded': menuOpen,
-        'aria-label': `${working ? '执行中' : '空闲中'} · pstack 设置`, 'data-pstack-mode-trigger': '',
+        'aria-label': `${status || (working ? '执行中' : '空闲中')} · pstack 设置`, 'data-pstack-mode-trigger': '',
         className: 'pstack-mode-trigger',
         ref: node => { menuNodes.trigger = node },
         style: { display: 'flex', flex: showModels ? '1 1 auto' : '0 1 auto', minWidth: 0, width: showModels ? '100%' : 'auto', boxSizing: 'border-box', overflow: 'hidden',
@@ -1716,9 +1752,8 @@ window.__ModuleLoader__.load({
         alt: working ? 'pstack 任务执行中' : 'pstack 已开启',
         style: { width: 18, height: 18, borderRadius: '50%', objectFit: 'cover', display: 'block' },
       })),
-      goalStatus ? (busy ? '执行中' : '可接单') + ' · 后台 ' + goalStatus.active + (goalStatus.pending ? ' · 待审批 ' + goalStatus.pending : '') +
-        (goalStatus.failed ? ' · 执行失败 ' + goalStatus.failed : '') +
-        (goalStatus.blocked ? ' · 阻塞 ' + goalStatus.blocked : '') + ' · 验收通过 ' + goalStatus.verified : working ? '执行中' : '空闲中',
+      goalStatus ? h('span', { style: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' } },
+        goalSummary(markWidth)) : working ? '执行中' : '空闲中',
       h('svg', { width: 14, height: 14, viewBox: '1 1 14 14', fill: 'none', stroke: 'currentColor',
         strokeWidth: 1.2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true',
         className: `pstack-mode-chevron${menuOpen ? ' pstack-mode-chevron-open' : ''}`,

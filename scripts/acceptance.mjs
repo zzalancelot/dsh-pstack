@@ -280,6 +280,21 @@ try {
   await openFixture('PSTACK StopAll acceptance')
   await until(() => evaluate(`!${center} && ${stopAll}?.disabled === false`))
   assert.equal(await evaluate('document.querySelectorAll("[data-pstack-stop-all]").length'), 1)
+  await until(() => evaluate(`${trigger}?.getAttribute('aria-label').includes('执行失败 1')`))
+  for (const width of [1040, 980, 1150, 1400]) {
+    await page.call('Emulation.setDeviceMetricsOverride', { width, height: 1050, deviceScaleFactor: 1, mobile: false })
+    await evaluate('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true)))))')
+    const layout = await evaluate(`(() => {
+      const trigger = ${trigger}, stop = ${stopAll}.getBoundingClientRect()
+      const rect = trigger.getBoundingClientRect()
+      return { status: trigger.innerText, width: rect.width, gap: stop.left - rect.right,
+        offset: (rect.top + rect.bottom - stop.top - stop.bottom) / 2 }
+    })()`)
+    assert.match(layout.status, /后台 1.*失败 1/)
+    assert.ok(layout.width > 0 && Math.abs(layout.offset) < 1 && layout.gap > 0, 'Status and StopAll must share the composer row at ' + width)
+    if (width === 1040) await writeFile(join(output, 'full-row-narrow.png'), Buffer.from((await page.call('Page.captureScreenshot', { format: 'png' })).data, 'base64'))
+  }
+  record('Full status with a failed goal and StopAll stays on one row through window resizes')
   await writeFile(join(output, 'full-stop-all.png'), Buffer.from((await page.call('Page.captureScreenshot', { format: 'png' })).data, 'base64'))
   const previousControl = await evaluate(`(() => {
     const rect = ${stopAll}.getBoundingClientRect()
