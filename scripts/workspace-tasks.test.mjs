@@ -3881,3 +3881,9 @@ test('Full runtime checks bind evidence to host output and quote scripts inside 
   assert.equal((await check.execute(args, exec)).passed, false)
   await assert.rejects(f.work(a, { action: 'report', verdict: 'PASS', evidence: 'ready' }), /passing/)
 })
+
+test('Full missing required capability rejects the whole intake before launch', async t => {
+  const f = await fullFixture(t)
+  await assert.rejects(f.dispatch('inventory', { requiredCapabilities: ['remoteInventory'] }), /PSTACK_CAPABILITY_MISSING/)
+  assert.equal(f.view().goals?.length ?? 0, 0)
+})
