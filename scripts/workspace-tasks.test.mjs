@@ -3859,3 +3859,25 @@ test('Full permits host inventory but neither remote execution nor unleased devi
   assert.equal(deny('remote_list_hosts'), undefined)
   for (const name of ['remote_exec', 'bash', 'mobile_run_task', 'browser_click']) assert.ok(deny(name))
 })
+
+test('Full runtime checks bind evidence to host output and quote scripts inside the sandbox', async t => {
+  const f = await fullFixture(t), a = await f.start('artifact')
+  await f.plan(a, 'src')
+  const check = f.definitions.get('pstack_check').definition
+  const exec = { agent: f.agents.get(a.sessionId), callId: 'probe', signal: new AbortController().signal }
+  let command, output = 'probe ready'
+  f.services.tools.execute = async request => {
+    command = JSON.parse(request.calls[0].arguments).command
+    return { results: [{ result: { value: { exitCode: 0, stdout: { text: output } } } }] }
+  }
+  await assert.rejects(check.execute({ suite: 'node', script: 'pwd' }, exec), /do not accept/)
+  const args = { suite: 'runtime', script: "printf '%s' ready" }
+  const proof = await check.execute(args, exec)
+  assert.equal(proof.passed, true)
+  assert.match(proof.outputHash, /^[a-f0-9]{64}$/)
+  assert.match(command, /PSTACK_TASK_TMP=.*PSTACK_TASK_BUILD=.*sh -eu -c/)
+  assert.ok(!command.includes(args.script))
+  output = ''
+  assert.equal((await check.execute(args, exec)).passed, false)
+  await assert.rejects(f.work(a, { action: 'report', verdict: 'PASS', evidence: 'ready' }), /passing/)
+})
