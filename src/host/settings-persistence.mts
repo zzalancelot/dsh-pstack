@@ -34,7 +34,7 @@ export async function saveConfiguration(editor: ConfigEditor, entry: ConfigEntry
       throw new RequestError(409, '设置已被其他页面或进程修改。草稿已保留，请重新读取后再保存。')
     }
     saved = { ...current, ...patch }
-    for (const key of ['models', 'efforts', 'pools', 'cliPaths']) {
+    for (const key of ['models', 'efforts', 'pools', 'cliPaths', 'stageLimits']) {
       const changes = patch[key]
       if (changes) {
         if (!isRecord(changes)) throw new RequestError(400, 'Invalid settings group: ' + key)

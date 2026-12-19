@@ -68,6 +68,14 @@ test('HTTP settings require a version and reject stale saves while preserving un
   assert.equal(entry.options.config.futureOption, 'keep')
   assert.equal(saves, 1)
   assert.equal(latest.revision, configRevision(entry.options.config))
+
+  // A second editor saved fields that did not exist at plugin startup.
+  entry.options.config.stageLimits = { revisions: 7, futureBudget: 60 }
+  const fresh = (await request('GET')).data
+  assert.equal((await request('POST', { revision: fresh.revision, stageLimits: { modelCalls: 12 } })).status, 200)
+  assert.equal(entry.options.config.stageLimits.revisions, 7)
+  assert.equal(entry.options.config.stageLimits.futureBudget, 60)
+  assert.equal(entry.options.config.stageLimits.modelCalls, 12)
 })
 
 test('reviewer saving uses the live entry and submitted CLI configuration instead of the startup snapshot', async t => {

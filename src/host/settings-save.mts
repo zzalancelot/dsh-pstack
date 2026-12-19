@@ -126,7 +126,7 @@ export async function saveSettings(ctx: SettingsContext, settings: Settings, req
     if (!body.stageLimits || typeof body.stageLimits !== 'object' || Array.isArray(body.stageLimits) ||
         Object.entries(body.stageLimits).some(([key, value]) => !validLimit(key, value)))
       return send(400, { ok: false, reason: 'Invalid stageLimits' })
-    patch.stageLimits = { ...settings.stageLimits, ...body.stageLimits }
+    patch.stageLimits = { ...current.stageLimits, ...body.stageLimits }
   }
   if (body.workerPermissions !== undefined) {
     if (body.workerPermissions !== 'strict' && body.workerPermissions !== 'inherit' && body.workerPermissions !== 'ask') return send(400, { ok: false, reason: 'Invalid workerPermissions' })
