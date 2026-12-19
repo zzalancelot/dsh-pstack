@@ -1,0 +1,313 @@
+import { required } from './fixture-values.mjs'
+import type { Fixture, TestContext } from './fixtures.mjs'
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtemp, mkdir, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { spawnSync } from 'node:child_process'
+import { createRunLedger, runDirectory, readRunLedger } from '../lib/run-ledger.mjs'
+import { foldSessionUsage, totalsOfBuckets } from '../lib/session-usage.mjs'
+
+async function fixture(t: TestContext) {
+  const base = await mkdtemp(join(tmpdir(), 'pstack-ledger-'))
+  t.after(() => rm(base, { recursive: true, force: true }))
+  const cwd = join(base, 'project'), root = join(base, 'host')
+  await mkdir(cwd)
+  const dir = runDirectory(cwd, root)
+  const events: Fixture[] = []
+  const session = { id: 'root', snapshotEvents: () => events }
+  const read = async (key: string) => JSON.parse(await readFile(join(dir, key + '.json'), 'utf8'))
+  const cli = (...args: string[]) => spawnSync(process.execPath,
+    [fileURLToPath(new URL('./pstack-runs.mjs', import.meta.url)), ...args],
+    { cwd, encoding: 'utf8', env: { ...process.env, PSTACK_RUNS_ROOT: root } })
+  function open(options = {}) {
+    const ledger = createRunLedger({ root, ...options })
+    const start = (key: string) => ledger.start(session, cwd, key, [{ kind: 'user', text: 'SECRET' }])
+    const emit = (type: string, data: Fixture, surfaceOp?: string | object) => {
+      const event = { type, data, seq: events.length, surfaceOp }
+      events.push(event)
+      ledger.event(session, event)
+    }
+    return { ledger, start, emit }
+  }
+  return { open, session, events, dir, cwd, root, read, cli }
+}
+
+const step = { turn: 2, step: 1 }
+const message = (inputTokens: number) => ({ ...step, message: { source: { provider: 'demo', model: 'actual/v2' },
+  content: ['SECRET'], reasoning: 'SECRET' }, usage: { inputTokens, outputTokens: 2, cacheReadTokens: 3, cacheWriteTokens: 4 } })
+
+test('projection reconciliation, data minimization, readable comparisons and explicit export', async t => {
+  const f = await fixture(t)
+  const { ledger, start, emit } = f.open()
+  start('old')
+  emit('request/header', { header: { config: { provider: 'demo', model: 'requested', reasoning_effort: 'high', key: 'SECRET' } } })
+  emit('assistant/attempt', { ...step, stream: [{ type: 'chunk', chunk: { type: 'usage', usage: message(900).usage } }] })
+  emit('assistant/message', message(20))
+  emit('llm/retry-started', { ...step, error: 'SECRET' })
+  emit('assistant/message', message(10))
+  emit('tool/call', { ...step, name: 'bash', callId: 'SECRET', arguments: { command: 'echo SECRET' } })
+  emit('tool/result', { message: { source: { callId: 'SECRET' }, content: [{ type: 'tool-result', isError: true, text: 'SECRET' }] } })
+  emit('skill/loaded', { name: 'review', content: 'SECRET' })
+  ledger.outcome(f.session, 'verification', { verdict: 'BLOCKED', summary: 'SECRET' })
+  emit('turn/end', { reason: { kind: 'error', message: 'SECRET' } })
+  await ledger.flush()
+  const run = await f.read('old')
+  assert.doesNotMatch(JSON.stringify(run), /SECRET|echo|requested/)
+  const folded = foldSessionUsage(f.events)
+  assert.equal(run.tokens.total, totalsOfBuckets(folded.byRoute.get('demo/actual/v2')).totalTokens)
+  assert.deepEqual(run.tokens, { input: 30, output: 4, cacheRead: 6, cacheWrite: 8, total: 48 })
+  assert.equal(run.sessions[0].calls.length, 2)
+  assert.deepEqual(await readdir(f.cwd), [])
+  start('new')
+  emit('assistant/message', message(5))
+  emit('turn/end', { reason: { kind: 'completed' } })
+  await ledger.flush()
+  const show = f.cli('show', 'old')
+  assert.equal(show.status, 0, show.stderr)
+  assert.equal(f.cli('--', 'show', 'old').stdout, show.stdout)
+  for (const word of ['bash/failed','load/review','demo/actual/v2@high','BLOCKED','1 retries']) assert.ok(show.stdout.includes(word))
+  const diff = f.cli('diff', 'old', 'new').stdout
+  for (const word of ['paths differ','total 48 → 14 delta -34','route demo/actual/v2','session root','tool bash 19']) assert.ok(diff.includes(word), diff)
+  assert.equal(f.cli('export', 'old').status, 0)
+  assert.deepEqual(JSON.parse(await readFile(join(f.cwd, '.pstack/runs/old.json'), 'utf8')), run)
+  assert.equal(f.cli('export', '../old').status, 1)
+})
+
+test('missing observations, shutdown and reload leave independent incomplete records and isolate corruption', async t => {
+  const f = await fixture(t)
+  const { ledger, start } = f.open()
+  start('open')
+  ledger.child({ id: 'missing', parentSessionId: 'root', runId: 'job' }, new Map())
+  await ledger.shutdown()
+  const old = await f.read('open')
+  assert.equal(old.complete, false)
+  assert.equal(old.tokens, null)
+  assert.ok(old.issues.includes('missing-log'))
+  assert.ok(old.issues.includes('disposed'))
+  await writeFile(join(f.dir, 'bad.json'), '{')
+  const next = f.open()
+  next.start('next')
+  await next.ledger.shutdown()
+  assert.deepEqual(await f.read('open'), old)
+  const list = f.cli('list')
+  assert.match(list.stdout, /next/)
+  assert.match(list.stderr, /Unreadable run/)
+  assert.equal(f.cli('show', 'bad').status, 1)
+})
+
+test('failed writes recover and retention is bounded', async t => {
+  const f = await fixture(t)
+  await writeFile(f.root, 'blocked')
+  const { ledger, start, emit } = f.open({ keep: 2 })
+  start('first')
+  await ledger.flush()
+  await rm(f.root)
+  emit('turn/end', { reason: { kind: 'aborted' } })
+  await ledger.flush()
+  assert.ok((await f.read('first')).issues.includes('storage-error'))
+  await utimes(join(f.dir, 'first.json'), 1, 1)
+  for (const key of ['second', 'third']) {
+    start(key)
+    await ledger.flush()
+  }
+  assert.equal((await readdir(f.dir)).length, 2)
+  assert.deepEqual((await readdir(f.dir)).sort(), ['second.json', 'third.json'])
+})
+
+test('retention does not disconnect another running coordinator in the workspace', async t => {
+  const f = await fixture(t)
+  const { start, emit, ledger } = f.open({ keep: 1 })
+  start('earlier')
+  emit('assistant/message', message(5))
+  ledger.start({ id: 'other', snapshotEvents: () => [] }, f.cwd, 'later', [])
+  await ledger.flush()
+  assert.deepEqual(await readdir(f.dir), ['later.json'])
+  emit('turn/end', { reason: { kind: 'completed' } })
+  await ledger.flush()
+  assert.deepEqual(await readdir(f.dir), ['earlier.json'])
+  assert.equal((await f.read('earlier')).complete, true)
+})
+
+test('retrying a native session replays no earlier usage, and missing catalog children stay visible', async t => {
+  const f = await fixture(t)
+  const { start, emit, ledger } = f.open()
+  start('retry')
+  emit('assistant/message', message(1))
+  emit('subagent/catalog', { childId: 'lost', label: 'SECRET' })
+  const events = [{ seq: 0, type: 'assistant/message', data: message(1) }]
+  const child = { id: 'agent', snapshotEvents: () => events, inheritedEventCount: 1 }
+  const sessions = new Map([[child.id, child]])
+  for (const runId of ['a', 'b']) {
+    events.push({ seq: events.length, type: 'assistant/message', data: message(2) })
+    ledger.child({ id: child.id, parentSessionId: 'root', runId }, sessions)
+    ledger.end({ id: child.id, runId, stopReason: runId === 'a' ? 'error' : 'completed' })
+  }
+  emit('turn/end', { reason: { kind: 'completed' } })
+  await ledger.flush()
+  const run = await f.read('retry')
+  assert.equal(run.tokens.total, 32)
+  assert.deepEqual(run.sessions.map((row: Fixture) => row.status), ['completed', 'error', 'completed'])
+  assert.deepEqual(run.issues, ['missing-child'])
+  assert.doesNotMatch(JSON.stringify(run), /SECRET/)
+})
+
+test('native prunes preserve event continuity without recording phantom results', async t => {
+  const f = await fixture(t)
+  const { ledger, start, emit } = f.open()
+  start('pruned')
+  emit('assistant/message', message(10))
+  emit('tool/call', { ...step, name: 'read', callId: 'read-id' })
+  const result = { message: { source: { callId: 'read-id' } } }
+  emit('tool/result', result, 'append')
+  emit('compaction/prune', { shadowedSeqs: [2] })
+  emit('tool/result', result, { op: 'replace', startSeq: 2, endSeq: 2 })
+  emit('turn/end', { reason: { kind: 'completed' } })
+  await ledger.flush()
+  const run = await f.read('pruned')
+  assert.deepEqual(run.issues, [])
+  assert.deepEqual(run.sessions[0].tools, [{ ...step, name: 'read', outcome: 'ok' }])
+})
+
+test('ledger API spans workspaces and skips broken records without exposing arbitrary fields', async t => {
+  const { registerConfigRoute } = await import('../lib/settings-route.mjs')
+  const f = await fixture(t)
+  const saved = process.env.PSTACK_RUNS_ROOT
+  process.env.PSTACK_RUNS_ROOT = f.root
+  t.after(() => {
+    if (saved === undefined) delete process.env.PSTACK_RUNS_ROOT
+    else process.env.PSTACK_RUNS_ROOT = saved
+  })
+  let handler: (req: Fixture, res: Fixture) => Promise<void>
+  const services: Fixture = {
+    sessions: { get: (key: string) => key === 'root' ? f.session : key === 'peer' ? { header: { cwd: join(f.cwd, 'elsewhere') } } : undefined },
+    workingDirectory: { get: (session: Fixture) => session === f.session ? f.cwd : undefined },
+    webServer: { register: (spec: Fixture) => { assert.equal(spec.auth, 'required'); handler = spec.handler } },
+  }
+  const { ledger, start, emit } = f.open()
+  registerConfigRoute({ get: (key: string) => services[key], effect() {} }, {}, null, { flushRuns: ledger.flush })
+  const get = async (session: string, method = 'GET') => {
+    let status: number | undefined, body: Fixture = {}
+    await handler({ url: '/api/dsh-pstack/runs?cwd=/tmp&session=' + session, method },
+      { writeHead(code: number) { status = code }, end(payload: string) { body = JSON.parse(payload) } })
+    return { status, body }
+  }
+  assert.equal((await get('../')).status, 400)
+  assert.equal((await get('missing')).status, 404)
+  assert.equal((await get('root', 'POST')).status, 405)
+  assert.deepEqual((await get('root')).body.runs, [])
+  start('first')
+  emit('assistant/message', message(20))
+  ledger.workers([{ coordinatorTaskId: 'first', id: 'task-1', status: 'completed',
+    checks: [{ passed: true, durationMs: 45, output: 'SECRET' }] }])
+  emit('turn/end', { reason: { kind: 'completed' } })
+  await ledger.flush()
+  const record = await f.read('first')
+  record.sessions[0].calls[0].secret = 'SECRET'
+  await writeFile(join(f.dir, 'first.json'), JSON.stringify(record))
+  await writeFile(join(f.dir, 'bad.json'), '{')
+  start('second')
+  ledger.start({ id: 'peer', snapshotEvents: () => [] }, join(f.cwd, 'elsewhere'), 'third', [])
+  const { status, body } = await get('root')
+  assert.equal(status, 200)
+  assert.equal(body.unreadable, 1)
+  assert.equal(body.runs.length, 3)
+  assert.deepEqual((await get('peer')).body, body)
+  assert.equal(body.runs.find((r: Fixture) => r.taskId === 'third').rootSession, 'peer')
+  assert.ok(body.runs.every((r: Fixture, i: number) => !i || r.started <= body.runs[i - 1].started))
+  assert.equal(body.runs.find((r: Fixture) => r.taskId === 'second').tokens, null)
+  const first = body.runs.find((r: Fixture) => r.taskId === 'first')
+  assert.deepEqual(first.efficiency, [{ checks: 1, passed: 1, checkMs: 45, retries: 0, blocked: 0 }])
+  assert.deepEqual(first.tokens, record.tokens)
+  assert.equal(first.models[0].tokens, first.tokens.total)
+  assert.equal(first.sessions[0].tokens, first.tokens.total)
+  assert.doesNotMatch(JSON.stringify(body), /SECRET/)
+})
+
+test('confirmed global clear serializes with pending saves and preserves new runs and exports', async t => {
+  const { registerConfigRoute } = await import('../lib/settings-route.mjs')
+  const f = await fixture(t)
+  const { ledger, start, emit } = f.open()
+  const peer = { id: 'peer', snapshotEvents: () => [] }
+  const peerCwd = join(f.cwd, 'other')
+  ledger.start(peer, peerCwd, 'peer-task', [])
+  start('old')
+  emit('assistant/message', message(12))
+  await ledger.flush()
+  assert.equal(f.cli('export', 'old').status, 0)
+  const exportPath = join(f.cwd, '.pstack/runs/old.json')
+  const original = await readFile(exportPath, 'utf8')
+  await writeFile(join(f.dir, 'unrelated.json'), '{}')
+  const server: Fixture = { register(spec: Fixture) { this.handler = spec.handler } }
+  registerConfigRoute({ get: (key: string) => key === 'webServer' ? server : undefined, effect() {} }, {}, null,
+    { clearRuns: ledger.clear })
+  const clear = async (method: string, headers: Fixture) => {
+    let status: number | undefined, body: Fixture = {}
+    await server.handler({ url: '/api/dsh-pstack/runs/clear', method, headers },
+      { writeHead(code: number) { status = code }, end(payload: string) { body = JSON.parse(payload) } })
+    return { status, body }
+  }
+  const headers = { 'x-pstack-action': 'clear-all-runs' }
+  assert.equal((await clear('GET', headers)).status, 405)
+  assert.equal((await clear('POST', {})).status, 403)
+  assert.equal((await clear('POST', { ...headers, 'sec-fetch-site': 'cross-site' })).status, 403)
+  emit('assistant/message', message(15))
+  const result = clear('POST', headers)
+  start('new')
+  assert.deepEqual(await result, { status: 200, body: { ok: true, removed: 2, failed: 0 } })
+  ledger.event(peer, { type: 'turn/end', data: { reason: { kind: 'completed' } }, seq: 0 })
+  await ledger.flush()
+  assert.deepEqual(await readdir(runDirectory(peerCwd, f.root)), [])
+  assert.deepEqual((await readdir(f.dir)).sort(), ['new.json', 'unrelated.json'])
+  assert.equal(await readFile(exportPath, 'utf8'), original)
+  assert.equal((await clear('POST', headers)).body.removed, 1)
+  assert.equal((await clear('POST', headers)).body.removed, 0)
+})
+
+test('Full history shows only coordinator runs and counts child usage once', async t => {
+  const f = await fixture(t)
+  const { ledger, start, emit } = f.open()
+  start('parent')
+  emit('assistant/message', message(20))
+  ledger.workers([{ coordinatorTaskId: 'parent', sessionId: 'worker', id: 'task-1', status: 'running' }])
+  ledger.event({ id: 'worker' }, { type: 'assistant/message', seq: 0, data: message(10) })
+  await ledger.flush()
+  const parent = await f.read('parent')
+  const old = f.open()
+  old.ledger.start({ id: 'worker', snapshotEvents: () => [] }, join(f.cwd, 'child-worktree'), 'standalone', [])
+  await old.ledger.flush()
+  start('another')
+  await ledger.flush()
+  const { runs } = await readRunLedger(f.root)
+  assert.deepEqual(runs.map(r => r.taskId).sort(), ['another', 'parent'])
+  const row = required(runs.find(r => r.taskId === 'parent'))
+  assert.deepEqual(row.sessions.map((s: Fixture) => s.id), ['root', 'worker'])
+  assert.deepEqual(row.tokens, parent.tokens)
+  assert.equal(required(row.tokens).total, row.sessions[0].tokens + row.sessions[1].tokens)
+})
+
+test('ledger isolates corrupt worker rows without hiding old calls or partial metrics', async t => {
+  const f = await fixture(t)
+  const { ledger, start, emit } = f.open()
+  start('valid')
+  emit('assistant/message', message(10))
+  await ledger.flush()
+  const original = await f.read('valid')
+  const write = (taskId: string, data: Fixture) => writeFile(join(f.dir, taskId + '.json'), JSON.stringify({ ...original, taskId, ...data }))
+  const sessions = structuredClone(original.sessions)
+  delete sessions[0].calls[0].model
+  delete sessions[0].calls[0].provider
+  await write('old', { sessions, workers: [{ metrics: { checks: 2, futureField: true } }] })
+  await write('bad-worker', { workers: [true] })
+  await write('bad-metrics', { workers: [{ metrics: ['unexpected'] }] })
+  await write('bad-calls', { sessions: [{ ...sessions[0], calls: [{ tokens: { total: 12 } }] }] })
+  const { runs, unreadable } = await readRunLedger(f.root)
+  assert.equal(unreadable, 3)
+  assert.deepEqual(runs.map(run => run.taskId).sort(), ['old', 'valid'])
+  const old = required(runs.find(run => run.taskId === 'old'))
+  assert.equal(old.models[0].name, 'unknown/unknown')
+  assert.deepEqual(old.efficiency, [{ checks: 2, passed: 0, checkMs: 0, retries: 0, blocked: 0 }])
+  assert.deepEqual(old.tokens, original.tokens)
+})

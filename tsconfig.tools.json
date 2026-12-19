@@ -1,0 +1,20 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "module": "NodeNext",
+    "types": ["node"],
+    "allowJs": true,
+    "noUncheckedIndexedAccess": false,
+    "paths": {
+      "#plugin/*": ["./scripts/types/lib/*", "./src/host/*", "./lib/*"]
+    }
+  },
+  "include": [
+    "build-tools.mjs",
+    "scripts/**/*.mts",
+    "tests/**/*.mts",
+    ".github/*.mts",
+    "pstack-e2e/**/*.mts"
+  ]
+}

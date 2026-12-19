@@ -63,7 +63,7 @@ jobs:
       - run: npm run typecheck
       - run: npm run lint
       - run: npm run build
-      - run: git diff --exit-code -- assets/registry.json assets/references/coverage.md client.js lib shared
+      - run: git diff --exit-code -- assets/registry.json assets/references/coverage.md client.js lib shared scripts tests .github pstack-e2e
       - run: npm run check
       - run: npm run test:decisions
       - run: npm run check:pack

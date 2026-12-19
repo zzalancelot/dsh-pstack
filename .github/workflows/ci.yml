@@ -37,8 +37,8 @@ jobs:
       - run: npm run build
       - name: Check generated resources are committed
         run: |
-          git diff --exit-code -- assets/registry.json assets/references/coverage.md client.js lib shared
-          test -z "$(git ls-files --others --exclude-standard lib shared)"
+          git diff --exit-code -- assets/registry.json assets/references/coverage.md client.js lib shared scripts tests .github pstack-e2e
+          test -z "$(git ls-files --others --exclude-standard lib shared scripts tests .github pstack-e2e)"
       - name: Run checks
         shell: bash
         run: |
@@ -69,6 +69,7 @@ jobs:
           path: ${{ runner.temp }}/pstack-ci-check.log
           if-no-files-found: ignore
           retention-days: 7
+      - run: npm run test:examples
       - run: npm run test:decisions
       - run: npm run test:integration
       - run: npm run test:performance

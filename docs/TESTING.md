@@ -58,13 +58,16 @@ scripts/workspace-tasks.test.mjs
 
 ## 迁移后的测试
 
-保留以上 35 个测试文件，再收集 tests/contracts.test.mjs，共 36 个文件。客户端的渲染、无障碍和定时器夹具由 check-client 单独执行。基线 642 项，当前 659 项，数字包含嵌套测试，不含检查脚本和真实浏览器路径。未增加跳过条件。
+测试和工程脚本以同目录的 `.mts` 为源文件。`npm run build:tools` 使用 TypeScript 生成 Node 20 可执行的 `.mjs`，保留既有命令、相对路径和发布入口。新增测试请同时提交源码与生成文件，删除时也需成对处理。`tsconfig.tools.json` 启用严格类型检查，`scripts/types/lib/` 为编译后丢失的宿主类型提供测试声明。运行测试时仍加载分发包内的 JavaScript。
+
+保留以上 35 个测试文件，再收集 tests/contracts.test.mjs，共 36 个文件。客户端的渲染、无障碍和定时器夹具由 check-client 单独执行。基线 642 项，当前 660 项，数字包含嵌套测试，不含检查脚本和真实浏览器路径。未增加跳过条件。
 
 | 命令 | 覆盖与环境 |
 | --- | --- |
 | npm ci | 从锁文件安装开发依赖。CI 使用 --ignore-scripts --no-audit --no-fund。 |
-| npm run typecheck、npm run lint、npm run build | 两个严格 TS 工程、源码导入边界与运行时循环、资源及 JS 生成。 |
+| npm run typecheck、npm run lint、npm run build | 宿主、客户端和工程脚本三个严格 TS 工程、源码导入边界与运行时循环、资源及 JS 生成。 |
 | npm run check、npm run test:decisions | 版本、资源、链接、决策记录、客户端夹具、两个目录的全部单测，另有 13 种决策审计情形。 |
+| npm run test:examples | 单独执行 pstack-e2e 下 normalize、statistics、truncate 三组示例，不重复计入主套件。 |
 | npm run test:integration | 工作区、委派、运行时与设置持久化共 359 项，与完整测试重叠。普通环境跳过两条原生宿主用例。 |
 | npm run test:performance | 对照 tests/prompt-baseline.json 校验提示摘要，检查 create → prompt 次数，输出启动、派发和内存统计。 |
 | npm run check:pack、npm run check:upgrade | 离线安装及加载、81 项 Full 回归、同版本不同包的升级和回退。需完整 Git 历史及 npm CLI。 |

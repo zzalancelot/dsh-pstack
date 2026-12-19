@@ -6,6 +6,8 @@
 
 Use Node.js 20 or newer, as declared in [package.json](../package.json). Run the commands below from the repository root. Edit the strict TypeScript and TSX in `src/`. Run the build before linking local changes. Installed packages contain the JavaScript and assets required by DSH.
 
+Edit Node tests and tools in the `.mts` files under `scripts/`, `tests/`, `pstack-e2e/` and `.github/`. Run `npm run build:tools` before invoking a generated entry directly. Commit each source with its adjacent `.mjs` output so Node 20, installed CLI commands and dependency-free release jobs can use the same paths. Remove both files when retiring a tool. The root `build-tools.mjs` bootstraps the compiler. CI checks the generated files for drift.
+
 For local installation and reload steps, see the [user guide](GUIDE.md#install). Host-native tests require the actual Harness modules and runtime described in [compatibility](COMPATIBILITY.md#native-test-command).
 
 ## Checks
@@ -16,6 +18,7 @@ npm run typecheck
 npm run lint
 npm run build
 npm run check
+npm run test:examples
 npm run test:decisions
 npm run test:integration
 npm run test:performance
