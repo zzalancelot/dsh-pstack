@@ -76,6 +76,17 @@ test('HTTP settings require a version and reject stale saves while preserving un
   assert.equal(entry.options.config.stageLimits.revisions, 7)
   assert.equal(entry.options.config.stageLimits.futureBudget, 60)
   assert.equal(entry.options.config.stageLimits.modelCalls, 12)
+
+  for (const collaboration of ['per-task', 'always', 'gated']) {
+    const { revision } = (await request('GET')).data
+    assert.equal((await request('POST', { revision, collaboration })).status, 200)
+    assert.equal((await request('GET')).data.config.collaboration, collaboration)
+  }
+  const { revision } = (await request('GET')).data
+  for (const collaboration of [true, 'all', null, {}]) {
+    assert.equal((await request('POST', { revision, collaboration })).status, 400)
+    assert.equal(entry.options.config.collaboration, 'gated')
+  }
 })
 
 test('reviewer saving uses the live entry and submitted CLI configuration instead of the startup snapshot', async t => {

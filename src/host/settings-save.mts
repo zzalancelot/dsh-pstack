@@ -99,6 +99,13 @@ export async function saveSettings(ctx: SettingsContext, settings: Settings, req
     models[key] = shape === 'list' ? parts.join(',') : value
   }
 
+  if (body.collaboration !== undefined) {
+    const mode = body.collaboration
+    if (mode !== 'gated' && mode !== 'always' && mode !== 'per-task') {
+      return send(400, { ok: false, reason: 'collaboration must be gated, always or per-task' })
+    }
+    patch.collaboration = mode
+  }
   if (body.humanConfirmation !== undefined) {
     if (typeof body.humanConfirmation !== 'boolean') { send(400, { ok: false, reason: 'humanConfirmation must be boolean' }); return }
     patch.humanConfirmation = body.humanConfirmation
