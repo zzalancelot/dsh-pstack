@@ -1,6 +1,9 @@
 // Offline prompt fixtures. No model calls. Use --samples to pipe the actual
 // generated text to a local tokenizer of choice. Counts exclude host framing.
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { fileURLToPath } from 'node:url'
+import { createHash } from 'node:crypto'
+import assert from 'node:assert/strict'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -17,6 +20,7 @@ import { REVIEW_POLICY } from '../lib/verification.mjs'
 const cwd = await mkdtemp(join(tmpdir(), 'pstack-measure-'))
 process.env.PSTACK_RUNS_ROOT = join(cwd, 'runs')
 const samples = {}
+const timings = {}
 const routes = ['demo/code', 'demo/review', 'other/fast']
 const configured = {
   verificationCli: 'codex',
@@ -85,12 +89,14 @@ async function measure(config, profile) {
   services.sessionController = {
     create: () => { calls.push('create'); return { sessionId: worker.id } }, resolveAgent: () => ({ agent: child }),
     state: ({ sessionId }) => ({ running: sessionId === worker.id, queue: [], pendingInput: [] }), cancel() {}, wait() {},
-    prompt: request => { calls.push('prompt'); samples.workerKickoff = request.content[0].text; return { accepted: true } },
+    prompt: request => { timings.kickoffMs = performance.now() - start; calls.push('prompt'); samples.workerKickoff = request.content[0].text; return { accepted: true } },
   }
   const tasks = registerWorkspaceTasks(ctx, settings, runtime)
   await tasks.setEnabled('root', true)
   samples.taskModeTools = catalog()
+  const start = performance.now()
   let task = await tasks.full.dispatch(agent, { title: 'Update', prompt: 'Update src/main.js and test it.' }, 'measure')
+  timings.receiptMs = performance.now() - start
   const deadline = Date.now() + 3000
   while (task.status === 'starting' && Date.now() < deadline) {
     await delay(10)
@@ -106,5 +112,14 @@ try {
   samples.workflow = await readFile(new URL('../assets/SKILL.md', import.meta.url), 'utf8')
   samples.reviewerPolicy = REVIEW_POLICY
   const bytes = Object.fromEntries(Object.entries(samples).map(([key, value]) => [key, Buffer.byteLength(value)]))
-  console.log(JSON.stringify(process.argv.includes('--samples') ? samples : { bytes }, null, 2))
+  if (process.argv.includes('--check')) {
+    // Only the two machine-dependent paths vary across the CI matrix.
+    const checkout = fileURLToPath(new URL('..', import.meta.url)).slice(0, -1)
+    const hashes = Object.fromEntries(Object.entries(samples).map(([key, text]) => [
+      key, createHash('sha256').update(text.replaceAll(process.execPath, '<node>').replaceAll(checkout, '<checkout>')).digest('hex'),
+    ]))
+    assert.deepEqual(hashes, JSON.parse(await readFile(new URL('../tests/prompt-baseline.json', import.meta.url), 'utf8')))
+  }
+  const output = process.argv.includes('--samples') ? samples : process.argv.includes('--timings') ? timings : { bytes }
+  console.log(JSON.stringify(output, null, 2))
 } finally { await rm(cwd, { recursive: true, force: true }) }

@@ -60,11 +60,14 @@ jobs:
           fi
           echo "target=$target" >> "$GITHUB_OUTPUT"
       - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm run lint
       - run: npm run build
-      - run: git diff --exit-code -- assets/registry.json assets/references/coverage.md client.js
+      - run: git diff --exit-code -- assets/registry.json assets/references/coverage.md client.js lib shared
       - run: npm run check
       - run: npm run test:decisions
       - run: npm run check:pack
+      - run: npm run check:upgrade
       - uses: actions/upload-artifact@v4
         with:
           name: verified-package

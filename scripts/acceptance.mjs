@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 /** Real DSH Web + browser journey. No provider credentials, inference, or user profile writes. */
+import { pause, until, connect } from './acceptance-cdp.mjs'
 import assert from 'node:assert/strict'
 import { spawn, execFile } from 'node:child_process'
 import { promisify } from 'node:util'
@@ -23,31 +24,6 @@ const env = { ...process.env, DSH_HOME: home, PSTACK_ACCEPTANCE_HOME: home, DSH_
   ...(hostRoot.includes('app.asar') ? { ELECTRON_RUN_AS_NODE: '1' } : {}) }
 const report = { date: new Date().toISOString(), plugin: JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).version,
   scope: 'Real DSH Web, real plugin Client/HTTP/ConfigEditor and sandbox; deterministic child backend in native pipeline tests. No live LLM quality/cost test.', cases: [] }
-const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
-async function until(fn, timeout = 25000) {
-  const deadline = Date.now() + timeout
-  while (Date.now() < deadline) { const value = await fn(); if (value) return value; await pause(150) }
-  throw new Error('Acceptance wait timed out')
-}
-async function connect(url) {
-  const ws = new WebSocket(url), pending = new Map(); let id = 0
-  const listeners = new Map()
-  ws.addEventListener('message', event => {
-    const message = JSON.parse(event.data)
-    if (message.id) {
-      const waiter = pending.get(message.id)
-      if (!waiter) return
-      pending.delete(message.id); clearTimeout(waiter.timeout)
-      message.error ? waiter.reject(new Error(JSON.stringify(message.error))) : waiter.resolve(message.result)
-    } else listeners.get(message.method)?.(message.params)
-  })
-  await new Promise((resolve, reject) => { ws.addEventListener('open', resolve, { once: true }); ws.addEventListener('error', reject, { once: true }) })
-  return { on: (name, fn) => listeners.set(name, fn), close: () => ws.close(),
-    call(method, params = {}) { return new Promise((resolve, reject) => {
-      const key = ++id, timeout = setTimeout(() => { pending.delete(key); reject(new Error(`CDP timeout: ${method}`)) }, 30000)
-      pending.set(key, { resolve, reject, timeout }); ws.send(JSON.stringify({ id: key, method, params }))
-    }) } }
-}
 let host, browser, page, contextId, hostLog = '', acceptDialog = true
 const record = name => { report.cases.push({ name, status: 'PASS' }); console.log(`PASS ${name}`) }
 try {

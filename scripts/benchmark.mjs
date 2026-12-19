@@ -19,8 +19,10 @@ if (process.argv.includes('--sample')) {
   console.log(JSON.stringify({ startMs: ready - start, firstMs: loaded - ready, warmMs: end - loaded,
     rssKiB: process.resourceUsage().maxRSS }))
 } else {
-  const rows = Array.from({ length: 20 }, () => JSON.parse(execFileSync(process.execPath,
-    [fileURLToPath(import.meta.url), '--sample'], { encoding: 'utf8' })))
+  const startup = [fileURLToPath(import.meta.url), '--sample']
+  const dispatch = [fileURLToPath(new URL('measure-prompts.mjs', import.meta.url)), '--timings']
+  const run = args => JSON.parse(execFileSync(process.execPath, args, { encoding: 'utf8' }))
+  const rows = Array.from({ length: 20 }, () => ({ ...run(startup), ...run(dispatch) }))
   const report = {}
   for (const key of Object.keys(rows[0])) {
     const values = rows.map(row => row[key]).sort((a, b) => a - b)

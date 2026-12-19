@@ -74,6 +74,7 @@ try {
   else assert.equal(packed.integrity, integrity, 'packed artifact integrity mismatch')
   const paths = new Set(packed.files.map(file => file.path))
   for (const required of ['index.js', 'client.js', 'dsh-plugin.json', 'cordis.patch.yml',
+    ...(github && process.argv[3] === '0.70.2' ? [] : ['lib/bootstrap.mjs', 'shared/contracts.mjs', 'shared/models.mjs']),
     'lib/workspace-full.mjs', 'lib/workspace-goals.mjs', 'lib/workspace-checks.mjs', 'lib/workspace-approvals.mjs',
     'icon.svg', 'assets/registry.json', 'assets/avatar/lauren-tan-original.gif', 'LICENSE', 'NOTICE', 'LICENSES/pstack-MIT.txt',
     'locale/en.json', 'locale/zh.json', 'docs/GUIDE.md', 'docs/GUIDE.zh.md']) {
@@ -115,6 +116,8 @@ try {
     import assert from 'node:assert/strict';
     import { readFile, access } from 'node:fs/promises';
     import { apply } from '${pkg.name}';
+    import * as research from '${pkg.name}/research-policy';
+    assert.equal(typeof research.apply, 'function');
     import pkg from '${pkg.name}/package.json' with { type: 'json' };
     let provider;
     apply({ get: () => undefined, skills: { registerProvider: factory => { provider = factory(); } } }, {});
@@ -133,6 +136,19 @@ try {
   `)
   process.stdout.write(run(process.execPath, [join(temporary, 'smoke.mjs')], temporary,
     { ...process.env, DSH_HOME: join(temporary, 'dsh-home') }))
+  // Native delegation intentionally requires DSH. Keep the plugin smoke
+  // above independent of any host and exercise this adapter separately.
+  const host = join(temporary, 'host')
+  const subagent = join(host, 'node_modules/@deepseek-ai/dsh-tool-subagent')
+  await mkdir(subagent, { recursive: true })
+  await writeFile(join(subagent, 'package.json'), JSON.stringify({ type: 'module', main: 'index.js' }))
+  await writeFile(join(subagent, 'index.js'), 'export function apply() {}')
+  run(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict'
+    import * as delegate from '${pkg.name}/native-delegate'
+    assert.equal(typeof delegate.apply, 'function')
+    assert.equal(delegate.name, 'pstack-native-delegate')
+  `], temporary, { ...process.env, DSH_INSTALL_DIR: host, DSH_HOST_MODULE_ROOT: '', DSH_HOME: join(temporary, 'dsh-home') })
   await writeFile(join(destination, github ? 'github-package-report.json' : 'package-report.json'), JSON.stringify(packed, null, 2) + '\n')
   console.log(`Verified ${tarball} (${packed.entryCount} files, ${packed.size} bytes)`)
 } finally {

@@ -55,3 +55,5 @@ Phase 8 暂停显示 0982aa5。设置保存 62dee72 和调用 ID bd04509 均先�
 Phase 6 补丁 c51b5d3。Phase 9 再审发现缺省值遮蔽旧别名和模型池，修复 8708f6a，设置与模式专项 12/12。Phase 8 再审修复 WebView 取消兼容、面板深层数据校验、迟到的推荐覆盖草稿、重复推理等级请求和历史 calls 缺失。新夹具在旧版触发 gaps.map 异常，修复后 check:client 通过，完整 check 641/658、17 跳过（含旧别名用例）。新增 125% CSS 缩放验收暴露换行，单独修复。
 
 Phase 8 防护 b32b22e。缩放回归先在真实宿主复现换行及客户端夹具宽度超限，按本地 CSS 像素计算后通过 build、typecheck、check:client 和 DSH Web 21 项验收（2026-12-19T11-47-12.978Z）。未修改宿主按钮或容器样式。
+
+Phase 8 缩放 355bad2。Phase 10 增加静态检查、固定提示快照、派发测量、升级回滚及真实 Desktop 检查，接入 CI 和发布前校验。独立复核发现缺少 DSH 时无法静态导入原生委派，改为先在无宿主环境加载插件，再用单独的最小宿主夹具验证该适配器。实际 Desktop 与 Web 另行通过。macOS 本地 20/22/24 的 ci、typecheck、lint、build、check（642/659）、test:decisions（13/13）、test:integration（357/359）、test:performance 均通过。包与镜像 81/81，三个安装阶段均通过。未触发远程任务。
