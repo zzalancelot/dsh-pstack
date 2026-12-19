@@ -1,0 +1,121 @@
+import type { Goal, Task, Tree } from './workspace-domain.mjs'
+import { current, lookup, reportOnly, workerPolicy, allowsInventory } from './workspace-policy.mjs'
+import { numbered } from './report-coverage.mjs'
+import { find } from './workspace-batches.mjs'
+import { isRecord } from '../shared/contracts.mjs'
+
+interface Payload extends Record<string, unknown> {
+  deliveries: Record<string, unknown>[]
+}
+function isPayload(value: unknown): value is Payload {
+  return isRecord(value) && Array.isArray(value.deliveries) && value.deliveries.every(isRecord)
+}
+function rows(value: unknown): Record<string, unknown>[] | undefined {
+  return Array.isArray(value) && value.every(isRecord) ? value : undefined
+}
+
+// Acceptance independently reruns suites. Keep the latest proof per suite
+// (the exact rule used by delivery), every failure, and count superseded
+// successes. Never change the original task, test history or fingerprints.
+export function acceptanceContext(prompt: string) {
+  const [body, ...retry] = prompt.split('\n')
+  let payload: unknown
+  try { payload = JSON.parse(body ?? '') } catch { return prompt }
+  if (!isPayload(payload)) return prompt
+  const outputs = new Map<string, Record<string, unknown>>()
+  for (const delivery of payload.deliveries) {
+    const checks = rows(delivery.checks)
+    if (!checks) continue
+    const latest = new Map(checks.map(check => [check.suite, check]))
+    const kept = checks.filter(check => !check.passed || latest.get(check.suite) === check)
+    if (kept.length < checks.length) delivery.supersededPasses = checks.length - kept.length
+    delivery.checks = kept
+    for (const check of kept) {
+      if (typeof check.output !== 'string' || check.output.length < 256) continue
+      const prior = outputs.get(check.output)
+      if (prior && prior.id) {
+        check.sameOutputAsCheckId = prior.id
+        delete check.output
+      } else outputs.set(check.output, check)
+    }
+  }
+  if (retry.length) payload.retry = retry.join('\n')
+  return payload
+}
+
+export function workerProtocol(task: Task, policy: ReturnType<typeof workerPolicy>) {
+  const research = allowsInventory(task)
+  const skills = (research ? ' Request filesystem.read. Call pstack_check({"suite":"inventory"}) first. Use pstack_work inventory query=top/tests for lists, read targeted sources. No shell for counts. Report BLOCKED for missing proof, never claim PASS after rejection.' : '') + ' Need a skill? Ask parent via pstack_work(action="skills", capability="…").'
+  if (task.role === 'acceptance' && task.acceptanceLevel === 'L2') return 'L2 read-only. pstack_work details by delivery taskId. Check critical claims via evidenceId. Read only changes/gaps. Run mandatory suites + targeted pstack_check. PASS covers all criteria, no blocked stages. ISSUES names owner. Stop if parked. pstack_work report → pstack_verify → pstack_closeout last.' + skills
+  if (task.role === 'acceptance') return (task.acceptanceLevel === 'L3' ? 'L3: recheck all criteria and suites from scratch. Require fresh independent verification. ' : '') + (task.continueFrom ? 'Switch to read-only Standard acceptance. Recheck from scratch, ignoring prior role and grants.' : 'Read-only independent review.') + skills + ' pstack_work details for evidence (taskId selects delivery). PASS covers criteria, never blocked stages. ISSUES names owner. Stop if parked. pstack_check → pstack_work report → pstack_verify → pstack_closeout last.'
+  const role = task.mode === 'lite' ? 'Lite. No delegation or /pstack.' :
+    (policy.noDelegation ? 'No delegation.' : 'pstack_collaboration before delegation.') + ' Verify and close out last.'
+  const rule = reportOnly(task) ? 'ISSUES for findings, PARTIAL for mixed stages. No deployment.' + (research ? ' Self-check every criterion. coverage maps C1,C2,… to evidence, not stage numbers.' : '') :
+    'Register edits, re-read on grant. Coordinate concurrent edits. Review final diff and test. Lease pools together; release before yield.'
+  const shellPolicy = task.permissionMode === 'ask' && !task.shellApproved
+    ? (policy.noEscalation || task.shellApproved === false ? ' No shell requests.' :
+      ' Prefer inventory. Before isolated commands request pstack_work permission capability=isolatedShell with question, then stop.')
+    : task.permissionMode === 'strict' && research ? ' Inventory only for checks.' : ''
+  return 'pstack worker. Host permissions are upper bounds. ' + role + shellPolicy + skills + ' ' + rule + ' Stop if parked. pstack_check → pstack_work report.'
+}
+
+function reviewBrief(goal: Goal, task: Task, prefix: string) {
+  const payload = acceptanceContext(task.prompt)
+  const data: Record<string, unknown> = { acceptanceLevel: task.acceptanceLevel, id: task.id, goalId: goal.id, revision: task.revision, constraints: goal.constraints,
+    criteria: numbered(task.criteria), mandatorySuites: task.mandatorySuites, decision: task.answer }
+  if (task.acceptanceLevel === 'L2' && goal.l1Failure) {
+    const { reason, gaps, criteria } = goal.l1Failure
+    data.focus = { reason, gaps: gaps?.slice(0, 6), criteria: criteria?.slice(0, 12) }
+  }
+  if (typeof payload !== 'string') {
+    const assignments = rows(payload.currentAssignments)
+    if (assignments) {
+      data.assignments = assignments.map(({ id, objective, criteria }) =>
+        ({ id, objective: typeof objective === 'string' && objective.length <= 480 ? objective : undefined, criteria }))
+    } else {
+      data.objective = payload.objective
+      if (payload.original !== payload.objective && typeof payload.original === 'string' && payload.original.length <= 480) data.original = payload.original
+    }
+    data.deliveries = payload.deliveries.map(({ id, verdict, stages, title, checks, scopes }) => ({
+      id, title, verdict, stages: rows(stages)?.map(s => [s.name, s.verdict]),
+      ...(task.acceptanceLevel === 'L2' ? { scopes: Array.isArray(scopes) ? scopes.slice(0, 8) : undefined,
+        checks: rows(checks)?.slice(-8).map(c => [c.suite, c.passed, c.fingerprint && c.fingerprint === task.baseline?.fingerprint ? 'current' : 'recheck']) } : {}),
+    }))
+  } else data.task = task.prompt
+  for (const key of Object.keys(data)) if (Array.isArray(data[key]) && !data[key].length) delete data[key]
+  return prefix + JSON.stringify(data)
+}
+
+export function goalBrief(tree: Tree, task: Task, environment?: {protocol?: string, retained?: boolean}) {
+  const goal = lookup(tree, task.goalId)
+  const protocol = environment?.protocol ?? workerProtocol(task, workerPolicy(goal, task))
+  const prefix = environment?.retained ? '' : protocol + '\n'
+  if (task.role === 'acceptance') return reviewBrief(goal, task, prefix)
+  const info: Record<string, unknown> = { acceptanceLevel: goal.acceptanceLevel, id: task.id, goalId: goal.id, revision: goal.revision, constraints: goal.constraints,
+    task: task.prompt,
+    taskType: task.taskType, updatedDependency: task.updatedDependency, previousPlanForReference: task.resumeFrom, replanRequired: task.replan, criteria: task.criteria,
+    peers: current(tree, goal).filter(t => t.id !== task.id).map(t => [t.id, t.title]),
+    mandatorySuites: task.mandatorySuites, decision: task.answer, plan: task.plan, scopes: task.writeScopes, resources: task.resourcePools }
+  if (Array.isArray(info.peers) && !info.peers.length) delete info.peers
+  if (!goal.constraints.length) delete info.constraints
+  if (task.criteria?.length === 1 && task.criteria[0] === info.task) {
+    delete info.criteria
+    info.taskIsCriterion = 'C1'
+  }
+  if (task.role === 'repair') info.repairOf = task.repairOf
+  else if (task.continueFrom) info.replaces = task.continueFrom
+  if (task.retryOf) info.retry = { id: task.retryOf, reason: find(tree, task.retryOf).error?.slice(0, 160) }
+  if (task.prompt.length > 480 && task.role !== 'repair') {
+    // Keep restrictions visible. The original, including any command recipes,
+    // remains on the task and is retrievable without re-dispatch.
+    const limits = task.prompt.split(/\n|(?<=。)/).filter(line =>
+      /禁止|切勿|不得|不要|仅限|只读|必须|需授权|不允许|严禁|未经|不能|never\b|must\b|do not\b|only\b/i.test(line))
+    info.task = task.title
+    if (info.taskIsCriterion) delete info.taskIsCriterion
+    info.constraints = [...new Set([...goal.constraints, ...limits])]
+    info.details = info.criteria ? 'pstack_work details: full requirements' : 'Read pstack_work details before acting'
+  }
+  if (info.criteria) info.criteria = numbered(task.criteria)
+  for (const key of Object.keys(info)) if (Array.isArray(info[key]) && !info[key].length) delete info[key]
+  return prefix + JSON.stringify(info)
+}

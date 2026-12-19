@@ -1,0 +1,459 @@
+import type { Actor, Approval, Capabilities, Goal, GoalStatus, GoalTask, Level, Role, Task, Tree, Workspace } from './workspace-domain.mjs'
+import { capabilityPlan, current, lookup, reportOnly, taskType, workerPolicy, type Spec } from './workspace-policy.mjs'
+import { errorMessage } from '../shared/contracts.mjs'
+export { acceptanceContext, goalBrief, workerProtocol } from './workspace-brief.mjs'
+export { allowsInventory, capabilityPlan, current, goalStatus, lookup, reportOnly, taskType, taskTypes, workerPolicy } from './workspace-policy.mjs'
+
+interface Intake extends Spec {
+  tasks?: Spec[]
+  constraints?: string[]
+  acceptanceLevel?: string
+}
+interface DecisionRequest {
+  action: Approval['kind']
+  question: string
+  choices?: string[]
+  capability?: string
+}
+interface Decision {
+  action: 'delegate' | 'decide'
+  approvalId: string
+  answer?: string
+  future?: boolean
+}
+interface Plan {
+  plan: string
+  dependencies?: string[]
+  writeScopes?: string[]
+  readFiles?: string[]
+  interfaces?: string[]
+  resourcePools?: unknown
+}
+import { missingCitations } from './workspace-evidence.mjs'
+import { inventory } from './worker-results.mjs'
+import { randomUUID } from 'node:crypto'
+import { projectFingerprint } from './project-checks.mjs'
+import { LIVE, unfinished } from './workspace-state.mjs'
+import { hasScopeBarrier, scopedConflict } from './workspace-scheduler.mjs'
+import { find } from './workspace-batches.mjs'
+import { resourcePools } from './workspace-resources.mjs'
+
+const required = (value: unknown) => {
+  if (typeof value !== 'string' || !value.trim()) throw new Error('Expected nonempty text')
+  return value.trim()
+}
+const list = (values: string[] = []) => [...new Set(values.map(required))]
+const record = (goal: Goal, event: string, detail?: unknown) => {
+  goal.updatedAt = Date.now()
+  goal.history.push({ at: goal.updatedAt, event, detail })
+}
+function stage(goal: Goal, status: GoalStatus) {
+  if (goal.status !== status) {
+    goal.status = status
+    record(goal, status)
+  }
+}
+export function newTask(data: Workspace, goal: Goal, spec: Spec, role: Role, capabilities: Capabilities | undefined, plan = capabilityPlan(goal, spec, role)) {
+  const task: GoalTask = { id: 'task-' + data.nextId++, goalId: goal.id, revision: goal.revision,
+    coordinatorTaskId: goal.coordinatorTaskId, callId: goal.callId, role, mode: role === 'acceptance' ? 'standard' : 'lite',
+    taskType: taskType(spec, goal.taskType), capabilities, ...plan,
+    customCriteria: !!spec.criteria?.length, title: required(spec.title), prompt: required(spec.prompt), criteria: list(spec.criteria ?? goal.criteria),
+    createdAt: Date.now(), shared: true, writeScopes: [], phase: role === 'acceptance' ? 'acceptance' : 'design', status: 'queued' }
+  data.tasks.push(task)
+  return task
+}
+
+// A requested level is a floor. Only single, explicitly constrained research
+// can skip model review. Never infer read-only authority from a delivery.
+export const acceptanceLevels: (Level | 'auto')[] = ['auto', 'L1', 'L2', 'L3']
+function selectLevel(goal: Goal, tasks: GoalTask[]): Level {
+  const text = [goal.original, goal.title, goal.objective, ...goal.constraints, ...goal.criteria, ...(goal.changes ?? []),
+    ...tasks.flatMap(t => [t.title, t.prompt, ...t.criteria, ...t.writeScopes])].join('\n')
+  const sensitive = /(?:^|\/)(?:auth|security|permissions|migrations|crypto)(?:[.\/]|$)/i
+  if (goal.requestedLevel === 'L3' || goal.acceptanceLevel === 'L3' ||
+      tasks.some(t => t.writeScopes.some(p => sensitive.test(p))) ||
+      /\bL3\b|严格验收|强模型验收|高风险|核心重构|重构核心|权限变更|安全审计|数据迁移|生产部署|strict (?:review|acceptance)|high[- ]risk|core refactor|security audit|database migration|production deployment/i.test(text)) return 'L3'
+  const [task] = tasks
+  if (goal.requestedLevel === 'L2' || /\bL2\b|标准验收|独立(?:验收|评审|验证)|independent (?:review|verification|acceptance)/i.test(text)) return 'L2'
+  return tasks.length === 1 && task && task.role === 'worker' && task.mode === 'lite' && task.taskType === 'research' &&
+    workerPolicy(goal, task).readOnly && !task.requiredCapabilities?.length && !task.writeScopes.length &&
+    !task.resourcePools?.length && !task.mandatorySuites?.length && !goal.repairs && goal.revision === 1 ? 'L1' : 'L2'
+}
+
+async function lightweightProof(tree: Tree, goal: Goal, task: GoalTask) {
+  const { report, checks = [] } = task
+  const gaps = missingCitations(task.citations)
+  const fail = (reason: string, detail = {}) => { goal.l1Failure = { reason, ...detail } }
+  if (gaps.length) return fail('Missing source ranges', { gaps })
+  if (!task.initialFingerprint || task.initialFingerprint !== task.baseline?.fingerprint)
+    return fail('Project changed before inventory')
+  if (task.verdict !== 'INDIVIDUALLY_VERIFIED' || report?.verdict !== 'PASS' || !report.evidence?.trim())
+    return fail('Missing individual PASS or report evidence')
+  const criteria = task.criteria.flatMap((_, i) => report.coverage?.[i]?.trim() ? [] : ['C' + (i + 1)])
+  if (!Array.isArray(report.coverage) || report.coverage.length !== task.criteria.length || criteria.length ||
+      !goal.criteria.every(c => task.criteria.includes(c))) return fail('Incomplete criteria coverage', { criteria })
+  const check = checks.at(-1)
+  if (!check) return fail('Missing inventory check')
+  const invalid = checks.find(c => c.suite !== 'inventory' || !c.passed || !c.terminal || c.fingerprint !== task.initialFingerprint)
+  if (invalid) return fail('Additional, failed or stale check', { suite: invalid.suite, checkId: invalid.id })
+  // A fresh walk bypasses the execution cache. Compare paths as well as counts.
+  const fresh = await inventory(tree.cwd, { ...task, role: 'acceptance' })
+  if (fresh.fingerprint !== task.initialFingerprint) return fail('Project fingerprint changed')
+  if (fresh.output !== check.output || fresh.listingHash !== check.listingHash) return fail('Inventory paths or counts changed')
+  return { checkId: check.id, fingerprint: fresh.fingerprint, listingHash: fresh.listingHash,
+    counts: JSON.parse(fresh.output), criteria: report.coverage.length, at: Date.now() }
+}
+
+export function intake(tree: Tree, args: Intake, request: string | undefined, taskId: string | undefined, callId: string, available: Capabilities) {
+  const data = { ...tree.data, tasks: [...tree.data.tasks], goals: [...(tree.data.goals ?? [])] }
+  const goal: Goal = { id: 'G-' + (data.nextGoalId ?? 1), revision: 1, taskType: taskType(args), title: required(args.title),
+    original: request || required(args.prompt), objective: required(args.prompt), constraints: list(args.constraints),
+    criteria: list(args.criteria ?? [args.prompt]), coordinatorTaskId: taskId, callId, status: 'dispatched',
+    createdAt: Date.now(), history: [], approvals: [], repairs: 0 }
+  if (!goal.criteria.length) throw new Error('Acceptance criteria required')
+  data.nextGoalId = (data.nextGoalId ?? 1) + 1
+  data.goals.push(goal)
+  const tasks = (args.tasks?.length ? args.tasks : [args]).map(spec => newTask(data, goal, {
+    ...spec, taskType: taskType(spec, args.taskType), requiredCapabilities: [...new Set([...(args.requiredCapabilities ?? []), ...(spec.requiredCapabilities ?? [])])],
+  }, 'worker', available))
+  const level = args.acceptanceLevel ?? 'auto'
+  const normalized = typeof level === 'string' ? level.trim().toLowerCase() : ''
+  const requested = normalized === 'standard' ? 'L2' : acceptanceLevels.find(name => name.toLowerCase() === normalized)
+  if (!requested) throw new Error('Invalid acceptanceLevel: omit or use auto, L1, L2, L3')
+  goal.requestedLevel = requested
+  goal.acceptanceLevel = selectLevel(goal, tasks)
+  const first = tasks[0]
+  if (!first) throw new Error('Missing worker task')
+  if (tasks.length === 1) {
+    const inherited = args.criteria?.length || goal.acceptanceLevel === 'L1' ? goal.criteria : []
+    const unique = new Map(inherited.map(c => [c.trim().replace(/[。.]$/, '').replace(/\s+/g, ' '), c]))
+    for (const c of first.criteria) {
+      const key = c.trim().replace(/[。.]$/, '').replace(/\s+/g, ' ')
+      if (!unique.has(key)) unique.set(key, c)
+    }
+    first.criteria = list([...inherited, ...unique.values()])
+  }
+  goal.primaryTaskId = first.id
+  record(goal, 'dispatched', tasks.map(t => t.id))
+  return { data, goal, tasks }
+}
+
+// Old stores created a worker per revision. Bind the goal to the latest
+// primary worker without relabelling earlier transcripts.
+export function goalSessionId(data: Workspace, goal: Goal) {
+  if (goal.sessionId) return goal.sessionId
+  const workers = data.tasks.filter(t => t.goalId === goal.id && t.role === 'worker')
+  const primary = goal.primaryTaskId
+    ? workers.find(t => t.id === goal.primaryTaskId)
+    : workers.find(t => t.revision === goal.revision && !t.retriedBy)
+  return primary?.sessionId ?? workers.find(t => t.id === primary?.continueFrom)?.sessionId
+}
+
+export function requestDecision(goal: Goal, task: Task, args: DecisionRequest) {
+  const kind = args.action
+  const question = required(args.question)
+  if (kind === 'permission' && (task.permissionMode !== 'ask' || task.shellApproved !== undefined ||
+      args.capability !== 'isolatedShell' || workerPolicy(goal, task).noEscalation))
+    throw new Error('Task shell authorization unavailable or already decided')
+  if (kind === 'upgrade' && (task.mode !== 'lite' || goal.approvals.some(a => a.taskIds.includes(task.id) && a.kind === kind && a.status === 'rejected'))) {
+    throw new Error('Upgrade unavailable or already declined')
+  }
+  const choices = list(args.choices)
+  const prior = kind === 'question' && goal.approvals.find(a => a.revision === goal.revision && a.status === 'pending' &&
+    a.kind === kind && a.question === question && JSON.stringify(a.choices) === JSON.stringify(choices))
+  const approval: Approval = prior || { id: randomUUID(), revision: goal.revision, kind, question, choices, taskIds: [],
+    status: 'pending', at: Date.now(), authority: kind === 'conflict' || (kind === 'question' && goal.delegate) ? 'parent' : 'user' }
+  if (!prior) goal.approvals.push(approval)
+  approval.taskIds.push(task.id)
+  task.approvalId = approval.id
+  task.park = 'approval'
+  clearScopeWait(task)
+  record(goal, kind, approval.id)
+}
+
+export function decide(tree: Tree, goal: Goal, args: Decision, actor: Actor) {
+  const a = goal.approvals.find(item => item.id === args.approvalId)
+  if (!a || a.status !== 'pending' || a.revision !== goal.revision) throw new Error('Stale approval')
+  if (actor !== 'user' && (a.authority !== 'parent' || ['upgrade','permission'].includes(a.kind))) throw new Error('User approval required')
+  if (args.action === 'delegate') {
+    if (a.kind !== 'question' || actor !== 'user') throw new Error('Not delegatable')
+    a.authority = 'parent'
+    if (args.future) goal.delegate = true
+    record(goal, 'delegated', a.id)
+    return
+  }
+  const answer = required(args.answer)
+  if (['upgrade','permission'].includes(a.kind) && !['approve', 'reject'].includes(answer)) throw new Error('Invalid upgrade decision')
+  const jobs = a.taskIds.map(id => find(tree, id)).filter(t => unfinished(t) && t.approvalId === a.id)
+  if (!jobs.length) throw new Error('No waiting tasks')
+  for (const t of jobs) {
+    if (a.kind === 'permission') t.shellApproved = answer === 'approve'
+    if (a.kind === 'upgrade' && answer === 'approve') t.mode = 'standard'
+    if (a.kind === 'conflict' && t.replan) (t.resolvedConflicts ??= []).push(t.replan)
+    t.answer = { question: a.question, answer, actor }
+    delete t.approvalId
+    if (t.park === 'approval') delete t.park
+  }
+  Object.assign(a, { status: ['upgrade','permission'].includes(a.kind) && answer === 'reject' ? 'rejected' : 'answered', actor, answer, resolvedAt: Date.now() })
+  record(goal, a.status, a.id)
+}
+
+export function dependency(tree: Tree, id: string) {
+  let target = find(tree, id)
+  const visited = new Set()
+  while (target.retriedBy) {
+    if (visited.has(target.id)) throw new Error('Cyclic retry chain')
+    visited.add(target.id)
+    target = find(tree, target.retriedBy)
+  }
+  return target
+}
+function validateDependencies(tree: Tree, task: Task, ids: string[]) {
+  const seen = new Set()
+  function visit(id: string) {
+    const next = dependency(tree, id)
+    if (next.id === task.id) throw new Error('Cyclic task dependency')
+    if (seen.has(next.id)) return
+    seen.add(next.id)
+    if (next.goalId !== task.goalId || next.revision !== task.revision) throw new Error('Invalid dependency')
+    for (const other of next.dependencies ?? []) visit(other)
+  }
+  for (const id of ids) visit(id)
+}
+// Compare explicit, named contracts only. Free-form descriptions remain available for review.
+function interfaceConflict(tree: Tree, task: Task) {
+  const signatures = (values?: string[]) => (values ?? []).map(s => s.replace(/\s+/g, '')).filter(s => /^[\w.]+\(/.test(s))
+  const own = new Map(signatures(task.interfaces).map(s => [s.split('(')[0], s]))
+  if (!own.size) return
+  for (const peer of tree.data.tasks) {
+    if (peer === task || !peer.goalId || peer.retriedBy || peer.replan || ['failed', 'cancelled'].includes(peer.status)) continue
+    if (peer.goalId === task.goalId ? peer.revision !== task.revision : !unfinished(peer)) continue
+    for (const sig of signatures(peer.interfaces)) {
+      const proposed = own.get(sig.split('(')[0])
+      if (proposed && proposed !== sig) return 'Coordinate ' + task.id + ' ' + proposed + ' with ' + peer.id + ' ' + sig
+    }
+  }
+  return undefined
+}
+
+let nextWaitOrder = 1
+function clearScopeWait(task: Task) {
+  delete task.waitingSince
+  delete task.waitOrder
+}
+function precedes(a: Task, b: Task) {
+  const ta = a.waitingSince ?? Infinity, tb = b.waitingSince ?? Infinity
+  if (ta !== tb) return ta < tb
+  const oa = a.waitOrder ?? Infinity, ob = b.waitOrder ?? Infinity
+  if (oa !== ob) return oa < ob
+  return String(a.sessionId ?? a.id).localeCompare(String(b.sessionId ?? b.id)) < 0
+}
+function unmetDependencies(tree: Tree, task: Task) {
+  return (task.dependencies ?? []).map(id => dependency(tree, id))
+    .filter(target => target.status !== 'completed').map(target => target.id)
+}
+function blockedBy(tree: Tree, task: Task, cwdPeers: Task[] = []) {
+  const blocked = unmetDependencies(tree, task)
+  for (const peer of [...tree.data.tasks, ...cwdPeers]) {
+    if (peer === task || !unfinished(peer)) continue
+    const active = peer.goalId ? peer.granted : LIVE.has(peer.status)
+    // Acceptance always takes priority over parked writers to protect newly
+    // completed deliverables from being overwritten before verification.
+    const barrier = task.role !== 'acceptance' && hasScopeBarrier(peer) && precedes(peer, task)
+    if (!active && !barrier) continue
+    if (scopedConflict(task, peer)) blocked.push(peer.id)
+  }
+  return blocked
+}
+function reserveAcceptance(tree: Tree, task: GoalTask, cwdPeers: Task[]) {
+  task.blockers = blockedBy(tree, task, cwdPeers)
+  task.granted = !task.blockers.length
+  task.phase = task.granted ? 'acceptance' : 'resources'
+  task.status = task.granted ? 'queued' : 'parked'
+}
+
+export async function grant(tree: Tree, task: Task, cwdPeers: Task[] = []) {
+  const deps = unmetDependencies(tree, task)
+  task.blockers = blockedBy(tree, task, cwdPeers)
+  if (task.blockers.length) {
+    // Only a task whose explicit dependencies are already satisfied may hold a
+    // writer barrier, preventing any dependency-vs-barrier cycle.
+    if (deps.length || task.role === 'acceptance' || task.paused || task.approvalId || task.replan) {
+      clearScopeWait(task)
+    } else if (!Number.isFinite(task.waitingSince)) {
+      task.waitingSince = Date.now()
+      task.waitOrder = nextWaitOrder++
+    }
+    return false
+  }
+  clearScopeWait(task)
+  const files: [string, string][] = []
+  const fingerprint = await projectFingerprint(tree.cwd, task.auditLog, task.writeScopes, files)
+  task.baseline = { capturedAt: Date.now(), fingerprint, files }
+  task.granted = true
+  task.phase = 'implementation'
+  return true
+}
+
+export async function registerPlan(tree: Tree, task: Task, args: Plan, scopes: (paths: string[]) => string[], cwdPeers: Task[] = []) {
+  if (task.role === 'acceptance') throw new Error('Acceptance is read-only')
+  if (args.writeScopes?.length && workerPolicy(lookup(tree, task.goalId), task).readOnly) throw new Error('Read-only assignment')
+  const plan = required(args.plan)
+  const dependencies = list(args.dependencies ?? task.dependencies)
+  validateDependencies(tree, task, dependencies)
+  const pools = resourcePools(args.resourcePools ?? task.resourcePools)
+  const writeScopes = scopes([ ...task.writeScopes, ...(args.writeScopes ?? []) ])
+  const readFiles = scopes([ ...(task.readFiles ?? []), ...(args.readFiles ?? []) ])
+  const interfaces = list(args.interfaces ?? task.interfaces)
+  Object.assign(task, { plan, writeScopes, readFiles, dependencies, interfaces, resourcePools: pools, granted: false })
+  clearScopeWait(task)
+  task.checks = []
+  record(lookup(tree, task.goalId), 'plan', { taskId: task.id, writeScopes, readFiles, dependencies, interfaces })
+  delete task.replan
+  const conflict = interfaceConflict(tree, task)
+  if (conflict && !task.resolvedConflicts?.includes(conflict)) {
+    task.replan = conflict
+    requestDecision(lookup(tree, task.goalId), task, { action: 'conflict', question: conflict })
+    return
+  }
+  if (!await grant(tree, task, cwdPeers)) task.park = 'resources'
+}
+
+export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: () => Capabilities | undefined = () => undefined, roundLimit = 20) {
+  const pending = []
+  for (const goal of tree.data.goals ?? []) {
+    if (['verified', 'cancelled'].includes(goal.status)) continue
+    const group = current(tree, goal)
+    for (const approval of goal.approvals) {
+      if (approval.status === 'pending' && !group.some(t => unfinished(t) && t.approvalId === approval.id)) approval.status = 'expired'
+    }
+    // A cancelled prerequisite can never satisfy a dependency. An unfinished
+    // dependent that waits on it would otherwise stay parked in a developing
+    // goal forever: cancelled tasks are intentionally excluded from the failed
+    // deliverable block below so independent siblings still progress. Fail the
+    // dependent instead of granting it, and let the goal reach a terminal
+    // failure state rather than falsely dispatching it.
+    const cancelled = new Set(group.filter(t => t.status === 'cancelled').map(t => t.id))
+    if (cancelled.size) {
+      for (const t of group) {
+        if (!unfinished(t)) continue
+        const missing = (t.dependencies ?? []).map(id => dependency(tree, id).id).filter(id => cancelled.has(id))
+        if (missing.length) {
+          t.status = 'failed'
+          t.verdict = 'BLOCKED'
+          t.error = 'Dependency cancelled: ' + missing.join(', ')
+          delete t.granted
+          delete t.park
+          clearScopeWait(t)
+        }
+      }
+    }
+    for (const t of group) {
+      if (t.approvalId || t.paused) continue
+      if (t.role === 'acceptance' && ['queued','parked'].includes(t.status)) {
+        delete t.park
+        reserveAcceptance(tree, t, cwdPeers)
+      } else if (t.status === 'parked') pending.push(t)
+    }
+    // A failed deliverable still blocks the goal. An intentionally cancelled
+    // task is excluded from delivery instead of blocking its siblings.
+    if (goal.approvals.some(a => a.status === 'pending' && a.revision === goal.revision)) {
+      stage(goal, 'approval')
+      continue
+    }
+    if (group.some(t => t.status === 'failed')) { stage(goal, 'failed'); continue }
+    if (group.some(unfinished)) {
+      stage(goal, group.some(t => t.role === 'acceptance' && unfinished(t)) ? 'acceptance' : 'developing')
+      continue
+    }
+    const last = group.at(-1)
+    if (!last) continue
+    if (last.role === 'acceptance') {
+      if (last.verdict === 'VERIFIED') {
+        const reports = group.filter(t => reportOnly(t) && t.status === 'completed')
+        goal.productVerdict = reports.some(t => t.verdict === 'PARTIAL') ? 'PARTIAL'
+          : reports.some(t => t.verdict === 'ISSUES') ? 'ISSUES' : 'PASS'
+        stage(goal, 'verified')
+        continue
+      }
+      if (roundLimit && (last.priorRounds ?? 0) + (last.stageUsage?.rounds ?? 0) >= roundLimit) {
+        record(goal, 'acceptance-limit', roundLimit)
+        stage(goal, 'failed')
+        continue
+      }
+      const owner = group.find(t => t.id === last.report?.taskId && t.role !== 'acceptance')
+      if (last.report?.verdict !== 'ISSUES' || !owner || goal.repairs >= 2) { stage(goal, 'failed'); continue }
+      const available = detect()
+      const missing = owner.requiredCapabilities?.find(name => !available || !Object.hasOwn(available, name) || !Reflect.get(available, name))
+      if (missing) {
+        if (goal.status !== 'failed') record(goal, 'missing-capability', missing)
+        stage(goal, 'failed')
+        continue
+      }
+      goal.repairs++
+      const fix = newTask(tree.data, goal, { title: '修复 ' + owner.title,
+        prompt: JSON.stringify({ original: owner.prompt, defect: last.report.evidence }), criteria: owner.criteria, taskType: owner.taskType, requiredCapabilities: owner.requiredCapabilities }, 'repair', available)
+      fix.repairOf = owner.id
+      if (last.sessionId === goal.sessionId && last.sessionId) fix.continueFrom = last.id
+      stage(goal, 'repair')
+      continue
+    }
+    // Acceptance covers only the non-cancelled completed deliverables. With no
+    // completed deliverable (every worker was cancelled) there is nothing to
+    // verify, so the goal is cancelled rather than opening an empty acceptance.
+    const deliverables = group.filter(t => t.role !== 'acceptance' && t.status === 'completed')
+    const first = deliverables[0], latest = deliverables.at(-1)
+    if (!first || !latest) { stage(goal, 'cancelled'); continue }
+    // Existing saved workflows retain their original model review.
+    if (goal.requestedLevel) {
+      goal.acceptanceLevel = selectLevel(goal, group)
+      if (goal.acceptanceLevel === 'L1') {
+        let proof
+        delete goal.l1Failure
+        try { proof = await lightweightProof(tree, goal, first) }
+        catch (error) { goal.l1Failure = { reason: 'Inventory recheck failed', detail: errorMessage(error).slice(0, 240) } }
+        if (proof) {
+          goal.acceptanceProof = proof
+          goal.productVerdict = 'PASS'
+          record(goal, 'L1-checked', proof.checkId)
+          stage(goal, 'verified')
+          continue
+        }
+        goal.acceptanceLevel = 'L2'
+        record(goal, 'L2-required', goal.l1Failure)
+      }
+    }
+    const reportsOnly = deliverables.every(reportOnly)
+    const deliveryRows = deliverables.map(t => ({ id: t.id, title: t.title, taskType: t.taskType, verdict: t.report?.verdict,
+          stages: t.report?.stages, coverage: t.report?.coverage, result: t.result, scopes: t.writeScopes, interfaces: t.interfaces, checks: t.checks }))
+    const acceptance = newTask(tree.data, goal, { taskType: reportsOnly ? first.taskType : 'development', title: '整体验收 ' + goal.title,
+      prompt: JSON.stringify(goal.revision > 1 ? {
+        currentAssignments: deliverables.map(t => ({ id: t.id, objective: t.prompt, criteria: t.criteria })),
+        deliveries: deliveryRows,
+      } : { original: goal.original, objective: goal.objective, deliveries: deliveryRows }) }, 'acceptance', detect())
+    // A single line of work can change roles in place. Never pick one
+    // parallel author's history as the context for a combined review.
+    if (goal.sessionId && deliverables.every(t => t.sessionId === goal.sessionId)) {
+      acceptance.continueFrom = latest.id
+    }
+    acceptance.priorRounds = group.filter(t => t.role === 'acceptance').reduce((n, t) => n + (t.stageUsage?.rounds ?? 0), 0)
+    acceptance.acceptanceLevel = goal.acceptanceLevel
+    acceptance.reportsOnly = reportsOnly
+    acceptance.readFiles = list(deliverables.flatMap(t => [...t.writeScopes, ...(t.readFiles ?? [])]))
+    reserveAcceptance(tree, acceptance, cwdPeers)
+    stage(goal, 'acceptance')
+  }
+  // Reserve newly completed work for integration before queued writers can
+  // overwrite it, including when the waiting goal precedes the owner in storage.
+  // Grant parked tasks in strict FIFO wait order so older scope waiters advance
+  // ahead of younger ones across goals.
+  pending.sort((a, b) => (precedes(a, b) ? -1 : precedes(b, a) ? 1 : 0))
+  for (const t of pending) {
+    if (t.plan && !t.replan && !await grant(tree, t, cwdPeers)) continue
+    if (!t.plan || t.replan) t.phase = 'design'
+    delete t.park
+    t.status = 'queued'
+  }
+}
+
+export { record, stage }

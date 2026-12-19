@@ -1,0 +1,299 @@
+import type { WorkerInput } from './workspace-services.mjs'
+import type { WorkerMode } from '../shared/contracts.mjs'
+import type { ResourceAssignment } from './workspace-resources.mjs'
+
+export type TaskStatus = 'queued' | 'starting' | 'running' | 'waiting' | 'parked' | 'cancelling' | 'cancelled' | 'completed' | 'failed'
+export type GoalStatus = 'dispatched' | 'approval' | 'developing' | 'acceptance' | 'repair' | 'verified' | 'failed' | 'cancelled' | 'blocked' | 'paused'
+export type Role = 'worker' | 'acceptance' | 'repair'
+export type TaskType = 'development' | 'research' | 'diagnosis' | 'test' | 'review'
+export type Level = 'L1' | 'L2' | 'L3'
+export type WaitReason = 'approval' | 'resources'
+
+export interface Stage {
+  name: string
+  evidence: string
+  verdict: 'PASS' | 'BLOCKED' | 'ISSUES'
+  checkId?: string
+}
+interface Draft {
+  id: string
+  at: number
+  state: 'pending' | 'needs-evidence' | 'rejected'
+  sourceRows: WorkerInput['coverage']
+  raw: WorkerInput
+}
+export interface Check {
+  at?: number
+  id: string
+  suite: string
+  output: string
+  outputHash?: string
+  listingHash?: string
+  commandHash?: string
+  fingerprint?: string
+  passed: boolean
+  terminal?: boolean
+}
+export interface Report {
+  version?: number
+  verdict: Stage['verdict'] | 'PARTIAL'
+  evidence: string
+  stages?: Stage[] | undefined
+  taskId?: string | undefined
+  coverage?: string[] | undefined
+  at?: number
+  coverageById?: Record<string, string>
+}
+export interface Evidence {
+  id: string
+  tool: string
+  path?: string
+  pages?: number[]
+  from?: number
+  to?: number
+  matches?: [string, number][]
+  hash: string
+  length: number
+}
+export interface Citation {
+  criterion: number
+  references: {
+    path: string
+    from: number
+    to: number
+    ids: string[]
+    captured: boolean
+    gaps?: [number, number][]
+  }[]
+}
+
+export interface Task extends ResourceAssignment {
+  id: string
+  status: TaskStatus
+  title: string
+  prompt: string
+  writeScopes: string[]
+  updatedAt?: number
+  createdAt?: number
+  shared?: boolean
+  coordinatorTaskId?: string | null | undefined
+  callId?: string | undefined
+  batchId?: string | null
+  goalId?: string
+  retryOf?: string
+  retriedBy?: string
+  retryCount?: number
+  previousFailure?: {error: string | undefined, diagnostics: Task['diagnostics']}
+  previousStageId?: string
+  failureTaskId?: string | null
+  sessionId?: string
+  auditLog?: string | undefined
+  preemptiveFiles?: string[] | undefined
+  role?: Role
+  mode?: WorkerMode
+  revision?: number
+  phase?: WaitReason | 'implementation' | 'acceptance' | 'design' | 'reported'
+  park?: WaitReason
+  pauseRequested?: boolean
+  paused?: boolean
+  granted?: boolean
+  plan?: string
+  replan?: string
+  resolvedConflicts?: string[]
+  approvalId?: string
+  answer?: {question: string, answer: string, actor: Actor}
+  waitingSince?: number
+  waitOrder?: number
+  readFiles?: string[] | undefined
+  continueFrom?: string | undefined
+  promptRequestId?: string
+  startedAt?: number
+  stateObservationFailures?: number
+  eventStart?: number
+  eventEnd?: number
+  error?: string
+  diagnostics?: Record<string, unknown>
+  checks?: Check[]
+  evidenceIndex?: Evidence[] | undefined
+  citations?: Citation[]
+  report?: Report
+  reportError?: string
+  result?: string
+  verificationId?: string
+  model?: string
+  verdict?: 'VERIFIED' | 'VERIFIED_WITH_DEGRADATION' | 'INDIVIDUALLY_VERIFIED' | 'BLOCKED' | 'ISSUES' | 'PARTIAL'
+  stageUsage?: {rounds: number}
+  stopReason?: string
+  baseline?: {fingerprint: string, capturedAt: number, files: [string, string][]}
+  initialFingerprint?: string
+  progress?: string
+  sandboxOverride?: number | undefined
+  worktreePath?: string
+  writingEvidence?: {route:string, path:string}[]
+  reportHistory?: {report: Report, at: number, reason: string | undefined, reviewId?: string, verdict?: string, findings?: unknown[] | undefined}[]
+  pendingReport?: Draft
+  rejectedReports?: (Draft & {reason: string, kind: 'format' | 'validation', editable: boolean})[]
+  supplementRequested?: boolean
+  remoteDiscovery?: {status: string, hostIds?: string[], workspaceIds?: string[]}
+  finalAttempt?: {reason:string, at:number}
+  capabilities?: Capabilities | undefined
+  taskType?: TaskType
+  requiredCapabilities?: string[]
+  inferredCapabilities?: string[]
+  shellRequired?: boolean
+  shellApproved?: boolean
+  permissionMode?: 'strict' | 'inherit' | 'ask'
+  mandatorySuites?: string[]
+  parentReadOnly?: boolean
+  customCriteria?: boolean | undefined
+  criteria?: string[]
+  interfaces?: string[]
+  dependencies?: string[] | undefined
+  blockers?: string[]
+  acceptanceLevel?: Level | undefined
+  priorRounds?: number
+  reportsOnly?: boolean | undefined
+  repairOf?: string | undefined
+  updatedDependency?: string
+  resumeFrom?: {taskId: string, plan?: string | undefined, writeScopes: string[], readFiles?: string[] | undefined}
+}
+
+// Legacy batch entries have neither goal nor mode. Only Full jobs enter the
+// goal workflow and receive worker permissions.
+export interface GoalTask extends Task {
+  goalId: string
+  revision: number
+  role: Role
+  mode: WorkerMode
+  taskType: TaskType
+  criteria: string[]
+}
+
+export type Actor = 'user' | 'parent'
+export type Capabilities = {isolatedShell: boolean, remoteInventory?: boolean, sandboxProbedAt: number | null, manifests?: string[]}
+export interface Approval {
+  id: string
+  revision: number
+  taskIds: string[]
+  kind: 'question' | 'conflict' | 'upgrade' | 'permission'
+  question: string
+  choices: string[]
+  status: 'pending' | 'expired' | 'answered' | 'rejected' | 'cancelled'
+  sent?: boolean
+  authority: Actor
+  at: number
+}
+export interface Goal {
+  id: string
+  title: string
+  taskType: TaskType
+  revision: number
+  status: GoalStatus
+  approvals: Approval[]
+  notifyParent?: boolean
+  notified?: string
+  versions?: {revision: number, criteria: string[], objective: string, at: number}[]
+  usage?: {buckets: Record<string, number>, total: number | undefined, incomplete: boolean}
+  allowPurge?: boolean
+  sessionId?: string | undefined
+  original: string
+  objective: string
+  constraints: string[]
+  criteria: string[]
+  coordinatorTaskId: string | undefined
+  callId: string
+  createdAt: number
+  updatedAt?: number
+  history: {at: number, event: string, detail: unknown}[]
+  repairs: number
+  changes?: string[]
+  delegate?: boolean
+  primaryTaskId?: string
+  requestedLevel?: 'auto' | Level
+  acceptanceLevel?: Level
+  acceptanceProof?: {checkId:string, fingerprint:string, at:number, criteria:number, counts:unknown}
+  l1Failure?: {reason:string, detail?:string, gaps?: unknown[], criteria?: string[]}
+  productVerdict?: 'PASS' | 'ISSUES' | 'PARTIAL'
+}
+
+export interface Workspace {
+  enabled: boolean
+  version: 1
+  coordinatorSessionId: string
+  activeBatchId: string | null
+  nextId: number
+  nextBatchId: number
+  nextGoalId?: number
+  archivedBatches: string[]
+  goals?: Goal[]
+  tasks: Task[]
+}
+export interface Tree {
+  data: Workspace
+  cwd: string
+  session: Session
+  path: string
+  history: Map<string, Task>
+  archivedSessions: Set<string>
+  waiters?: Set<Task>
+}
+export type Lock = <T>(id: string, action: () => Promise<T>) => Promise<T>
+export type Save = (tree: Tree) => Promise<void>
+export type Schedule = (tree: Tree, data?: Workspace) => Promise<void>
+export type Warn = (message: string) => void
+
+export interface Part {
+  type: string
+  text?: string
+  isError?: boolean
+  content?: Part[]
+}
+export interface Message {
+  source?: { callId?: string }
+  toolCallId?: string
+  isError?: boolean
+  content: Part[]
+}
+export interface SessionEvent {
+  type: string
+  seq: number
+  surfaceOp?: {op: string}
+  data: {
+    reason?: {kind:string, error?: {message:string}}
+    callId?: string
+    name?: string
+    arguments?: string
+    message?: Message
+    source?: {kind: string}
+    content?: Part[]
+    mode?: string
+  }
+}
+export interface Session {
+  id: string
+  header?: {agentPreset?: string, cwd?: string, origin?: string, parentSession?: string}
+  surface?: {nodes?: number[]}
+  append(type: string, data: object): void
+  inheritedEventCount?: number
+  snapshotEvents(): SessionEvent[]
+  isOwnSeq?(seq: number): boolean
+  deriveEventMessage?(event: SessionEvent): Message | undefined
+}
+export interface Agent {
+  session: Session
+  ctx?: {get(name: 'tools'): {restrict(options: {deny: string[]} | {allow: string[]}): () => void}}
+}
+export interface Controller {
+  state(args: {sessionId: string}, signal: AbortSignal): Promise<SessionState>
+  wait(args: {sessionId: string, timeoutMs: number, maxMessages: number}, signal: AbortSignal): Promise<unknown>
+  resolveAgent(id: string): Promise<{agent?: Agent}>
+  create(args: {cwd: string, agentPreset?: string}): Promise<{sessionId:string}>
+  cancel(args: {sessionId:string}): Promise<{accepted: boolean}>
+  updateQueue(args: {sessionId:string, itemId:string, action:{kind:'remove'}}):Promise<unknown>
+  prompt(args: {sessionId:string, requestId:string, mode:'queue', content:Part[]}, signal:AbortSignal):Promise<{accepted:boolean}>
+}
+export interface SessionState {
+  running: boolean
+  queue?: {id:string, placement:string, rpcId?:string}[]
+  pendingInput?: unknown[]
+}

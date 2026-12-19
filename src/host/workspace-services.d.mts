@@ -1,0 +1,192 @@
+import type { Agent as Scoped } from './capability-services.mjs'
+import type { Tools } from './tool-surface.mjs'
+import type { WorkerMode } from '../shared/contracts.mjs'
+import type { Agent, Controller, Level, Part, Session, SessionEvent, Task, TaskType, Role } from './workspace-domain.mjs'
+
+export interface TaskExecution {
+  agent: Agent & Scoped
+  name: string
+  signal: AbortSignal
+  arguments?: Record<string, unknown>
+  callId: string
+  concludeTurn?(): void
+}
+
+interface HostEvents {
+  'agent/inbox/claimed': [{agent: Agent & Scoped, message?: {source?: {kind: string}, content?: Part[]}}]
+  'approval/request': Parameters<Parameters<NonNullable<Parameters<typeof nativeApprovals>[0]['ctx']['on']>>[1]>
+  'session/event': [Session, SessionEvent]
+  'session/disposed': [Session]
+  'agent/pre-step': [{agent: Agent, step: number, turn: number}, () => Promise<unknown>]
+  'agent/created': [{agent: Agent}]
+  'tools/post-execute': [TaskExecution, {content?: Part[], isError?: boolean}, () => Promise<{kind: string, content?: Part[]}>]
+  'ready': []
+  'tools/change': []
+}
+
+export interface WorkspaceServices {
+  sessionController: Controller
+  sessions?: {
+    get?(id: string): Session | undefined
+    flush?(session: Session): Promise<void>
+    list?(): Session[]
+  }
+  workingDirectory?: {
+    host?(session: Session): unknown
+    get?(session: Session): string | undefined
+    ensure?(agent: Agent, signal: AbortSignal): Promise<string>
+  }
+  agents?: {list?(): Agent[]}
+  sessionQuery?: { traceSession?: unknown, observeSession?: unknown }
+  userQuestions: ReturnType<Parameters<typeof nativeApprovals>[0]['ctx']['get']>
+  tools: Tools<[TaskInput | WorkerInput, TaskExecution], Agent> & {
+    get?(name: string, agent: Agent): unknown
+    execute(request: {agent: Agent, signal: AbortSignal, calls: {type: string, name: string, id: string, arguments: string}[]}): Promise<{
+      results: {result?: {isError?: boolean, error?: {message: string}, value?: {exitCode?: number, hosts?: {hostId: string, name?: string}[], workspaces?: {workspaceId: string}[]}}}[]
+    }>
+  }
+}
+
+export interface WorkspaceContext {
+  get<K extends keyof WorkspaceServices>(name: K): WorkspaceServices[K]
+  get(name: string): unknown
+  on?<E extends keyof HostEvents>(event: E, listener: (...args: HostEvents[E]) => unknown, options?: { prepend: boolean }): (() => void) | undefined
+  effect?(init: () => () => void): void
+  logger?: {warn?(message: string): void}
+}
+export interface WorkspaceRuntime {
+  enabled: boolean
+  standard?(agent: Agent): boolean
+  usage?(id?: string): unknown
+  retain?(session: Session, key: string): void
+  release?(session: Session, key: string): void
+  canList?(session: Session): boolean
+  isActive(session: Session): boolean
+  execution?(id: string, options?: {forTaskSwitch: true}): {participants: {route?:string}[], coordinator?:string} | null
+  recordWorkers?(tasks: Task[]): void
+  taskId?(session: Session): string | undefined
+  attachWorkspaceTasks?(service: object): void
+}
+export interface WorkspaceSettings {
+  taskConcurrency: number
+  defaultTaskMode: string
+  workerPermissions?: string
+  stageLimits?: { acceptanceRounds?: number, revisions?: number }
+}
+export interface TaskInput {
+  taskId?: string
+  title?: string
+  prompt?: string
+  action?: string
+  goalId?: string
+  offset?: number
+  limit?: number
+  resourceAudit?: boolean
+  timeoutSeconds?: number
+  batchId?: string
+  pools?: string[]
+}
+
+export interface Assignment {
+  sessionId: string
+  coordinatorSessionId: string
+  taskId: string
+  goalId?: string | undefined
+  cwd: string
+  writeScopes: string[]
+  preemptiveFiles?: string[] | undefined
+  auditLog: string | undefined
+  role?: Role | undefined
+  mode?: WorkerMode | undefined
+  resourcePools?: Task['resourcePools']
+  baseline?: Task['baseline']
+  reportVersion?: number | undefined
+  acceptanceLevel?: Level | undefined
+  sandboxOverride?: number | undefined
+  allowPurge?: boolean
+  optimization?: unknown
+  context?: {
+    protocol: string
+    protocolVersion: number
+    policy: {readOnly: boolean, noDelegation: boolean, noEscalation: boolean}
+    taskType: TaskType | undefined
+    constraints: string[]
+    capabilities: Task['capabilities']
+    instructions: string[]
+  }
+}
+
+import type { Approval, Goal, GoalTask, Lock, Report, Save, Schedule, SessionState, Stage, Tree, Warn } from './workspace-domain.mjs'
+import type { createTaskLifecycle } from './workspace-lifecycle.mjs'
+import type { nativeApprovals } from './workspace-approvals.mjs'
+import type { createCapabilityPool } from './capability-pool.mjs'
+
+export interface Control {
+  action: string
+  taskId?: string
+  taskIds?: string[]
+  targets?: [string, number][]
+  goalId?: string
+  revision?: number
+  prompt?: string
+  criteria?: string[]
+  answer?: string
+  future?: boolean
+  approvalId?: string
+}
+export interface WorkerInput {
+  action: string
+  plan?: string
+  dependencies?: string[]
+  writeScopes?: string[]
+  readFiles?: string[]
+  interfaces?: string[]
+  resourcePools?: unknown
+  evidence?: string
+  stages?: Stage[] | undefined
+  verdict?: Report['verdict']
+  coverage?: string[] | Record<string, string | (string | number)[]> | undefined
+  question?: string
+  choices?: string[]
+  taskId?: string
+  query?: string
+  offset?: number
+  line?: number
+  evidenceId?: string
+  draftId?: string
+  pageId?: string
+  capability?: string
+  suite?: string | undefined
+  packagePath?: string | undefined
+  target?: string | undefined
+  script?: string | undefined
+  reuse?: boolean | undefined
+}
+export interface FullOptions {
+  ctx: WorkspaceContext
+  settings: WorkspaceSettings
+  resolveSession(id: string): Promise<Session | null>
+  pool: ReturnType<typeof createCapabilityPool>
+  runtime: WorkspaceRuntime
+  tools(): WorkspaceServices['tools']
+  guard(agent: Agent): Promise<Tree>
+  assignment(session: Session): Assignment | null
+  load(id: string): Promise<Tree | null>
+  locked: Lock
+  save: Save
+  schedule: Schedule
+  wake(id: string, delay?: number): void
+  trees: Map<string, Tree>
+  visible(agent: Agent, listing?: boolean, preview?: boolean): boolean
+  scopes(paths: string[]): string[]
+  cancelTask: ReturnType<typeof createTaskLifecycle>['cancelTask']
+  stopTasks: ReturnType<typeof createTaskLifecycle>['stopTasks']
+  stateOf(id: string): Promise<SessionState>
+  controller(): Controller
+  signal: AbortSignal
+  writing(task: Task): boolean
+  updateWorker(tree: Tree, task: Task): Promise<void>
+  warn: Warn
+  withCwdLock?: Lock
+  wakePeers?(cwd: string, tree: Tree): void
+}
