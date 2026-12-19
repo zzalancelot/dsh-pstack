@@ -27,3 +27,7 @@ export function errorMessage(error: unknown): string {
 export class RequestError extends Error {
   constructor(readonly status: number, message: string) { super(message) }
 }
+
+export const stageDefaults = Object.freeze({
+  executionTokens: 0, acceptanceRounds: 20, modelCalls: 64, toolCalls: 160, failures: 2, revisions: 2,
+})

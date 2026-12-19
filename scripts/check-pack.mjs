@@ -45,10 +45,11 @@ async function prepareMirror(version) {
   await writeFile(patch, rows.replace(reference, "$1" + scoped + "$2'"))
   const client = join(dir, 'client.js')
   const source = await readFile(client, 'utf8')
-  assert.ok(source.includes("id: '" + upstream + "'") && source.includes("const bundle of ['" + upstream + "'"))
+  const bundles = /const bundle of \[(['"])ds-harness-pstack\1/
+  assert.ok(source.includes("id: '" + upstream + "'") && bundles.test(source))
   await writeFile(client, source
     .replace("id: '" + upstream + "'", "id: '" + scoped + "'")
-    .replace("const bundle of ['" + upstream + "'", "const bundle of ['" + scoped + "', '" + upstream + "'"))
+    .replace(bundles, "const bundle of ['" + scoped + "', '" + upstream + "'"))
   return dir
 }
 

@@ -22,6 +22,14 @@ class RequestError extends Error {
     this.status = status;
   }
 }
+const stageDefaults = Object.freeze({
+  executionTokens: 0,
+  acceptanceRounds: 20,
+  modelCalls: 64,
+  toolCalls: 160,
+  failures: 2,
+  revisions: 2
+});
 export {
   API_BASE,
   HOST_BASE,
@@ -32,5 +40,6 @@ export {
   isSessionId,
   isTaskModeRequest,
   isTaskModeResponse,
-  isWorkerMode
+  isWorkerMode,
+  stageDefaults
 };

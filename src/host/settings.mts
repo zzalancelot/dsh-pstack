@@ -1,3 +1,5 @@
+import { stageDefaults } from '../shared/contracts.mjs'
+export { stageDefaults }
 import { detectModels, detectLocalClis, mergedClis } from './detect-models.mjs'
 import { ROLES as roles, POOLS as tiers } from '../shared/models.mjs'
 import type { RoleKey } from '../shared/models.mjs'
@@ -30,9 +32,6 @@ export const LEGACY_POOLS: Record<string,string> = {
   'interrogate-reviewers': 'medium',
 }
 
-export const stageDefaults = Object.freeze({
-  executionTokens: 0, acceptanceRounds: 20, modelCalls: 64, toolCalls: 160, failures: 2, revisions: 2,
-})
 export type StageLimits = { -readonly [K in keyof typeof stageDefaults]: number }
 const ceilings: Record<string, number> = {
   acceptanceRounds: 1000, modelCalls: 10000, toolCalls: 100000, failures: 100, revisions: 10,
