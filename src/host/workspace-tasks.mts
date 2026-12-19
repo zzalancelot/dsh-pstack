@@ -551,7 +551,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
     } catch { return { locked: true, reason: '执行状态暂不可确认，暂不能切换多会话任务模式' } }
     return { locked: false, reason: '' }
   }
-  function visible(agent: Agent, listing = false, preview = false) {
+  function visible(agent: { session: Session }, listing = false, preview = false) {
     try {
       const session = agent?.session
       if (!isEnabledNow() || !session || session.header?.origin === 'subagent' || session.header?.parentSession

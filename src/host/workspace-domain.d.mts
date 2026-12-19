@@ -243,13 +243,16 @@ export type Schedule = (tree: Tree, data?: Workspace) => Promise<void>
 export type Warn = (message: string) => void
 
 export interface Part {
+  id?: string
+  name?: string
   type: string
   text?: string
   isError?: boolean
   content?: Part[]
 }
 export interface Message {
-  source?: { callId?: string }
+  role?: string
+  source?: { provider?: string; model?: string; callId?: string, kind?: string, summary?: string, name?: string, form?: string, entries?: {name: string}[], sections?: {name: string, text?: string}[] }
   toolCallId?: string
   isError?: boolean
   content: Part[]
@@ -257,9 +260,14 @@ export interface Message {
 export interface SessionEvent {
   type: string
   seq: number
-  surfaceOp?: {op: string}
+  surfaceOp?: {op: string, startSeq?: number, endSeq?: number}
+  sourceEventSeqs?: number[]
   data: {
-    reason?: {kind:string, error?: {message:string}}
+    step?: number
+    turn?: number
+    inserted?: Message[]
+    target?: string
+    reason?: {kind:string, error?: {message:string, code?:string}}
     callId?: string
     name?: string
     arguments?: string
@@ -273,7 +281,10 @@ export interface Session {
   id: string
   header?: {agentPreset?: string, cwd?: string, origin?: string, parentSession?: string}
   surface?: {nodes?: number[]}
-  append(type: string, data: object): void
+  append(type: string, data: object, options?: object): void
+  append(batch: unknown[]): void
+  eventAt?(seq: number): SessionEvent
+  deriveMessages?(): Message[]
   inheritedEventCount?: number
   snapshotEvents(): SessionEvent[]
   isOwnSeq?(seq: number): boolean
@@ -281,7 +292,17 @@ export interface Session {
 }
 export interface Agent {
   session: Session
-  ctx?: {get(name: 'tools'): {restrict(options: {deny: string[]} | {allow: string[]}): () => void}}
+  inject?(message: Message): void
+  model?: {select(route: {provider: string, model: string, reasoningEffort?: string}): void}
+  followup?(message: Message & {id: string}): void
+  whenIdle?(): Promise<void>
+  ctx: {
+    get(name: 'tools'): ReturnType<import('./capability-services.mjs').Agent['ctx']['get']>
+    get(name: 'systemPrompt'): {
+      context(options: {name: string, order: number, required: boolean, interpolate: boolean, text(): string}): () => void
+      getContextOrder(name: string): number
+    }
+  }
 }
 export interface Controller {
   state(args: {sessionId: string}, signal: AbortSignal): Promise<SessionState>

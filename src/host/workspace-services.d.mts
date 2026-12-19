@@ -13,11 +13,14 @@ export interface TaskExecution {
 }
 
 interface HostEvents {
+  'subagent/start': [{id: string}]
+  'agent/request-error': [{agent: Agent, signal: AbortSignal, turn: number, failure?: {code?: string, message?: string}}, () => Promise<unknown>]
+  'system-prompt/assemble': [unknown, {session?: Session, toolStep?: {declarations?: import('./capability-services.mjs').Tool[]}}, () => Promise<Assembly>]
   'agent/inbox/claimed': [{agent: Agent & Scoped, message?: {source?: {kind: string}, content?: Part[]}}]
   'approval/request': Parameters<Parameters<NonNullable<Parameters<typeof nativeApprovals>[0]['ctx']['on']>>[1]>
   'session/event': [Session, SessionEvent]
   'session/disposed': [Session]
-  'agent/pre-step': [{agent: Agent, step: number, turn: number}, () => Promise<unknown>]
+  'agent/pre-step': [{agent: Agent, step: number, turn: number}, () => Promise<Decision>]
   'agent/created': [{agent: Agent}]
   'tools/post-execute': [TaskExecution, {content?: Part[], isError?: boolean}, () => Promise<{kind: string, content?: Part[]}>]
   'ready': []
@@ -32,30 +35,40 @@ export interface WorkspaceServices {
     list?(): Session[]
   }
   workingDirectory?: {
-    host?(session: Session): unknown
+    host?(session: Session): {cwd: string, id: string} | undefined
     get?(session: Session): string | undefined
     ensure?(agent: Agent, signal: AbortSignal): Promise<string>
   }
-  agents?: {list?(): Agent[]}
-  sessionQuery?: { traceSession?: unknown, observeSession?: unknown }
+  agents?: {list?(): Agent[], get?(id: string): Agent | undefined}
+  tokenMeter?: {estimateMessage(message?: import('./workspace-domain.mjs').Message): number}
+  skills?: {list(scope: SkillScope): Promise<Skill[]>, get(name: string, scope: SkillScope): Promise<Skill | undefined>}
+  sessionQuery?: import('./session-usage.mjs').ReadOptions['sessionQuery']
   userQuestions: ReturnType<Parameters<typeof nativeApprovals>[0]['ctx']['get']>
   tools: Tools<[TaskInput | WorkerInput, TaskExecution], Agent> & {
-    get?(name: string, agent: Agent): unknown
+    get?(name: string, agent: {session: Session}): unknown
     execute(request: {agent: Agent, signal: AbortSignal, calls: {type: string, name: string, id: string, arguments: string}[]}): Promise<{
       results: {result?: {isError?: boolean, error?: {message: string}, value?: {exitCode?: number, hosts?: {hostId: string, name?: string}[], workspaces?: {workspaceId: string}[]}}}[]
     }>
   }
 }
 
-export interface WorkspaceContext {
+export interface Section {name: string, text?: string, complete?: boolean, retire?: boolean}
+export interface Assembly {sections: Section[], contexts?: Section[]}
+export type WorkspaceContext = WorkspaceHost & import('./capability-services.mjs').CapabilityContext & import('./model-context-services.mjs').ModelContext
+interface WorkspaceHost {
+  get(key: 'tools'): WorkspaceServices['tools']
+  get(key: 'skills'): WorkspaceServices['skills']
+  get(key: 'agents'): WorkspaceServices['agents']
+  on?(event: 'session/disposed', listener: (session: Session) => unknown): (() => void) | undefined
+  get(key: 'systemPrompt'): {assemble?(input: {signal: AbortSignal}): Promise<Assembly>} | undefined
   get<K extends keyof WorkspaceServices>(name: K): WorkspaceServices[K]
-  get(name: string): unknown
-  on?<E extends keyof HostEvents>(event: E, listener: (...args: HostEvents[E]) => unknown, options?: { prepend: boolean }): (() => void) | undefined
+  on?<E extends keyof HostEvents>(event: E, listener: (...args: HostEvents[E]) => unknown, options?: { prepend: boolean, global?: boolean }): (() => void) | undefined
   effect?(init: () => () => void): void
   logger?: {warn?(message: string): void}
 }
 export interface WorkspaceRuntime {
   enabled: boolean
+  transport?(session: Session, childId: string, dispatch: unknown, alternate?: string): void
   standard?(agent: Agent): boolean
   usage?(id?: string): unknown
   retain?(session: Session, key: string): void
@@ -104,7 +117,7 @@ export interface Assignment {
   acceptanceLevel?: Level | undefined
   sandboxOverride?: number | undefined
   allowPurge?: boolean
-  optimization?: unknown
+  optimization?: {omit: string[]} | undefined
   context?: {
     protocol: string
     protocolVersion: number
@@ -150,6 +163,8 @@ export interface WorkerInput {
   choices?: string[]
   taskId?: string
   query?: string
+  scope?: string
+  summaryOnly?: boolean
   offset?: number
   line?: number
   evidenceId?: string
@@ -177,7 +192,7 @@ export interface FullOptions {
   schedule: Schedule
   wake(id: string, delay?: number): void
   trees: Map<string, Tree>
-  visible(agent: Agent, listing?: boolean, preview?: boolean): boolean
+  visible(agent: {session: Session}, listing?: boolean, preview?: boolean): boolean
   scopes(paths: string[]): string[]
   cancelTask: ReturnType<typeof createTaskLifecycle>['cancelTask']
   stopTasks: ReturnType<typeof createTaskLifecycle>['stopTasks']
@@ -190,3 +205,21 @@ export interface FullOptions {
   withCwdLock?: Lock
   wakePeers?(cwd: string, tree: Tree): void
 }
+
+interface SkillScope {
+  scope: Agent
+  cwd: string | undefined
+  host: string | undefined
+  signal: AbortSignal
+}
+export interface Skill {
+  name: string
+  provider: string
+  path?: string
+  description?: string
+  whenToUse?: string
+  invocation?: {modelInvocable?: boolean}
+  content?: string
+  resourceBase?: unknown
+}
+export type Decision = {kind: 'enter', messages: import('./workspace-domain.mjs').Message[]} | {kind: 'reject' | 'skip' | 'stop'}

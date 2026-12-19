@@ -43,7 +43,7 @@ export function acceptanceContext(prompt: string) {
   return payload
 }
 
-export function workerProtocol(task: Task, policy: ReturnType<typeof workerPolicy>) {
+export function workerProtocol(task: Partial<Task>, policy: Partial<ReturnType<typeof workerPolicy>>) {
   const research = allowsInventory(task)
   const skills = (research ? ' Request filesystem.read. Call pstack_check({"suite":"inventory"}) first. Use pstack_work inventory query=top/tests for lists, read targeted sources. No shell for counts. Report BLOCKED for missing proof, never claim PASS after rejection.' : '') + ' Need a skill? Ask parent via pstack_work(action="skills", capability="…").'
   if (task.role === 'acceptance' && task.acceptanceLevel === 'L2') return 'L2 read-only. pstack_work details by delivery taskId. Check critical claims via evidenceId. Read only changes/gaps. Run mandatory suites + targeted pstack_check. PASS covers all criteria, no blocked stages. ISSUES names owner. Stop if parked. pstack_work report → pstack_verify → pstack_closeout last.' + skills

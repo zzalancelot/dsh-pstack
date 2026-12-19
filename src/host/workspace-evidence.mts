@@ -30,7 +30,7 @@ function body(session: Session, event: SessionEvent) {
 // Join only continuations that this task actually retrieved. Neither a
 // requested read limit nor an unvisited cached page is evidence.
 const trailer = /\n\[pstack_work (\{"action":"page","pageId":"([0-9a-f-]{36})","offset":(\d+)\})(?:; capped, narrow query)?\]$/
-function records(session: Session, task: Task, only?: Set<number>) {
+function records(session: Session, task: Pick<Task, 'sessionId' | 'eventStart' | 'eventEnd'>, only?: Set<number>) {
   const calls = new Map<string, ReadCall>(), roots = new Map<number, ReadRecord>(), byPage = new Map<string, ReadRecord>()
   for (const e of taskEvents(session, task)) {
     if (e.surfaceOp?.op === 'replace' || session.isOwnSeq?.(e.seq) === false) continue
@@ -92,7 +92,7 @@ function records(session: Session, task: Task, only?: Set<number>) {
   return roots
 }
 
-export function evidenceIndex(session: Session, task: Task) {
+export function evidenceIndex(session: Session, task: Pick<Task, 'sessionId' | 'eventStart' | 'eventEnd'>) {
   if (session?.id !== task.sessionId) return []
   const index: Evidence[] = []
   for (const { seq, call, args, text, pages } of records(session, task).values()) {

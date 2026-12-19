@@ -52,7 +52,7 @@ export function taskType(spec: Spec, fallback?: TaskType): TaskType {
 }
 
 // Only a read-only report may be complete while the product has issues.
-export function reportOnly(task: Task) {
+export function reportOnly(task: Partial<Task>) {
   return task.role !== 'acceptance' && !task.writeScopes?.length &&
     ['test','review','research','diagnosis'].includes(task.taskType ?? '')
 }
@@ -89,7 +89,7 @@ export function workerPolicy(goal: Goal, task: Pick<Task, 'role' | 'parentReadOn
   }
 }
 
-export function allowsInventory(task: Task) {
+export function allowsInventory(task: Partial<Task>) {
   return task.taskType === 'research' && !task.shellRequired && !task.requiredCapabilities?.includes('isolatedShell') &&
     (reportOnly(task) || task.reportsOnly)
 }

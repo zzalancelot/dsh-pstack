@@ -33,10 +33,7 @@ interface Skill {
 export type SettingsContext = { get(key: 'agents'): {get?(id: string): (ModelAgent & ScopedAgent) | undefined} | undefined } & ProjectContext & ConfigContext & ModelContext & {
   get(key: 'webServer'): WebServer | undefined
   get(key: 'skills'): { list(): Promise<Skill[]> } | undefined
-  get(key: 'sessionQuery'): {
-    observeSession(...args: unknown[]): unknown
-    traceSession(...args: unknown[]): unknown
-  } | undefined
+  get(key: 'sessionQuery'): import('./session-usage.mjs').ReadOptions['sessionQuery'] | undefined
   effect(init: () => () => void): void
 }
 

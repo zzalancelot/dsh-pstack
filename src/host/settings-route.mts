@@ -67,7 +67,7 @@ async function capabilityRows(ctx: SettingsContext, { fresh = false } = {}) {
 export function registerConfigRoute(ctx: SettingsContext, settings: Settings, collaboration?: Discussions, runtime?: Runtime, tasks?: Tasks) {
   const webServer = ctx.get('webServer')
   if (webServer === undefined || typeof webServer.register !== 'function') return
-  const usageCache = new Map<string, unknown>()
+  const usageCache: import('./session-usage.mjs').ReadOptions['cache'] = new Map()
 
   const handler = async (req: RouteRequest, res: ServerResponse) => {
     const url = new URL(req.url ?? '/', 'http://dsh.internal')

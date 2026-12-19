@@ -33,7 +33,7 @@ const strings = { type: 'array', items: text }
 const spec = { title: text, prompt: text, criteria: strings, taskType: { type: 'string', enum: taskTypes },
   requiredCapabilities: { type: 'array', items: { type: 'string', enum: ['isolatedShell','remoteInventory'] } } }
 
-function capabilities(cwd: string, registry: Tools, agent: Agent) {
+function capabilities(cwd: string, registry: Tools, agent: {session: Session}) {
   const binary = process.platform === 'darwin' ? '/usr/bin/sandbox-exec' : process.platform === 'linux' ? '/usr/bin/bwrap' : undefined
   let remoteInventory = false
   // Some registries require a fully mounted agent during tool lookup.
@@ -116,7 +116,7 @@ export function createTaskUsage(ctx: WorkspaceContext, signal: AbortSignal) {
   // The coordinator ledger may have stopped before later revisions ran.
   // Read each worker log once per poll and retain only counts for closed tasks.
   const completedUsage = new WeakMap<Task, {end: number | undefined, total: number}>()
-  const usageCaches = new WeakMap<Task, Map<string, {accumulator: { turnSeq: Map<number, number> }}>>()
+  const usageCaches = new WeakMap<Task, import('./session-usage.mjs').ReadOptions['cache']>()
   return async function taskUsage(tree: Tree) {
     const tokens = new Map<string, number>(), groups = new Map<string, Task[]>()
     const query = ctx.get('sessionQuery')
@@ -135,10 +135,10 @@ export function createTaskUsage(ctx: WorkspaceContext, signal: AbortSignal) {
     for (const [sessionId, tasks] of groups) {
       if (!tasks[0]) continue
       const closed = tasks.every(t => !unfinished(t))
-      const cache = usageCaches.get(tasks[0]) ?? new Map<string, {accumulator: { turnSeq: Map<number, number> }}>()
+      const cache = usageCaches.get(tasks[0]) ?? new Map()
       if (!closed) usageCaches.set(tasks[0], cache)
       let usage
-      if (!deadline.aborted && query?.traceSession && query.observeSession) {
+      if (!deadline.aborted && typeof query?.traceSession === 'function' && typeof query.observeSession === 'function') {
         try {
           const request = { sessionQuery: query, sessionId, cache, signal: deadline }
           usage = await collectConversationUsage(request)
@@ -1058,7 +1058,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
     if (task) return { task, goal, readOnly: assignment(session)?.context?.policy?.readOnly }
     return undefined
   }
-  function readResult(exec: TaskExecution, result: {content?: Part[], isError?: boolean}, nativeTask?: Task) {
+  function readResult(exec: TaskExecution, result: {content?: Part[], isError?: boolean}, nativeTask?: Pick<Task, 'eventStart' | 'eventEnd' | 'sessionId'> & {native?: boolean}) {
     const task = nativeTask ?? workerFor(exec.agent.session)?.task
     if (!task || result?.isError || !Array.isArray(result?.content)) return result
     return { ...result, content: result.content.map(p => p.type === 'text' && typeof p.text === 'string'
