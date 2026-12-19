@@ -45,7 +45,7 @@ const schema = await loadSchema()
 export const Config = schema === undefined
   ? undefined
   : schema.object({
-    autoAuthorizeModels: schema.boolean().default(true)
+    autoAuthorizeModels: schema.boolean().default(DEFAULTS.autoAuthorizeModels)
       .description('自动开启宿主子代理选模，并将本插件配置的原生模型加入宿主授权列表；保留已有模型，影响宿主所有会话。关闭后不再自动同步。'),
     aliases: schema
       .string()
@@ -61,17 +61,17 @@ export const Config = schema === undefined
       .description('决策日志路径。长任务与无人值守运行时，模式按这个路径写 decisions.tsv。'),
     collaboration: schema
       .union([schema.const('gated'), schema.const('always'), schema.const('per-task')])
-      .default('gated')
+      .default(DEFAULTS.collaboration)
       .description('多模型协作什么时候启用。gated：本次会话里声明过 /pstack 之后一直有效；per-task：只对声明它的那次任务有效，任务结束即回到普通行为；always：随时可协作。'),
-    exitCompactMinTokens: schema.number().min(0).default(8000)
+    exitCompactMinTokens: schema.number().min(0).default(DEFAULTS.exitCompactMinTokens)
       .description('退出模式时触发原生压缩的历史 Token 门槛，不计系统提示。默认 8000；短对话不付摘要成本。'),
-    humanConfirmation: schema.boolean().default(false).description('讨论结果由用户二次确认；在各方案底部显示选择按钮。'),
-    workerPermissions: schema.union(['strict','inherit','ask'].map(v => schema.const(v))).default('inherit').description('Full 子会话权限策略'),
-    defaultTaskMode: schema.union([schema.const('standard'), schema.const('full')]).default('standard').description('新会话默认模式 standard 或 full'),
+    humanConfirmation: schema.boolean().default(DEFAULTS.humanConfirmation).description('讨论结果由用户二次确认；在各方案底部显示选择按钮。'),
+    workerPermissions: schema.union(['strict','inherit','ask'].map(v => schema.const(v))).default(DEFAULTS.workerPermissions).description('Full 子会话权限策略'),
+    defaultTaskMode: schema.union([schema.const('standard'), schema.const('full')]).default(DEFAULTS.defaultTaskMode).description('新会话默认模式 standard 或 full'),
     stageLimits: schema.object(Object.fromEntries(Object.entries(DEFAULTS.stageLimits)
       .map(([name, value]) => [name, schema.number().min(0).default(value)]))).description('Full 阶段预算和修订上限'),
-    taskConcurrency: schema.number().min(0).max(8).default(0).description('多会话默认不限并发（0），可指定 1–8。'),
-    discussionAgents: schema.number().min(1).max(5).default(3).description('每阶段参与 Agent 的人数上限，整数 1–5，默认 3；工作阶段默认使用上限，独立评审阶段默认 1。'),
+    taskConcurrency: schema.number().min(0).max(8).default(DEFAULTS.taskConcurrency).description('多会话默认不限并发（0），可指定 1–8。'),
+    discussionAgents: schema.number().min(1).max(5).default(DEFAULTS.discussionAgents).description('每阶段参与 Agent 的人数上限，整数 1–5，默认 3；工作阶段默认使用上限，独立评审阶段默认 1。'),
     efforts: schema
       .object(
         Object.fromEntries(
@@ -91,7 +91,7 @@ export const Config = schema === undefined
       .description('多模型任务的模型池。角色只指定单个模型，需要多个模型的任务从这三档里取。'),
     extraClis: schema
       .string()
-      .default('')
+      .default(DEFAULTS.extraClis)
       .description('额外添加的本地 CLI，每行 `id=/绝对路径`。扫描到的和 ACP 配置里的不用写进来。'),
     cliPaths: schema
       .object(
@@ -100,15 +100,15 @@ export const Config = schema === undefined
         ),
       )
       .description('本地 CLI（ACP 后端）的路径修正。填了就以它为准，用来补 PATH 里找不到的 codex / kimi。'),
-    verificationModel: schema.string().default('').description('独立评审使用的 DSH 模型，格式为 provider/model。与评审 CLI 二选一。'),
+    verificationModel: schema.string().default(DEFAULTS.verificationModel).description('独立评审使用的 DSH 模型，格式为 provider/model。与评审 CLI 二选一。'),
     verificationCli: schema
       .string()
-      .default('')
+      .default(DEFAULTS.verificationCli)
       .description('独立评审 CLI。支持 codex 和 cursor，会运行只读评审并核对证据。留空不启用独立 CLI 验证，进程独立不代表厂商一定不同。'),
-    verificationReuse: schema.union([schema.const('reuse'), schema.const('off')]).default('reuse').description('Reuse identical fingerprint-bound reviews with explicit degradation; off always runs a fresh reviewer.'),
-    verificationMaxCommands: schema.number().min(1).max(100).default(4).description('Maximum commands the independent reviewer may run; at least 1 so a zero-budget rubber stamp is impossible.'),
-    verificationEvidenceCharacters: schema.number().min(1).max(240000).default(24000).description('Hard character budget for local reviewer evidence.'),
-    verificationTimeoutSeconds: schema.number().min(30).max(1800).default(600).description('独立评审超时秒数，整数 30–1800，默认 600。超时保留诊断并保持未验证。'),
+    verificationReuse: schema.union([schema.const('reuse'), schema.const('off')]).default(DEFAULTS.verificationReuse).description('Reuse identical fingerprint-bound reviews with explicit degradation; off always runs a fresh reviewer.'),
+    verificationMaxCommands: schema.number().min(1).max(100).default(DEFAULTS.verificationMaxCommands).description('Maximum commands the independent reviewer may run; at least 1 so a zero-budget rubber stamp is impossible.'),
+    verificationEvidenceCharacters: schema.number().min(1).max(240000).default(DEFAULTS.verificationEvidenceCharacters).description('Hard character budget for local reviewer evidence.'),
+    verificationTimeoutSeconds: schema.number().min(30).max(1800).default(DEFAULTS.verificationTimeoutSeconds).description('独立评审超时秒数，整数 30–1800，默认 600。超时保留诊断并保持未验证。'),
     // Only active keys were exposed by the old Object.fromEntries call.
     // Legacy keys stay in normalization and are preserved on write.
     models: schema

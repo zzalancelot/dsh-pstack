@@ -21,7 +21,9 @@ import { registerWorkspaceTasks } from './workspace-tasks.mjs'
 export { Config } from './schema.mjs'
 import { createProvider } from './provider.mjs'
 
-interface PluginContext {
+import type { SettingsContext } from './settings-services.mjs'
+
+type PluginContext = SettingsContext & {
   get(key: string): unknown
   skills: { registerProvider(factory: () => ReturnType<typeof createProvider>): void }
 }

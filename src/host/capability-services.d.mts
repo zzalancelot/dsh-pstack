@@ -1,0 +1,57 @@
+interface Entry { name: string; provider?: string; description?: string }
+export interface Tool extends Entry { parameters?: { properties?: Record<string, unknown> } }
+export interface Event {
+  type: string
+  data: { turn?: number; step?: number; message?: { content?: { type: string; text?: string }[] } }
+}
+export interface Session {
+  id: string
+  header?: { cwd?: string; parentSession?: string }
+  snapshotEvents?(): Event[]
+}
+interface ToolHost {
+  get(name: string, viewer: Agent): Tool | undefined
+  getAll(viewer: Agent): Tool[]
+  include(): () => void
+}
+interface ScopedTools {
+  restrict(selection: { allow: string[] } | { deny: string[] }): () => void
+  selectRoot?(agent: Agent): ToolHost
+  setHosts?(host: ToolHost): () => void
+}
+export interface Agent { session: Session; ctx: { get(key: 'tools'): ScopedTools } }
+export interface Prompt { sections: { name: string; text?: string }[] }
+export interface CapabilityContext {
+  logger?: { warn?(text: string): void }
+  get(key: 'tools'): { getAll?(agent?: Agent): Tool[] } | undefined
+  get(key: 'agents'): { list?(): Agent[] } | undefined
+  get(key: 'skills'): { list?(options: { scope: Agent | undefined; cwd: string; signal: AbortSignal }):
+    Promise<(Entry & { invocation?: { modelInvocable?: boolean }; whenToUse?: string })[]> } | undefined
+  get(key: 'systemPrompt'): { assemble?(options: { scope: Agent | undefined; signal: AbortSignal }): Promise<Prompt> } | undefined
+}
+export interface Job { taskId: string; native?: boolean; mode?: string }
+export interface TaskView {
+  readOnly?: boolean
+  task?: {
+    id: string
+    status: string
+    granted?: boolean
+    role?: string
+    park?: string
+    paused?: boolean
+    writeScopes?: string[]
+    resourcePools?: { name: string; guardTools?: string[] }[]
+    resourceLease?: { resources: { name: string }[] }
+  }
+}
+export interface State {
+  id: string
+  agent: Agent
+  current(): TaskView | undefined
+  job: Job
+  needs: Set<string>
+  known?: Set<string>
+  fallback?: boolean
+  expect?: boolean
+  starting?: boolean
+}

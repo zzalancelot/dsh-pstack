@@ -30,3 +30,6 @@ Phase 0 b2bd951，夹具修复 dd147c0。Phase 1 引入 TS 5.9、esbuild 0.27、
 Phase 1 d51734a。Phase 2 共享身份、会话模式、HTTP 请求响应和冲突错误，原 task-mode 路由复用同一校验。build、typecheck、check 627/644，跳过 17。新增两项边界回归，保留原 35 个文件。
 
 Phase 2 7be49ff，独立检查确认会话校验不变，CLI 解析仅用于格式识别。Phase 3 提取 bootstrap、schema、provider 和原生工具适配。build、typecheck、check 627/644，跳过 17，17 份提示逐字节相同。独立评审确认入口、资源和守卫契约。旧 Schema 对 Object.fromEntries 传入无效的额外参数，保留实际生效字段，旧配置仍由 normalizeConfig 处理。
+
+Phase 3 227c7e4。Phase 4 模型、配置、授权、CLI、能力池及设置路由。提前迁移 settings-persistence 以在保存边界直接检查 ConfigEditor 接口，Schema 默认值引用 DEFAULTS。build、typecheck、check 627/644，跳过 17，原始提示无差异。两处迁移中的 JS 数组补充 JSDoc，避免空数组被推断为 never[]。
+独立评审确认原生授权及配置兼容，发现阶段预算局部更新可能丢失现有值，另行修复。项目快捷动作非 portal 回退问题由回归重现后独立修复 2dd8daf。
