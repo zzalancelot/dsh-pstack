@@ -1,0 +1,30 @@
+// Fresh process per observation, warm filesystem cache, no network or model.
+import { execFileSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+import assert from 'node:assert/strict'
+
+const entry = new URL('../index.js', import.meta.url)
+if (process.argv.includes('--sample')) {
+  const start = performance.now()
+  const { apply } = await import(entry)
+  let provider
+  apply({ get: () => undefined, skills: { registerProvider: factory => { provider = factory() } } }, {})
+  const ready = performance.now()
+  const mode = (await provider.list()).find(entry => entry.name === 'pstack')
+  const first = await provider.get(mode)
+  const loaded = performance.now()
+  const again = await provider.get(mode)
+  const end = performance.now()
+  assert.equal(first.content, again.content)
+  console.log(JSON.stringify({ startMs: ready - start, firstMs: loaded - ready, warmMs: end - loaded,
+    rssKiB: process.resourceUsage().maxRSS }))
+} else {
+  const rows = Array.from({ length: 20 }, () => JSON.parse(execFileSync(process.execPath,
+    [fileURLToPath(import.meta.url), '--sample'], { encoding: 'utf8' })))
+  const report = {}
+  for (const key of Object.keys(rows[0])) {
+    const values = rows.map(row => row[key]).sort((a, b) => a - b)
+    report[key] = [values[0], values[9], values[18], values[19]].map(v => +v.toFixed(3))
+  }
+  console.log(JSON.stringify(report))
+}

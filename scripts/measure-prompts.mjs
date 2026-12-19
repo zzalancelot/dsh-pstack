@@ -79,10 +79,13 @@ async function measure(config, profile) {
       diagnostics, evidence: '.pstack/verification/abc.json', fingerprint: 'a'.repeat(64), cacheKey: 'b'.repeat(64), reused: false }
     samples['receipt' + n] = verify.output.render({}, receipt)[0].text
   }
+  const calls = []
+  const child = { session: worker, inject() {},
+    ctx: { get: name => name === 'tools' ? { restrict: () => () => {} } : undefined } }
   services.sessionController = {
-    create: () => ({ sessionId: worker.id }), resolveAgent: () => ({ agent: { session: worker } }),
+    create: () => { calls.push('create'); return { sessionId: worker.id } }, resolveAgent: () => ({ agent: child }),
     state: ({ sessionId }) => ({ running: sessionId === worker.id, queue: [], pendingInput: [] }), cancel() {}, wait() {},
-    prompt: request => { samples.workerKickoff = request.content[0].text; return { accepted: true } },
+    prompt: request => { calls.push('prompt'); samples.workerKickoff = request.content[0].text; return { accepted: true } },
   }
   const tasks = registerWorkspaceTasks(ctx, settings, runtime)
   await tasks.setEnabled('root', true)
@@ -93,6 +96,7 @@ async function measure(config, profile) {
     await delay(10)
     task = await tasks.get(agent, task.id)
   }
+  if (calls.join(',') !== 'create,prompt') throw new Error('Unexpected worker calls: ' + calls)
   if (task.status !== 'running' || !samples.workerKickoff) throw new Error(task.error || 'Worker did not start')
 }
 try {
