@@ -1,5 +1,5 @@
 import { isRecord } from '../../shared/contracts.mjs'
-import { responseBody } from '../http'
+import { fetchBody } from '../http'
 import { BASE, h, React } from '../host'
 import { S } from '../styles'
 import type { Settings, Draft, CliCheck, CliStatus, Cli, Editable, Change } from './types'
@@ -74,14 +74,17 @@ export function cliConfiguration({
     cliProbe.requests.set(id, controller)
     setCliChecks((previous) => ({ ...previous, [id]: { path, status: 'checking' } }))
     try {
-      const response = await fetch(`${BASE}/cli-check`, {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ id, path }),
-        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]),
-      })
-      const data = await responseBody(response)
+      const { response, data } = await fetchBody(
+        `${BASE}/cli-check`,
+        {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ id, path }),
+          signal: controller.signal,
+        },
+        8000,
+      )
       if (
         !response.ok ||
         data.ok !== true ||

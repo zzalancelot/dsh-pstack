@@ -62,6 +62,28 @@ var pstack = (() => {
   function optionalStrings(value, names) {
     return names.every((name) => value[name] === void 0 || typeof value[name] === "string");
   }
+  async function fetchBody(url, options, timeout) {
+    const controller = new AbortController();
+    const parent = options.signal;
+    const timer = setTimeout(() => {
+      controller.abort(Object.assign(new Error("请求超时"), { name: "TimeoutError" }));
+    }, timeout);
+    const cancel = () => {
+      clearTimeout(timer);
+      controller.abort(parent?.reason);
+    };
+    if (parent?.aborted) cancel();
+    else parent?.addEventListener("abort", cancel, { once: true });
+    try {
+      const response = await fetch(url, { ...options, signal: controller.signal });
+      const data = await responseBody(response);
+      if (controller.signal.aborted) throw controller.signal.reason;
+      return { response, data };
+    } finally {
+      clearTimeout(timer);
+      parent?.removeEventListener("abort", cancel);
+    }
+  }
 
   // src/client/host.ts
   var React = hostRequire("react");
@@ -323,13 +345,15 @@ var pstack = (() => {
       const poll = () => {
         const revision = updates.revision;
         const issued = ++updates.pollIssued;
-        return fetch(`${API_BASE}/mode?session=${encodeURIComponent(session)}`, {
-          credentials: "same-origin",
-          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(4e3)])
-        }).then((response) => {
-          if (response.ok === false) throw new Error("模式状态读取失败");
-          return responseBody(response);
-        }).then((data) => {
+        return fetchBody(
+          `${API_BASE}/mode?session=${encodeURIComponent(session)}`,
+          {
+            credentials: "same-origin",
+            signal: controller.signal
+          },
+          4e3
+        ).then(({ response, data }) => {
+          if (response.ok === false) return;
           if (!alive || issued <= updates.pollBlockedThrough || issued <= updates.pollAccepted) return;
           if (data.ok === false || data.execution != null && !isExecution(data.execution)) return;
           const goalStatus = isGoalStatus(data.goalStatus) ? data.goalStatus : void 0;
@@ -714,14 +738,17 @@ var pstack = (() => {
       cliProbe.requests.set(id, controller);
       setCliChecks((previous) => ({ ...previous, [id]: { path, status: "checking" } }));
       try {
-        const response = await fetch(`${API_BASE}/cli-check`, {
-          method: "POST",
-          credentials: "same-origin",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ id, path }),
-          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8e3)])
-        });
-        const data = await responseBody(response);
+        const { response, data } = await fetchBody(
+          `${API_BASE}/cli-check`,
+          {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ id, path }),
+            signal: controller.signal
+          },
+          8e3
+        );
         if (!response.ok || data.ok !== true || !isRecord(data.cli) || data.cli.id !== id || data.cli?.path !== path || typeof data.cli.available !== "boolean")
           throw new Error("CLI check failed");
         const { available, reviewSupported } = data.cli;
@@ -967,6 +994,7 @@ var pstack = (() => {
     inventory,
     catalogue,
     effortsFor,
+    suggestion,
     suggesting,
     setSuggesting,
     setSave
@@ -1060,29 +1088,39 @@ var pstack = (() => {
             title: "由当前默认模型综合全部已配置模型与 CLI，填写模型分工、推理等级、模型池和验证 CLI，不保存",
             disabled: suggesting,
             onClick: async () => {
+              if (suggestion.controller) return;
+              const controller = new AbortController();
+              suggestion.controller = controller;
               setSuggesting(true);
               try {
-                const response = await fetch(`${API_BASE}/recommend`, {
-                  method: "POST",
-                  credentials: "same-origin",
-                  signal: AbortSignal.timeout(12e4)
-                });
-                const data = await responseBody(response);
+                const { response, data } = await fetchBody(
+                  `${API_BASE}/recommend`,
+                  {
+                    method: "POST",
+                    credentials: "same-origin",
+                    signal: controller.signal
+                  },
+                  12e4
+                );
+                if (controller.signal.aborted) return;
                 if (!response.ok || data?.ok !== true || !hasModelFields(data.recommendation)) {
                   throw new Error(data?.reason ?? `HTTP ${response.status}`);
                 }
                 const plan = data.recommendation;
-                setDraft((previous) => ({
-                  ...previous,
-                  models: { ...previous.models, ...plan.models ?? {} },
-                  efforts: { ...previous.efforts, ...plan.efforts ?? {} },
-                  pools: { ...previous.pools, ...plan.pools ?? {} },
-                  ...!previous.verificationModel && typeof plan.verificationCli === "string" ? { verificationCli: plan.verificationCli } : {}
-                }));
+                setDraft(
+                  (previous) => previous !== draft ? previous : {
+                    ...previous,
+                    models: { ...previous.models, ...plan.models ?? {} },
+                    efforts: { ...previous.efforts, ...plan.efforts ?? {} },
+                    pools: { ...previous.pools, ...plan.pools ?? {} },
+                    ...!previous.verificationModel && typeof plan.verificationCli === "string" ? { verificationCli: plan.verificationCli } : {}
+                  }
+                );
                 setSave("idle");
               } catch (error) {
-                setSave(`error:评估失败 ${String(errorMessage(error))}`);
+                if (!controller.signal.aborted) setSave(`error:评估失败 ${String(errorMessage(error))}`);
               } finally {
+                suggestion.controller = null;
                 setSuggesting(false);
               }
             }
@@ -1714,10 +1752,12 @@ var pstack = (() => {
       }
     }
     const [suggesting, setSuggesting] = React.useState(false);
+    const [suggestion] = React.useState({ controller: null });
     const [poolDialog, setPoolDialog] = React.useState(null);
     const [health, setHealth] = React.useState({ key: "", checking: false, result: null, error: "" });
     const [baseline, setBaseline] = React.useState(null);
     const [reload, setReload] = React.useState(0);
+    React.useEffect(() => () => suggestion.controller?.abort(), [draft, reload]);
     const [recovery, setRecovery] = React.useState("");
     const [pending] = React.useState(() => ({ saving: false }));
     const dirty = baseline !== null && JSON.stringify(draft) !== JSON.stringify(baseline.draft);
@@ -1764,6 +1804,7 @@ var pstack = (() => {
         if (!alive) return;
         setState({ ...data, status: "ready" });
         setReplacements({});
+        setEffortCache({});
         writeGate(data.config?.collaboration ?? "gated");
         const initial = settingsDraft(data.config);
         const restored = readDraft();
@@ -1783,6 +1824,31 @@ var pstack = (() => {
         alive = false;
       };
     }, [reload]);
+    const picked = poolDialog && picker[poolDialog.key];
+    const routes = new Set(Object.values(draft.models));
+    if (picked?.provider && picked.model) routes.add(picked.provider + "/" + picked.model);
+    React.useEffect(() => {
+      if (view === "summary" || state.status !== "ready") return;
+      const controller = new AbortController();
+      for (const route2 of routes) {
+        if (!route2.includes("/") || route2.startsWith("cli:") || state.annotations?.[route2]?.efforts?.length || effortCache[route2] !== void 0)
+          continue;
+        void fetchBody(
+          `${API_BASE}/efforts?route=${encodeURIComponent(route2)}`,
+          {
+            credentials: "same-origin",
+            signal: controller.signal
+          },
+          8e3
+        ).then(({ response, data }) => {
+          if (controller.signal.aborted) return;
+          const efforts = response.ok && data.ok === true && strings(data.efforts) ? data.efforts : [];
+          setEffortCache((cache) => ({ ...cache, [route2]: efforts }));
+        }).catch(() => {
+        });
+      }
+      return () => controller.abort();
+    }, [state, view, JSON.stringify([...routes])]);
     if (view === "summary") {
       const mapped = Object.entries(draft.models).filter(([, value]) => value && value !== "inherit");
       return /* @__PURE__ */ React.createElement("span", { style: S.muted }, mapped.length === 0 ? "跟随会话模型" : `已配置 ${mapped.length} 个角色`);
@@ -1800,12 +1866,7 @@ var pstack = (() => {
       if (route2 === null || route2 === "") return [];
       const annotated = annotations[route2]?.efforts;
       if (Array.isArray(annotated) && annotated.length > 0) return annotated;
-      if (effortCache[route2] !== void 0) return effortCache[route2];
-      setEffortCache((cache) => ({ ...cache, [route2]: [] }));
-      fetch(`${API_BASE}/efforts?route=${encodeURIComponent(route2)}`, { credentials: "same-origin" }).then((r) => responseBody(r)).then(
-        (data) => setEffortCache((cache) => ({ ...cache, [route2]: strings(data?.efforts) ? data.efforts : [] }))
-      ).catch(() => setEffortCache((cache) => ({ ...cache, [route2]: [] })));
-      return [];
+      return effortCache[route2] ?? [];
     };
     const healthInput = {
       models: draft.models,
@@ -1874,7 +1935,7 @@ var pstack = (() => {
       "div",
       { className: "pstack-settings-grid", style: S.grid },
       /* @__PURE__ */ React.createElement("style", null, MODEL_NAME_CSS),
-      ...modelRoles({ ...modelProps, effortsFor, suggesting, setSuggesting, setSave }),
+      ...modelRoles({ ...modelProps, effortsFor, suggesting, setSuggesting, setSave, suggestion }),
       ...modelPools({ ...modelProps, picker, setPicker, poolDialog, setPoolDialog, effortsFor }),
       ...independentReview({ ...editor, inventory, nativeRoutes }),
       ...collaborationSettings(editor),
@@ -1955,6 +2016,7 @@ var pstack = (() => {
               window.localStorage.removeItem(SETTINGS_DRAFT_KEY);
             } catch {
             }
+            suggestion.controller?.abort();
             setState({ status: "loading" });
             setSave("idle");
             setReload((value) => value + 1);
@@ -2103,7 +2165,7 @@ var pstack = (() => {
           verification: [],
           closeout: []
         };
-        item.calls += row.calls;
+        item.calls += row.calls ?? 0;
         item.retries += row.retries;
         item.tokens = add(item.tokens, row.tokens);
         for (const skill of row.skills) item.skills.add(skill);
@@ -2373,16 +2435,54 @@ var pstack = (() => {
   }
 
   // src/client/tasks.tsx
+  function optionalCounts(data, names) {
+    return names.every(
+      (key) => data[key] === void 0 || Number.isSafeInteger(data[key]) && Number(data[key]) >= 0
+    );
+  }
+  function validFailure(value) {
+    return isRecord(value) && typeof value.reason === "string" && (value.criteria === void 0 || strings(value.criteria)) && (value.gaps === void 0 || Array.isArray(value.gaps) && value.gaps.every(
+      (row) => isRecord(row) && typeof row.path === "string" && Number.isSafeInteger(row.from) && Number.isSafeInteger(row.to)
+    ));
+  }
+  function validUsage(value) {
+    return isRecord(value) && optionalCounts(value, ["total"]) && (value.incomplete === void 0 || typeof value.incomplete === "boolean") && (value.buckets === void 0 || isRecord(value.buckets) && optionalCounts(value.buckets, ["intake"]));
+  }
+  function validStageUsage(value) {
+    return isRecord(value) && Number.isSafeInteger(value.rounds) && optionalCounts(value, [
+      "models",
+      "tools",
+      "inputTokens",
+      "cacheReadTokens",
+      "cacheWriteTokens",
+      "outputTokens"
+    ]);
+  }
   function isGoal(goal) {
-    if (!isRecord(goal) || typeof goal.id !== "string" || !Number.isSafeInteger(goal.revision) || typeof goal.title !== "string" || typeof goal.status !== "string" || !strings(goal.criteria))
+    if (!isRecord(goal) || typeof goal.id !== "string" || !Number.isSafeInteger(goal.revision) || typeof goal.title !== "string" || typeof goal.status !== "string" || !optionalStrings(goal, ["sessionId", "original", "acceptanceLevel", "productVerdict"]) || goal.acceptanceLevel !== void 0 && goal.acceptanceLevel !== "L1" && goal.acceptanceLevel !== "L2" && goal.acceptanceLevel !== "L3" || !optionalCounts(goal, ["createdAt", "updatedAt"]) || goal.l1Failure !== void 0 && !validFailure(goal.l1Failure) || goal.usage !== void 0 && !validUsage(goal.usage) || !strings(goal.criteria))
       return false;
     if (!Array.isArray(goal.approvals) || !goal.approvals.every(
-      (approval) => isRecord(approval) && typeof approval.id === "string" && typeof approval.question === "string" && typeof approval.status === "string" && (approval.authority === void 0 || approval.authority === "user" || approval.authority === "parent") && strings(approval.taskIds)
+      (approval) => isRecord(approval) && typeof approval.id === "string" && typeof approval.question === "string" && typeof approval.status === "string" && typeof approval.kind === "string" && optionalStrings(approval, ["answer"]) && (approval.dismissed === void 0 || typeof approval.dismissed === "boolean") && (approval.authority === void 0 || approval.authority === "user" || approval.authority === "parent") && strings(approval.taskIds)
     ))
       return false;
     return Array.isArray(goal.tasks) && goal.tasks.every(
-      (task) => isRecord(task) && typeof task.id === "string" && typeof task.status === "string" && strings(task.writeScopes) && optionalStrings(task, ["title", "plan", "progress", "error"]) && (task.blockers == null || strings(task.blockers)) && (task.capabilities == null || isRecord(task.capabilities) && (task.capabilities.manifests == null || strings(task.capabilities.manifests))) && (task.checks == null || Array.isArray(task.checks) && task.checks.every(isRecord)) && (task.report == null || isRecord(task.report) && (task.report.stages == null || Array.isArray(task.report.stages) && task.report.stages.every(
-        (stage) => isRecord(stage) && typeof stage.name === "string" && typeof stage.evidence === "string"
+      (task) => isRecord(task) && typeof task.id === "string" && typeof task.status === "string" && strings(task.writeScopes) && typeof task.title === "string" && optionalStrings(task, [
+        "mode",
+        "sessionId",
+        "phase",
+        "role",
+        "plan",
+        "progress",
+        "error",
+        "retriedBy",
+        "outcome",
+        "verificationId"
+      ]) && optionalCounts(task, ["revision", "tokens", "priorRounds", "roundLimit"]) && (task.paused === void 0 || typeof task.paused === "boolean") && (task.stageUsage === void 0 || validStageUsage(task.stageUsage)) && (task.recovery === void 0 || isRecord(task.recovery) && Number.isSafeInteger(task.recovery.remaining)) && (task.remoteDiscovery === void 0 || isRecord(task.remoteDiscovery) && typeof task.remoteDiscovery.status === "string" && ["discovered", "workspaces", "unavailable", "no-online-host", "workspace-lookup-failed"].includes(
+        task.remoteDiscovery.status
+      )) && (task.taskType === void 0 || typeof task.taskType === "string" && ["development", "test", "review", "research", "diagnosis"].includes(task.taskType)) && (task.blockers == null || strings(task.blockers)) && (task.capabilities == null || isRecord(task.capabilities) && typeof task.capabilities.isolatedShell === "boolean" && (task.capabilities.remoteInventory === void 0 || typeof task.capabilities.remoteInventory === "boolean") && (task.capabilities.manifests == null || strings(task.capabilities.manifests))) && (task.checks == null || Array.isArray(task.checks) && task.checks.every(
+        (check) => isRecord(check) && typeof check.suite === "string" && typeof check.passed === "boolean"
+      )) && (task.report == null || isRecord(task.report) && (task.report.stages == null || Array.isArray(task.report.stages) && task.report.stages.every(
+        (stage) => isRecord(stage) && (stage.verdict === "PASS" || stage.verdict === "ISSUES" || stage.verdict === "BLOCKED") && typeof stage.name === "string" && typeof stage.evidence === "string"
       )))
     );
   }
@@ -2417,7 +2517,10 @@ var pstack = (() => {
       headers: { "content-type": "application/json", "x-pstack-action": "task-center" },
       body: JSON.stringify({ session, action, ...fields })
     });
-    if (!res.ok) throw new Error((await responseBody(res)).reason || "操作失败");
+    const data = await responseBody(res);
+    if (!res.ok || data.ok === false) throw new Error(data.reason || "操作失败");
+    const confirmed = action === "stop-all" ? strings(data.paused) : action === "reopen" ? data.pending === true : data.goalId === fields?.goalId && typeof data.status === "string" && !!data.status;
+    if (!confirmed) throw new Error("操作结果未确认，请核对任务状态。");
   }
   var stopStates = /* @__PURE__ */ new Map();
   var stopListeners = /* @__PURE__ */ new Set();
@@ -2482,12 +2585,15 @@ var pstack = (() => {
       let timer;
       async function load() {
         try {
-          const res = await fetch(API_BASE + "/goals?session=" + encodeURIComponent(session), {
-            cache: "no-store",
-            signal: abort.signal
-          });
-          const data = await responseBody(res);
-          if (!res.ok || !Array.isArray(data.goals) || !data.goals.every(isGoal))
+          const { response: res, data } = await fetchBody(
+            API_BASE + "/goals?session=" + encodeURIComponent(session),
+            {
+              cache: "no-store",
+              signal: abort.signal
+            },
+            1e4
+          );
+          if (!res.ok || data.ok === false || !Array.isArray(data.goals) || !data.goals.every(isGoal))
             throw new Error(data?.reason || "任务列表不完整");
           if (!abort.signal.aborted) {
             setGoals(data.goals);
@@ -2570,17 +2676,17 @@ var pstack = (() => {
       const action = (name) => act(goal, name, { taskId: t.id });
       const live = !["failed", "completed", "cancelled"].includes(t.status);
       const awaiting = live && goal.approvals.some((a) => a.status === "pending" && a.taskIds.includes(t.id));
-      return /* @__PURE__ */ React.createElement("details", { key: t.id, style: { marginTop: 6 } }, /* @__PURE__ */ React.createElement("summary", { style: { cursor: "pointer" } }, t.id + (t.title === goal.title ? "" : " · " + t.title) + " · " + t.mode + " · " + (awaiting ? goalLabels.approval : live && t.paused ? "已暂停" : {
+      return /* @__PURE__ */ React.createElement("details", { key: t.id, style: { marginTop: 6 } }, /* @__PURE__ */ React.createElement("summary", { style: { cursor: "pointer" } }, t.id + (t.title === goal.title ? "" : " · " + t.title) + " · " + (t.mode ?? "—") + " · " + (awaiting ? goalLabels.approval : live && t.paused ? "已暂停" : {
         partial: "部分完成",
         issues: t.status === "completed" ? "已完成 · 发现问题" : "执行失败 · 发现问题",
         failed: "执行失败"
-      }[t.outcome ?? ""] || goalLabels[t.status] || goalLabels[t.phase] || t.status)), /* @__PURE__ */ React.createElement("div", { style: S.muted }, t.plan, " ", t.progress || "", " ", t.error || ""), t.role === "acceptance" && /* @__PURE__ */ React.createElement("div", null, t.sessionId && t.sessionId === goal.sessionId ? "同会话只读验收" : "独立验收"), t.report?.stages?.map((stage) => /* @__PURE__ */ React.createElement("div", { key: stage.name, style: S.muted }, stage.name, " · ", { PASS: "通过", BLOCKED: "未完成", ISSUES: "发现问题" }[stage.verdict], " · ", stage.evidence)), t.remoteDiscovery && /* @__PURE__ */ React.createElement("div", { style: S.muted }, "远程查询 · ", {
+      }[t.outcome ?? ""] || goalLabels[t.status] || goalLabels[t.phase ?? ""] || t.status)), /* @__PURE__ */ React.createElement("div", { style: S.muted }, t.plan, " ", t.progress || "", " ", t.error || ""), t.role === "acceptance" && /* @__PURE__ */ React.createElement("div", null, t.sessionId && t.sessionId === goal.sessionId ? "同会话只读验收" : "独立验收"), t.report?.stages?.map((stage) => /* @__PURE__ */ React.createElement("div", { key: stage.name, style: S.muted }, stage.name, " · ", { PASS: "通过", BLOCKED: "未完成", ISSUES: "发现问题" }[stage.verdict], " · ", stage.evidence)), t.remoteDiscovery && /* @__PURE__ */ React.createElement("div", { style: S.muted }, "远程查询 · ", {
         discovered: "已发现主机",
         workspaces: "已查询工作区",
         unavailable: "查询失败",
         "no-online-host": "无在线主机",
         "workspace-lookup-failed": "工作区查询失败"
-      }[t.remoteDiscovery.status]), t.taskType && /* @__PURE__ */ React.createElement("div", { style: S.muted }, "任务类型 · ", { development: "开发", test: "测试", review: "审查", research: "调研", diagnosis: "排查" }[t.taskType]), t.capabilities && /* @__PURE__ */ React.createElement("div", { style: S.muted }, "隔离执行 ", t.capabilities.isolatedShell ? "已检测到" : "不可用", " · 远程主机列表 ", t.capabilities.remoteInventory ? "已注册" : "未检测到", " · ", t.capabilities.manifests?.join("、") || "未识别项目入口", "（权限以宿主为准）"), /* @__PURE__ */ React.createElement("div", null, "写入范围 ", t.writeScopes.join(", ") || "无", t.blockers?.length ? " 等待 " + t.blockers.join(", ") : ""), /* @__PURE__ */ React.createElement("div", null, "测试 ", (t.checks || []).map((c) => c.suite + (c.passed ? " ✓" : " ×")).join(" · "), " · ", t.tokens != null ? runCount(t.tokens) + " Tokens" : live ? "用量统计中" : "未记录用量"), t.stageUsage && /* @__PURE__ */ React.createElement("div", { style: S.muted }, t.role === "acceptance" ? "验收 " + ((t.priorRounds ?? 0) + (t.stageUsage.rounds ?? 0)) + "/" + (t.roundLimit || "不限") + " 轮 · " : "", "模型 ", t.stageUsage.models, " 次 · 工具 ", t.stageUsage.tools, " 次", t.stageUsage.inputTokens != null && " · 非缓存输入 " + runCount(t.stageUsage.inputTokens) + " · 缓存读取 " + runCount(t.stageUsage.cacheReadTokens) + " · 缓存写入 " + runCount(t.stageUsage.cacheWriteTokens) + " · 输出 " + runCount(t.stageUsage.outputTokens)), t.sessionId && t.sessionId !== goal.sessionId && (workspace?.openSession ? button("打开会话", () => workspace?.openSession(t.sessionId)) : t.sessionId), live && button(t.paused ? "恢复" : "暂停", () => action(t.paused ? "resume" : "pause")), live && button("取消", () => action("cancel")), !old && (t.recovery?.remaining ?? 0) > 0 && button("重试", () => action("retry")), /* @__PURE__ */ React.createElement("details", null, /* @__PURE__ */ React.createElement("summary", null, "资源与验证证据"), /* @__PURE__ */ React.createElement("pre", { style: { whiteSpace: "pre-wrap", fontSize: 11 } }, JSON.stringify(
+      }[t.remoteDiscovery.status]), t.taskType && /* @__PURE__ */ React.createElement("div", { style: S.muted }, "任务类型 · ", { development: "开发", test: "测试", review: "审查", research: "调研", diagnosis: "排查" }[t.taskType]), t.capabilities && /* @__PURE__ */ React.createElement("div", { style: S.muted }, "隔离执行 ", t.capabilities.isolatedShell ? "已检测到" : "不可用", " · 远程主机列表 ", t.capabilities.remoteInventory ? "已注册" : "未检测到", " · ", t.capabilities.manifests?.join("、") || "未识别项目入口", "（权限以宿主为准）"), /* @__PURE__ */ React.createElement("div", null, "写入范围 ", t.writeScopes.join(", ") || "无", t.blockers?.length ? " 等待 " + t.blockers.join(", ") : ""), /* @__PURE__ */ React.createElement("div", null, "测试 ", (t.checks || []).map((c) => c.suite + (c.passed ? " ✓" : " ×")).join(" · "), " · ", t.tokens != null ? runCount(t.tokens) + " Tokens" : live ? "用量统计中" : "未记录用量"), t.stageUsage && /* @__PURE__ */ React.createElement("div", { style: S.muted }, t.role === "acceptance" ? "验收 " + ((t.priorRounds ?? 0) + (t.stageUsage.rounds ?? 0)) + "/" + (t.roundLimit || "不限") + " 轮 · " : "", "模型 ", t.stageUsage.models, " 次 · 工具 ", t.stageUsage.tools, " 次", t.stageUsage.inputTokens != null && " · 非缓存输入 " + runCount(t.stageUsage.inputTokens) + " · 缓存读取 " + runCount(t.stageUsage.cacheReadTokens) + " · 缓存写入 " + runCount(t.stageUsage.cacheWriteTokens) + " · 输出 " + runCount(t.stageUsage.outputTokens)), t.sessionId && t.sessionId !== goal.sessionId && (workspace?.openSession ? button("打开会话", () => t.sessionId && workspace?.openSession(t.sessionId)) : t.sessionId), live && button(t.paused ? "恢复" : "暂停", () => action(t.paused ? "resume" : "pause")), live && button("取消", () => action("cancel")), !old && (t.recovery?.remaining ?? 0) > 0 && button("重试", () => action("retry")), /* @__PURE__ */ React.createElement("details", null, /* @__PURE__ */ React.createElement("summary", null, "资源与验证证据"), /* @__PURE__ */ React.createElement("pre", { style: { whiteSpace: "pre-wrap", fontSize: 11 } }, JSON.stringify(
         {
           resource: t.resource,
           interfaces: t.interfaces,
@@ -2617,7 +2723,7 @@ var pstack = (() => {
           "article",
           { key: g.id, style: { borderTop: "1px solid #8884", marginTop: 10, paddingTop: 8 } },
           /* @__PURE__ */ React.createElement("strong", null, g.id + " · " + g.title + " · " + (g.acceptanceLevel ? { L1: "L1 自检与程序校验", L2: "L2 重点验收", L3: "L3 严格验收" }[g.acceptanceLevel] + " · " : "") + (g.status === "verified" && g.productVerdict === "PARTIAL" ? "报告已验收 · 部分完成" : g.status === "verified" && g.productVerdict === "ISSUES" ? "报告已验收 · 发现问题" : goalLabels[g.status] || g.status)),
-          g.sessionId && /* @__PURE__ */ React.createElement("div", { style: S.muted, title: g.sessionId }, workspace?.openSession ? button("打开会话", () => workspace?.openSession(g.sessionId)) : g.sessionId),
+          g.sessionId && /* @__PURE__ */ React.createElement("div", { style: S.muted, title: g.sessionId }, workspace?.openSession ? button("打开会话", () => g.sessionId && workspace?.openSession(g.sessionId)) : g.sessionId),
           ...g.approvals.filter((a) => a.status === "pending").map((a) => question(g, a)),
           ...turns(g),
           h(
@@ -2634,7 +2740,7 @@ var pstack = (() => {
             ),
             /* @__PURE__ */ React.createElement("div", null, g.original),
             /* @__PURE__ */ React.createElement("div", null, g.criteria.join(" · ")),
-            /* @__PURE__ */ React.createElement("div", null, "接单 " + runCount(g.usage?.buckets?.intake) + " · 合计 " + runCount(g.usage?.total) + " Tokens" + (g.usage?.incomplete ? "（部分记录）" : "") + " · " + Math.round((g.updatedAt - g.createdAt) / 1e3) + " 秒"),
+            /* @__PURE__ */ React.createElement("div", null, "接单 " + runCount(g.usage?.buckets?.intake) + " · 合计 " + runCount(g.usage?.total) + " Tokens" + (g.usage?.incomplete ? "（部分记录）" : "") + " · " + (g.updatedAt != null && g.createdAt != null ? Math.round((g.updatedAt - g.createdAt) / 1e3) : "—") + " 秒"),
             ...g.approvals.map((a) => /* @__PURE__ */ React.createElement("div", { key: a.id }, a.question + " · " + (a.answer || a.status))),
             g.status !== "cancelled" && h(
               "div",
@@ -2840,17 +2946,22 @@ var pstack = (() => {
       setSave({ pending: true, visual: target, session: props.sessionId });
       try {
         if (taskModeAvailable === false) throw new Error("Task mode unavailable");
-        const response = await fetch(`${API_BASE}/task-mode`, {
-          method: "POST",
-          credentials: "same-origin",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ session: props.sessionId, enabled: target }),
-          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8e3)])
-        });
-        const data = await response.json();
+        const { response, data } = await fetchBody(
+          `${API_BASE}/task-mode`,
+          {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ session: props.sessionId, enabled: target }),
+            signal: controller.signal
+          },
+          8e3
+        );
         if (!response.ok || !isTaskModeResponse(data) || data.session !== props.sessionId) {
           throw Object.assign(
-            new Error(isRecord(data) ? String(data.reason ?? data.error ?? "保存失败，请重试") : "保存失败，请重试"),
+            new Error(
+              isRecord(data) ? String(data.reason ?? data.error ?? "保存失败，请重试") : "保存失败，请重试"
+            ),
             { lockedError: response.status === 409 }
           );
         }
@@ -3377,12 +3488,13 @@ var pstack = (() => {
       const poll = async () => {
         let done = false;
         try {
-          const response = await fetch(
+          const { response, data } = await fetchBody(
             `${API_BASE}/collaboration?session=${encodeURIComponent(session)}&group=${encodeURIComponent(groupId)}`,
             {
               credentials: "same-origin",
-              signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5e3)])
-            }
+              signal: controller.signal
+            },
+            5e3
           );
           if (passive && response.status === 404) {
             done = ++misses >= 3;
@@ -3392,7 +3504,6 @@ var pstack = (() => {
             throw new Error(
               response.status === 404 ? "等待协作记录，尚未读取到参与者。" : "暂时无法读取协作进度，正在重试。"
             );
-          const data = await responseBody(response);
           const group2 = data.group;
           if (data.ok !== true || !isGroup(group2, groupId)) throw new Error("协作记录暂不可用，正在重试。");
           if (!alive) return;
@@ -3684,12 +3795,14 @@ var pstack = (() => {
     const load = async () => {
       if (!store.running || store.generation !== generation) return;
       try {
-        const signal = typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(1e4) : void 0;
-        const response = await fetch(`${API_BASE}/usage?session=${encodeURIComponent(sessionId)}`, {
-          credentials: "same-origin",
-          signal: signal ? AbortSignal.any([signal, store.controller.signal]) : store.controller.signal
-        });
-        const body = await responseBody(response);
+        const { response, data: body } = await fetchBody(
+          `${API_BASE}/usage?session=${encodeURIComponent(sessionId)}`,
+          {
+            credentials: "same-origin",
+            signal: store.controller.signal
+          },
+          1e4
+        );
         if (!store.running || store.generation !== generation) return;
         if (response.ok && isUsage(body) && body.sessionId === sessionId) {
           store.data = { ...body, sourceSessionId: sessionId };
@@ -4534,12 +4647,15 @@ var pstack = (() => {
         inFlight = true;
         if (initial) setState({ sessionId, status: "loading", actions: [] });
         try {
-          const response = await fetch(`${API_BASE}/actions?session=${encodeURIComponent(sessionId)}`, {
-            credentials: "same-origin",
-            cache: "no-store",
-            signal: AbortSignal.any([controller.signal, AbortSignal.timeout(1e4)])
-          });
-          const data = await responseBody(response);
+          const { response, data } = await fetchBody(
+            `${API_BASE}/actions?session=${encodeURIComponent(sessionId)}`,
+            {
+              credentials: "same-origin",
+              cache: "no-store",
+              signal: controller.signal
+            },
+            1e4
+          );
           if (!response.ok || data?.ok !== true) throw new Error(data?.reason || `HTTP ${response.status}`);
           if (!alive) return;
           setState({

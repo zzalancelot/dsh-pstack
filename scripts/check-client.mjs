@@ -159,13 +159,18 @@ function loadClient({ gate = 'gated', host = {}, notes = new Map(), withEffect =
       }
       if (String(url).includes('/mode?') && host.modeResponse) return host.modeResponse()
       if (String(url).includes('/goals?')) {
+        if (host.hangGoals) return new Promise((_, reject) => {
+          options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true })
+        })
         if (host.rejectGoals) return { ok: false, status: 503, json: async () => ({ reason: 'transient goals failure' }) }
         return { ok: true, json: async () => ({ goals: host.goals ?? [] }) }
       }
       if (String(url).endsWith('/goals')) {
         host.lastDecision = { ...JSON.parse(options.body), via: options.headers['x-pstack-action'] }
         if (host.rejectGoalAction) return { ok: false, status: 409, json: async () => ({ reason: 'goal action failed' }) }
-        return { ok: true }
+        const { action, goalId } = host.lastDecision
+        return { ok: true, json: async () => host.goalResponse ?? (action === 'stop-all' ? { paused: [] }
+          : action === 'reopen' ? { pending: true } : { goalId, status: 'updated' }) }
       }
       if (String(url).endsWith('/task-mode')) {
         const request = JSON.parse(options.body)
@@ -196,7 +201,12 @@ function loadClient({ gate = 'gated', host = {}, notes = new Map(), withEffect =
         if (host.optimizeResponse) return host.optimizeResponse(url, options)
         return { ok: true, json: async () => ({ ok: true, route: 'pool/strong', count: 4 }) }
       }
+      if (String(url).includes('/efforts?') && host.effortCalls) {
+        host.effortCalls.push(String(url))
+        return { ok: true, json: async () => ({ ok: true, efforts: ['high'] }) }
+      }
       if (String(url).endsWith('/recommend')) {
+        await host.recommendWait?.()
         host.recommendCalls = [...(host.recommendCalls ?? []), { method: options?.method, credentials: options?.credentials }]
         if (host.rejectRecommend) return { ok: false, status: 502, json: async () => ({ ok: false, reason: 'model unavailable' }) }
         return { ok: true, status: 200, json: async () => ({ ok: true, recommendation: JSON.parse(JSON.stringify(host.recommendation ?? {})) }) }
@@ -254,7 +264,7 @@ function loadClient({ gate = 'gated', host = {}, notes = new Map(), withEffect =
         }
         : { ...(host.payload ?? PAYLOAD), revision: '0'.repeat(64), ...(host.saveError && options?.method === 'POST' ? { ok: false, reason: host.saveError } : {}) }),
     }) },
-    AbortSignal,
+    AbortSignal: host.legacyAbort ? { timeout: AbortSignal.timeout } : AbortSignal,
     AbortController,
     ResizeObserver: class {
       constructor(callback) { this.callback = callback; observers.push(this) }
@@ -587,7 +597,7 @@ for (const noPortal of [false, true]) {
 // fetch failure keeps the last ready pills, and a successful empty list
 // clears them.
 {
-  const host = { actions: [], actionIssues: [] }
+  const host = { actions: [], actionIssues: [], legacyAbort: true }
   const instance = loadClient({ host })
   const component = instance.seats['project-actions']
   const props = { sessionId: 'fixture' }
@@ -722,7 +732,7 @@ for (const gate of ['per-task', 'always']) {
 
 // The overall conversation total replaces the built-in composer usage pill.
 {
-  const instance = loadClient()
+  const instance = loadClient({ host: { legacyAbort: true } })
   const usage = instance.seats['usage']
   if (typeof usage !== 'function') {
     failures.push('no component registered for the composer usage cell')
@@ -1037,6 +1047,39 @@ if (card !== undefined) {
   host.rejectGoals = false
   instance.advanceTime(3000); await instance.settle()
   if (center().some(node => node.props?.role === 'alert')) failures.push('task center retained a stale polling error after a successful refresh')
+  const originalGoals = host.goals
+  const [goal] = originalGoals
+  for (const patch of [
+    { l1Failure: { reason: 'missing', gaps: {} } },
+    { l1Failure: { reason: 'missing', criteria: [false] } },
+    { original: {} },
+    { tasks: [{ ...goal.tasks[0], checks: [{ suite: 'node', passed: 'false' }] }] },
+    { tasks: [{ ...goal.tasks[0], stageUsage: { rounds: 1, models: {}, tools: 2 } }] },
+  ]) {
+    host.goals = [{ ...goal, ...patch }]
+    instance.advanceTime(3000); await instance.settle()
+    if (!center().some(node => node.props?.role === 'alert') || !center().some(node => node.children.includes('1,211,964 Tokens'))) {
+      failures.push('invalid nested goal data replaced the last good snapshot: ' + JSON.stringify(patch))
+    }
+  }
+  host.goals = [{ ...goal, tasks: [{ ...goal.tasks[0], capabilities: { isolatedShell: true }, stageUsage: { rounds: 1 } }] }]
+  instance.advanceTime(3000); await instance.settle()
+  if (center().some(node => node.props?.role === 'alert')) failures.push('optional historical task metadata blocked rendering')
+  host.goals = originalGoals
+  instance.advanceTime(3000); await instance.settle()
+  if (center().some(node => node.props?.role === 'alert')) failures.push('valid goal data did not restore the task center')
+  host.hangGoals = true
+  instance.advanceTime(3000); await instance.settle()
+  instance.advanceTime(10000); await instance.settle()
+  if (!center().some(node => node.props?.role === 'alert')) failures.push('hung task center poll did not time out')
+  host.hangGoals = false
+  instance.advanceTime(3000); await instance.settle()
+  if (center().some(node => node.props?.role === 'alert')) failures.push('task center did not resume after timeout')
+  host.goalResponse = { goalId: 'wrong', status: 'updated' }
+  center().find(node => node.type === 'button' && node.children.includes('取消')).props.onClick()
+  await instance.settle()
+  if (!center().some(node => node.props?.role === 'alert')) failures.push('accepted confirmation for an unrelated goal')
+  delete host.goalResponse
   // An action error is tracked separately from poll errors: a later transient
   // poll failure must not overwrite it, and a successful poll must not clear it
   // before the next action replaces it.
@@ -1217,7 +1260,7 @@ if (card !== undefined) {
   const sessionId = 'stop-all-visibility'
   const idle = { canStop: false, active: 0, paused: 0, pending: 0, failed: 0, verified: 0, blocked: 0 }
   let goalStatus = idle
-  const host = { modeResponse: async () => ({ ok: true, json: async () => ({
+  const host = { legacyAbort: true, modeResponse: async () => ({ ok: true, json: async () => ({
     ok: true, mode: 'on', taskMode: true, taskModeAvailable: true, goalStatus,
   }) }) }
   const instance = loadClient({ host })
@@ -1248,6 +1291,10 @@ if (card !== undefined) {
   if (host.lastDecision?.session !== sessionId || host.lastDecision.action !== 'stop-all' || host.lastDecision.via !== 'task-center') {
     failures.push('resumed work did not use the session-scoped stop-all request')
   }
+  host.goalResponse = { paused: [42] }
+  await draw()?.props?.onClick()
+  if (!draw()?.props?.title.includes('未确认')) failures.push('StopAll trusted a malformed success response')
+  delete host.goalResponse
   if ((await update({ paused: 1 }))?.props?.disabled !== true) failures.push('StopAll disappeared after a pause')
   if (await update({})) failures.push('StopAll stayed visible after the last goal was cancelled')
   if (await update({ verified: 1, failed: 1 })) failures.push('StopAll stayed visible with only terminal work')
@@ -1318,6 +1365,7 @@ if (card !== undefined) {
   await instance.settle()
   props.input = { draft: '' }
   expect(false, 'unconfirmed draft does not persist after dispatch')
+  await instance.settle() // Let the draft change's immediate poll finish before the next tick.
   host.mode = 'on'
   instance.poll()
   await instance.settle()
@@ -1666,6 +1714,37 @@ if (card !== undefined) {
     host.savedConfig?.pools?.weak !== 'deepseek-official/deepseek-flash@low' ||
     host.savedConfig?.verificationCli !== 'codex') failures.push('recommendation did not fill the complete model configuration draft')
   instance.unmount()
+}
+
+{
+  let release
+  const host = {
+    payload: { ...PAYLOAD, config: { ...PAYLOAD.config, models: { ...PAYLOAD.config.models,
+      'bug-fix': 'deepseek-official/deepseek-flash' } } },
+    recommendation: { models: { 'bug-fix': 'openai/gpt-5.4' } },
+    recommendWait: () => new Promise(resolve => { release = resolve }),
+    effortCalls: [],
+  }
+  const instance = loadClient({ host }), card = instance.seats['dsh-pstack']
+  const nodes = node => !node || typeof node !== 'object' ? [] : Array.isArray(node) ? node.flatMap(nodes) : [node, ...node.children.flatMap(nodes)]
+  const render = () => instance.render(card, { view: 'page' })
+  const provider = () => nodes(render()).find(node => node.props?.['aria-label'] === '缺陷修复厂商')
+  const button = label => nodes(render()).find(node => node.type === 'button' && node.children.includes(label))
+  render(); await instance.settle()
+  render(); render(); await instance.settle()
+  if (host.effortCalls.length !== 1) failures.push('shared role routes requested duplicate reasoning efforts')
+  const first = button('推荐').props.onClick()
+  provider().props.onChange({ target: { value: '' } })
+  render(); release(); await first
+  if (provider().props.value !== '') failures.push('late recommendation overwrote a manual edit')
+  const second = button('推荐').props.onClick()
+  button('重新读取').props.onClick()
+  render(); await instance.settle()
+  render(); release(); await second
+  if (provider().props.value !== 'deepseek-official') failures.push('late recommendation overwrote reloaded settings')
+  if (host.effortCalls.length !== 2) failures.push('reasoning efforts were not refreshed after reload')
+  instance.unmount()
+  if (instance.timerCount()) failures.push('settings left a request deadline behind')
 }
 
 {

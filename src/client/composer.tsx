@@ -1,3 +1,4 @@
+import { fetchBody } from './http'
 import type { ComposerProps } from './mode'
 import { isRecord, isTaskModeResponse } from '../shared/contracts.mjs'
 import { BASE, React, ReactDOM, h } from './host'
@@ -173,17 +174,22 @@ export function ModeMark(props: ComposerProps) {
     setSave({ pending: true, visual: target, session: props.sessionId })
     try {
       if (taskModeAvailable === false) throw new Error('Task mode unavailable')
-      const response = await fetch(`${BASE}/task-mode`, {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ session: props.sessionId, enabled: target }),
-        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]),
-      })
-      const data: unknown = await response.json()
+      const { response, data } = await fetchBody(
+        `${BASE}/task-mode`,
+        {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ session: props.sessionId, enabled: target }),
+          signal: controller.signal,
+        },
+        8000,
+      )
       if (!response.ok || !isTaskModeResponse(data) || data.session !== props.sessionId) {
         throw Object.assign(
-          new Error(isRecord(data) ? String(data.reason ?? data.error ?? '保存失败，请重试') : '保存失败，请重试'),
+          new Error(
+            isRecord(data) ? String(data.reason ?? data.error ?? '保存失败，请重试') : '保存失败，请重试',
+          ),
           { lockedError: response.status === 409 },
         )
       }

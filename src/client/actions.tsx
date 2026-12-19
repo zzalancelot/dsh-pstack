@@ -1,4 +1,4 @@
-import { responseBody, optionalStrings } from './http'
+import { fetchBody, responseBody, optionalStrings } from './http'
 import { isRecord } from '../shared/contracts.mjs'
 import { BASE, errorMessage, React, ReactDOM, h } from './host'
 
@@ -94,12 +94,15 @@ export function ProjectActionsDock(props: ActionsProps) {
       inFlight = true
       if (initial) setState({ sessionId, status: 'loading', actions: [] })
       try {
-        const response = await fetch(`${BASE}/actions?session=${encodeURIComponent(sessionId)}`, {
-          credentials: 'same-origin',
-          cache: 'no-store',
-          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
-        })
-        const data = await responseBody(response)
+        const { response, data } = await fetchBody(
+          `${BASE}/actions?session=${encodeURIComponent(sessionId)}`,
+          {
+            credentials: 'same-origin',
+            cache: 'no-store',
+            signal: controller.signal,
+          },
+          10000,
+        )
         if (!response.ok || data?.ok !== true) throw new Error(data?.reason || `HTTP ${response.status}`)
         if (!alive) return
         setState({

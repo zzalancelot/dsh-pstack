@@ -1,4 +1,4 @@
-import { responseBody } from './http'
+import { fetchBody } from './http'
 import { isRecord } from '../shared/contracts.mjs'
 import { BASE, React } from './host'
 
@@ -222,15 +222,16 @@ export function useHostMode(props: ComposerProps, typed: string) {
     const poll = () => {
       const revision = updates.revision
       const issued = ++updates.pollIssued
-      return fetch(`${BASE}/mode?session=${encodeURIComponent(session)}`, {
-        credentials: 'same-origin',
-        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(4000)]),
-      })
-        .then((response) => {
-          if (response.ok === false) throw new Error('模式状态读取失败')
-          return responseBody(response)
-        })
-        .then((data) => {
+      return fetchBody(
+        `${BASE}/mode?session=${encodeURIComponent(session)}`,
+        {
+          credentials: 'same-origin',
+          signal: controller.signal,
+        },
+        4000,
+      )
+        .then(({ response, data }) => {
+          if (response.ok === false) return
           if (!alive || issued <= updates.pollBlockedThrough || issued <= updates.pollAccepted) return
           if (data.ok === false || (data.execution != null && !isExecution(data.execution))) return
           const goalStatus = isGoalStatus(data.goalStatus) ? data.goalStatus : undefined

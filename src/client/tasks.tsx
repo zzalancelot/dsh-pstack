@@ -1,4 +1,4 @@
-import { responseBody, optionalStrings, strings } from './http'
+import { fetchBody, responseBody, optionalStrings, strings } from './http'
 import { isRecord } from '../shared/contracts.mjs'
 import { runCount } from './ledger'
 import { BASE, React, h, errorMessage } from './host'
@@ -17,14 +17,14 @@ interface Approval {
 interface Task {
   id: string
   title: string
-  mode: string
-  phase: string
+  mode?: string
+  phase?: string
   status: string
-  role: string
-  revision: number
+  role?: string
+  revision?: number
   paused?: boolean
   retriedBy?: string
-  sessionId: string
+  sessionId?: string
   outcome?: string
   plan?: string
   progress?: string
@@ -34,15 +34,15 @@ interface Task {
     status: 'discovered' | 'workspaces' | 'unavailable' | 'no-online-host' | 'workspace-lookup-failed'
   }
   taskType?: 'development' | 'test' | 'review' | 'research' | 'diagnosis'
-  capabilities?: { isolatedShell: boolean; remoteInventory: boolean; manifests?: string[] }
+  capabilities?: { isolatedShell: boolean; remoteInventory?: boolean; manifests?: string[] }
   writeScopes: string[]
   blockers?: string[]
   checks?: { suite: string; passed: boolean }[]
   tokens?: number
   stageUsage?: {
     rounds: number
-    models: number
-    tools: number
+    models?: number
+    tools?: number
     inputTokens?: number
     cacheReadTokens?: number
     cacheWriteTokens?: number
@@ -61,17 +61,60 @@ interface Goal {
   title: string
   revision: number
   status: string
-  sessionId: string
+  sessionId?: string
   approvals: Approval[]
   tasks: Task[]
   acceptanceLevel?: 'L1' | 'L2' | 'L3'
   productVerdict?: string
-  l1Failure?: { reason: string; gaps?: { path: string; from: string; to: string }[]; criteria?: string[] }
-  original: string
+  l1Failure?: { reason: string; gaps?: { path: string; from: number; to: number }[]; criteria?: string[] }
+  original?: string
   criteria: string[]
-  createdAt: number
-  updatedAt: number
-  usage?: { buckets?: { intake: number }; total?: number; incomplete?: boolean }
+  createdAt?: number
+  updatedAt?: number
+  usage?: { buckets?: { intake?: number }; total?: number; incomplete?: boolean }
+}
+function optionalCounts(data: Record<string, unknown>, names: string[]) {
+  return names.every(
+    (key) => data[key] === undefined || (Number.isSafeInteger(data[key]) && Number(data[key]) >= 0),
+  )
+}
+function validFailure(value: unknown) {
+  return (
+    isRecord(value) &&
+    typeof value.reason === 'string' &&
+    (value.criteria === undefined || strings(value.criteria)) &&
+    (value.gaps === undefined ||
+      (Array.isArray(value.gaps) &&
+        value.gaps.every(
+          (row: unknown) =>
+            isRecord(row) &&
+            typeof row.path === 'string' &&
+            Number.isSafeInteger(row.from) &&
+            Number.isSafeInteger(row.to),
+        )))
+  )
+}
+function validUsage(value: unknown) {
+  return (
+    isRecord(value) &&
+    optionalCounts(value, ['total']) &&
+    (value.incomplete === undefined || typeof value.incomplete === 'boolean') &&
+    (value.buckets === undefined || (isRecord(value.buckets) && optionalCounts(value.buckets, ['intake'])))
+  )
+}
+function validStageUsage(value: unknown) {
+  return (
+    isRecord(value) &&
+    Number.isSafeInteger(value.rounds) &&
+    optionalCounts(value, [
+      'models',
+      'tools',
+      'inputTokens',
+      'cacheReadTokens',
+      'cacheWriteTokens',
+      'outputTokens',
+    ])
+  )
 }
 function isGoal(goal: unknown): goal is Goal {
   if (
@@ -80,6 +123,14 @@ function isGoal(goal: unknown): goal is Goal {
     !Number.isSafeInteger(goal.revision) ||
     typeof goal.title !== 'string' ||
     typeof goal.status !== 'string' ||
+    !optionalStrings(goal, ['sessionId', 'original', 'acceptanceLevel', 'productVerdict']) ||
+    (goal.acceptanceLevel !== undefined &&
+      goal.acceptanceLevel !== 'L1' &&
+      goal.acceptanceLevel !== 'L2' &&
+      goal.acceptanceLevel !== 'L3') ||
+    !optionalCounts(goal, ['createdAt', 'updatedAt']) ||
+    (goal.l1Failure !== undefined && !validFailure(goal.l1Failure)) ||
+    (goal.usage !== undefined && !validUsage(goal.usage)) ||
     !strings(goal.criteria)
   )
     return false
@@ -91,7 +142,12 @@ function isGoal(goal: unknown): goal is Goal {
         typeof approval.id === 'string' &&
         typeof approval.question === 'string' &&
         typeof approval.status === 'string' &&
-        (approval.authority === undefined || approval.authority === 'user' || approval.authority === 'parent') &&
+        typeof approval.kind === 'string' &&
+        optionalStrings(approval, ['answer']) &&
+        (approval.dismissed === undefined || typeof approval.dismissed === 'boolean') &&
+        (approval.authority === undefined ||
+          approval.authority === 'user' ||
+          approval.authority === 'parent') &&
         strings(approval.taskIds),
     )
   )
@@ -104,19 +160,55 @@ function isGoal(goal: unknown): goal is Goal {
         typeof task.id === 'string' &&
         typeof task.status === 'string' &&
         strings(task.writeScopes) &&
-        optionalStrings(task, ['title', 'plan', 'progress', 'error']) &&
+        typeof task.title === 'string' &&
+        optionalStrings(task, [
+          'mode',
+          'sessionId',
+          'phase',
+          'role',
+          'plan',
+          'progress',
+          'error',
+          'retriedBy',
+          'outcome',
+          'verificationId',
+        ]) &&
+        optionalCounts(task, ['revision', 'tokens', 'priorRounds', 'roundLimit']) &&
+        (task.paused === undefined || typeof task.paused === 'boolean') &&
+        (task.stageUsage === undefined || validStageUsage(task.stageUsage)) &&
+        (task.recovery === undefined ||
+          (isRecord(task.recovery) && Number.isSafeInteger(task.recovery.remaining))) &&
+        (task.remoteDiscovery === undefined ||
+          (isRecord(task.remoteDiscovery) &&
+            typeof task.remoteDiscovery.status === 'string' &&
+            ['discovered', 'workspaces', 'unavailable', 'no-online-host', 'workspace-lookup-failed'].includes(
+              task.remoteDiscovery.status,
+            ))) &&
+        (task.taskType === undefined ||
+          (typeof task.taskType === 'string' &&
+            ['development', 'test', 'review', 'research', 'diagnosis'].includes(task.taskType))) &&
         (task.blockers == null || strings(task.blockers)) &&
         (task.capabilities == null ||
           (isRecord(task.capabilities) &&
+            typeof task.capabilities.isolatedShell === 'boolean' &&
+            (task.capabilities.remoteInventory === undefined || typeof task.capabilities.remoteInventory === 'boolean') &&
             (task.capabilities.manifests == null || strings(task.capabilities.manifests)))) &&
-        (task.checks == null || (Array.isArray(task.checks) && task.checks.every(isRecord))) &&
+        (task.checks == null ||
+          (Array.isArray(task.checks) &&
+            task.checks.every(
+              (check: unknown) =>
+                isRecord(check) && typeof check.suite === 'string' && typeof check.passed === 'boolean',
+            ))) &&
         (task.report == null ||
           (isRecord(task.report) &&
             (task.report.stages == null ||
               (Array.isArray(task.report.stages) &&
                 task.report.stages.every(
                   (stage: unknown) =>
-                    isRecord(stage) && typeof stage.name === 'string' && typeof stage.evidence === 'string',
+                    isRecord(stage) &&
+                    (stage.verdict === 'PASS' || stage.verdict === 'ISSUES' || stage.verdict === 'BLOCKED') &&
+                    typeof stage.name === 'string' &&
+                    typeof stage.evidence === 'string',
                 ))))),
     )
   )
@@ -155,14 +247,26 @@ const goalLabels: Record<string, string> = {
   reported: '已报告',
 }
 
-async function postGoalAction(session: string, action: string, fields?: object) {
+async function postGoalAction(
+  session: string,
+  action: string,
+  fields?: { goalId: string; revision: number },
+) {
   const res = await fetch(BASE + '/goals', {
     method: 'POST',
     credentials: 'same-origin',
     headers: { 'content-type': 'application/json', 'x-pstack-action': 'task-center' },
     body: JSON.stringify({ session, action, ...fields }),
   })
-  if (!res.ok) throw new Error((await responseBody(res)).reason || '操作失败')
+  const data = await responseBody(res)
+  if (!res.ok || data.ok === false) throw new Error(data.reason || '操作失败')
+  const confirmed =
+    action === 'stop-all'
+      ? strings(data.paused)
+      : action === 'reopen'
+        ? data.pending === true
+        : data.goalId === fields?.goalId && typeof data.status === 'string' && !!data.status
+  if (!confirmed) throw new Error('操作结果未确认，请核对任务状态。')
 }
 
 // The two input slots mount independently. Reuse the mode poll and keep
@@ -235,12 +339,15 @@ export function TaskCenter({ session }: { session: string }) {
     let timer: number | undefined
     async function load() {
       try {
-        const res = await fetch(BASE + '/goals?session=' + encodeURIComponent(session), {
-          cache: 'no-store',
-          signal: abort.signal,
-        })
-        const data = await responseBody(res)
-        if (!res.ok || !Array.isArray(data.goals) || !data.goals.every(isGoal))
+        const { response: res, data } = await fetchBody(
+          BASE + '/goals?session=' + encodeURIComponent(session),
+          {
+            cache: 'no-store',
+            signal: abort.signal,
+          },
+          10000,
+        )
+        if (!res.ok || data.ok === false || !Array.isArray(data.goals) || !data.goals.every(isGoal))
           throw new Error(data?.reason || '任务列表不完整')
         if (!abort.signal.aborted) {
           setGoals(data.goals)
@@ -343,7 +450,7 @@ export function TaskCenter({ session }: { session: string }) {
           {t.id +
             (t.title === goal.title ? '' : ' · ' + t.title) +
             ' · ' +
-            t.mode +
+            (t.mode ?? '—') +
             ' · ' +
             (awaiting
               ? goalLabels.approval
@@ -355,7 +462,7 @@ export function TaskCenter({ session }: { session: string }) {
                     failed: '执行失败',
                   }[t.outcome ?? ''] ||
                   goalLabels[t.status] ||
-                  goalLabels[t.phase] ||
+                  goalLabels[t.phase ?? ''] ||
                   t.status)}
         </summary>
         <div style={S.muted}>
@@ -445,7 +552,9 @@ export function TaskCenter({ session }: { session: string }) {
         )}
         {t.sessionId &&
           t.sessionId !== goal.sessionId &&
-          (workspace?.openSession ? button('打开会话', () => workspace?.openSession(t.sessionId)) : t.sessionId)}
+          (workspace?.openSession
+            ? button('打开会话', () => t.sessionId && workspace?.openSession(t.sessionId))
+            : t.sessionId)}
         {live && button(t.paused ? '恢复' : '暂停', () => action(t.paused ? 'resume' : 'pause'))}
         {live && button('取消', () => action('cancel'))}
         {!old && (t.recovery?.remaining ?? 0) > 0 && button('重试', () => action('retry'))}
@@ -517,7 +626,7 @@ export function TaskCenter({ session }: { session: string }) {
           g.sessionId && (
             <div style={S.muted} title={g.sessionId}>
               {workspace?.openSession
-                ? button('打开会话', () => workspace?.openSession(g.sessionId))
+                ? button('打开会话', () => g.sessionId && workspace?.openSession(g.sessionId))
                 : g.sessionId}
             </div>
           ),
@@ -546,7 +655,9 @@ export function TaskCenter({ session }: { session: string }) {
                 ' Tokens' +
                 (g.usage?.incomplete ? '（部分记录）' : '') +
                 ' · ' +
-                Math.round((g.updatedAt - g.createdAt) / 1000) +
+                (g.updatedAt != null && g.createdAt != null
+                  ? Math.round((g.updatedAt - g.createdAt) / 1000)
+                  : '—') +
                 ' 秒'}
             </div>,
             ...g.approvals.map((a) => <div key={a.id}>{a.question + ' · ' + (a.answer || a.status)}</div>),

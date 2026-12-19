@@ -1,5 +1,5 @@
 import { isUsage } from './usage-response'
-import { responseBody } from './http'
+import { fetchBody } from './http'
 import { BASE, errorMessage, React, ReactDOM } from './host'
 
 import type { UsageInput, ConversationUsage } from '../shared/usage.mjs'
@@ -114,15 +114,14 @@ function fetchUsage(store: UsageStore, sessionId: string, generation: number) {
   const load = async () => {
     if (!store.running || store.generation !== generation) return
     try {
-      const signal =
-        typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
-          ? AbortSignal.timeout(10000)
-          : undefined
-      const response = await fetch(`${BASE}/usage?session=${encodeURIComponent(sessionId)}`, {
-        credentials: 'same-origin',
-        signal: signal ? AbortSignal.any([signal, store.controller.signal]) : store.controller.signal,
-      })
-      const body = await responseBody(response)
+      const { response, data: body } = await fetchBody(
+        `${BASE}/usage?session=${encodeURIComponent(sessionId)}`,
+        {
+          credentials: 'same-origin',
+          signal: store.controller.signal,
+        },
+        10000,
+      )
       if (!store.running || store.generation !== generation) return
       if (response.ok && isUsage(body) && body.sessionId === sessionId) {
         store.data = { ...body, sourceSessionId: sessionId }

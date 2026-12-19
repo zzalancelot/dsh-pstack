@@ -1,4 +1,4 @@
-import { responseBody, strings, optionalStrings } from './http'
+import { fetchBody, responseBody, strings, optionalStrings } from './http'
 import { isRecord } from '../shared/contracts.mjs'
 import { BASE, React, h, errorMessage } from './host'
 import { S } from './styles'
@@ -320,12 +320,13 @@ function CollaborationPanel(props: PanelProps) {
     const poll = async () => {
       let done = false
       try {
-        const response = await fetch(
+        const { response, data } = await fetchBody(
           `${BASE}/collaboration?session=${encodeURIComponent(session)}&group=${encodeURIComponent(groupId)}`,
           {
             credentials: 'same-origin',
-            signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]),
+            signal: controller.signal,
           },
+          5000,
         )
         if (passive && response.status === 404) {
           done = ++misses >= 3
@@ -335,7 +336,6 @@ function CollaborationPanel(props: PanelProps) {
           throw new Error(
             response.status === 404 ? '等待协作记录，尚未读取到参与者。' : '暂时无法读取协作进度，正在重试。',
           )
-        const data = await responseBody(response)
         const group = data.group
         if (data.ok !== true || !isGroup(group, groupId)) throw new Error('协作记录暂不可用，正在重试。')
         if (!alive) return

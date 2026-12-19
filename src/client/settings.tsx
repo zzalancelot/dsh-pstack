@@ -1,4 +1,4 @@
-import { responseBody } from './http'
+import { responseBody, fetchBody } from './http'
 import { isRecord } from '../shared/contracts.mjs'
 import { BASE, ROUTE, React, h, errorMessage } from './host'
 import { S, SETTINGS_CSS } from './styles'
@@ -129,10 +129,12 @@ export function SettingsCard(props: { view?: string }) {
     }
   }
   const [suggesting, setSuggesting] = React.useState(false)
+  const [suggestion] = React.useState<{ controller: AbortController | null }>({ controller: null })
   const [poolDialog, setPoolDialog] = React.useState<Pool | null>(null)
   const [health, setHealth] = React.useState<Health>({ key: '', checking: false, result: null, error: '' })
   const [baseline, setBaseline] = React.useState<Baseline | null>(null)
   const [reload, setReload] = React.useState(0)
+  React.useEffect(() => () => suggestion.controller?.abort(), [draft, reload])
   const [recovery, setRecovery] = React.useState('')
   const [pending] = React.useState(() => ({ saving: false }))
   const dirty = baseline !== null && JSON.stringify(draft) !== JSON.stringify(baseline.draft)
@@ -186,6 +188,7 @@ export function SettingsCard(props: { view?: string }) {
         if (!alive) return
         setState({ ...data, status: 'ready' })
         setReplacements({})
+        setEffortCache({})
         writeGate(data.config?.collaboration ?? 'gated')
         const initial = settingsDraft(data.config)
         const restored = readDraft()
@@ -209,6 +212,40 @@ export function SettingsCard(props: { view?: string }) {
     }
   }, [reload])
 
+  const picked = poolDialog && picker[poolDialog.key]
+  const routes = new Set(Object.values(draft.models))
+  if (picked?.provider && picked.model) routes.add(picked.provider + '/' + picked.model)
+  React.useEffect(() => {
+    if (view === 'summary' || state.status !== 'ready') return
+    const controller = new AbortController()
+    for (const route of routes) {
+      if (
+        !route.includes('/') ||
+        route.startsWith('cli:') ||
+        state.annotations?.[route]?.efforts?.length ||
+        effortCache[route] !== undefined
+      )
+        continue
+      void fetchBody(
+        `${BASE}/efforts?route=${encodeURIComponent(route)}`,
+        {
+          credentials: 'same-origin',
+          signal: controller.signal,
+        },
+        8000,
+      )
+        .then(({ response, data }) => {
+          if (controller.signal.aborted) return
+          const efforts = response.ok && data.ok === true && strings(data.efforts) ? data.efforts : []
+          setEffortCache((cache) => ({ ...cache, [route]: efforts }))
+        })
+        .catch(() => {
+          /* optional model metadata */
+        })
+    }
+    return () => controller.abort()
+  }, [state, view, JSON.stringify([...routes])])
+
   if (view === 'summary') {
     const mapped = Object.entries(draft.models).filter(([, value]) => value && value !== 'inherit')
     return <span style={S.muted}>{mapped.length === 0 ? '跟随会话模型' : `已配置 ${mapped.length} 个角色`}</span>
@@ -227,15 +264,7 @@ export function SettingsCard(props: { view?: string }) {
     if (route === null || route === '') return []
     const annotated = annotations[route]?.efforts
     if (Array.isArray(annotated) && annotated.length > 0) return annotated
-    if (effortCache[route] !== undefined) return effortCache[route]
-    setEffortCache((cache) => ({ ...cache, [route]: [] }))
-    fetch(`${BASE}/efforts?route=${encodeURIComponent(route)}`, { credentials: 'same-origin' })
-      .then((r) => responseBody(r))
-      .then((data) =>
-        setEffortCache((cache) => ({ ...cache, [route]: strings(data?.efforts) ? data.efforts : [] })),
-      )
-      .catch(() => setEffortCache((cache) => ({ ...cache, [route]: [] })))
-    return []
+    return effortCache[route] ?? []
   }
 
   const healthInput = {
@@ -317,7 +346,7 @@ export function SettingsCard(props: { view?: string }) {
         { className: 'pstack-settings-grid', style: S.grid },
         <style>{MODEL_NAME_CSS}</style>,
 
-        ...modelRoles({ ...modelProps, effortsFor, suggesting, setSuggesting, setSave }),
+        ...modelRoles({ ...modelProps, effortsFor, suggesting, setSuggesting, setSave, suggestion }),
         ...modelPools({ ...modelProps, picker, setPicker, poolDialog, setPoolDialog, effortsFor }),
         ...independentReview({ ...editor, inventory, nativeRoutes }),
         ...collaborationSettings(editor),
@@ -437,6 +466,7 @@ export function SettingsCard(props: { view?: string }) {
               } catch {
                 /* unavailable storage */
               }
+              suggestion.controller?.abort()
               setState({ status: 'loading' })
               setSave('idle')
               setReload((value) => value + 1)

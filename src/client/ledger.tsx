@@ -133,7 +133,7 @@ function groupLedgerRuns(runs: Run[]) {
         verification: [],
         closeout: [],
       }
-      item.calls += row.calls
+      item.calls += row.calls ?? 0
       item.retries += row.retries
       item.tokens = add(item.tokens, row.tokens)
       for (const skill of row.skills) item.skills.add(skill)

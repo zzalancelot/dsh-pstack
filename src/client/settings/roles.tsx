@@ -1,4 +1,4 @@
-import { responseBody } from '../http'
+import { fetchBody } from '../http'
 import { hasModelFields } from './draft'
 import { BASE, React, errorMessage } from '../host'
 import { S } from '../styles'
@@ -11,6 +11,7 @@ interface RoleProps extends Editable {
   catalogue: Catalogue
   inventory: Inventory
   effortsFor(route: string | null): string[]
+  suggestion: { controller: AbortController | null }
   suggesting: boolean
   setSuggesting: Change<boolean>
   setSave: Change<string>
@@ -21,6 +22,7 @@ export function modelRoles({
   inventory,
   catalogue,
   effortsFor,
+  suggestion,
   suggesting,
   setSuggesting,
   setSave,
@@ -138,31 +140,43 @@ export function modelRoles({
         title="由当前默认模型综合全部已配置模型与 CLI，填写模型分工、推理等级、模型池和验证 CLI，不保存"
         disabled={suggesting}
         onClick={async () => {
+          if (suggestion.controller) return
+          const controller = new AbortController()
+          suggestion.controller = controller
           setSuggesting(true)
           try {
-            const response = await fetch(`${BASE}/recommend`, {
-              method: 'POST',
-              credentials: 'same-origin',
-              signal: AbortSignal.timeout(120000),
-            })
-            const data = await responseBody(response)
+            const { response, data } = await fetchBody(
+              `${BASE}/recommend`,
+              {
+                method: 'POST',
+                credentials: 'same-origin',
+                signal: controller.signal,
+              },
+              120000,
+            )
+            if (controller.signal.aborted) return
             if (!response.ok || data?.ok !== true || !hasModelFields(data.recommendation)) {
               throw new Error(data?.reason ?? `HTTP ${response.status}`)
             }
             const plan = data.recommendation
-            setDraft((previous) => ({
-              ...previous,
-              models: { ...previous.models, ...(plan.models ?? {}) },
-              efforts: { ...previous.efforts, ...(plan.efforts ?? {}) },
-              pools: { ...previous.pools, ...(plan.pools ?? {}) },
-              ...(!previous.verificationModel && typeof plan.verificationCli === 'string'
-                ? { verificationCli: plan.verificationCli }
-                : {}),
-            }))
+            setDraft((previous) =>
+              previous !== draft
+                ? previous
+                : {
+                    ...previous,
+                    models: { ...previous.models, ...(plan.models ?? {}) },
+                    efforts: { ...previous.efforts, ...(plan.efforts ?? {}) },
+                    pools: { ...previous.pools, ...(plan.pools ?? {}) },
+                    ...(!previous.verificationModel && typeof plan.verificationCli === 'string'
+                      ? { verificationCli: plan.verificationCli }
+                      : {}),
+                  },
+            )
             setSave('idle')
           } catch (error) {
-            setSave(`error:评估失败 ${String(errorMessage(error))}`)
+            if (!controller.signal.aborted) setSave(`error:评估失败 ${String(errorMessage(error))}`)
           } finally {
+            suggestion.controller = null
             setSuggesting(false)
           }
         }}
