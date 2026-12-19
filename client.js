@@ -2947,7 +2947,7 @@ window.__ModuleLoader__.load({
       ...actionNodes,
       result && ReactDOM && typeof ReactDOM.createPortal === 'function' && typeof document !== 'undefined' && document.body
         ? ReactDOM.createPortal(panel, document.body)
-        : result)
+        : panel)
     }
 
     const inject = ['slots']

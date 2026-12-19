@@ -134,7 +134,7 @@ function loadClient({ gate = 'gated', host = {}, notes = new Map(), withEffect =
       store[slot] = { deps, cleanup: run() }
     },
   }
-  const reactDom = { createPortal: node => node }
+  const reactDom = host.noPortal ? undefined : { createPortal: node => node }
   const sandbox = {
     window: {
       getComputedStyle: node => node.computedStyle ?? { display: 'block' },
@@ -487,8 +487,9 @@ else if (composerUsageRegistration.spec.priority !== -1) failures.push('composer
 
 // Project action pills read their configuration from the session workspace,
 // execute one action through the host route, and show the returned output.
-{
+for (const noPortal of [false, true]) {
   const host = {
+    noPortal,
     actionIssues: ['ignored config issue'],
     actions: [
       { id: 'build', label: '打包', description: 'build it', command: 'npm run build', confirm: false, timeoutMs: 600000 },
