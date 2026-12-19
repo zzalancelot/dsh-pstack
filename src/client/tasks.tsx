@@ -123,6 +123,7 @@ function isGoal(goal: unknown): goal is Goal {
 }
 
 interface StopState {
+  pausedOnly?: boolean
   pending?: boolean
   visible?: boolean
   error?: string
@@ -190,7 +191,7 @@ export function StopAll({ sessionId }: { sessionId: string }) {
   if (!state?.visible) return null
   async function stop() {
     const current = stopStates.get(sessionId)
-    if (!current?.visible || current.pending) return
+    if (!current?.visible || current.pending || current.pausedOnly) return
     updateStop(sessionId, { pending: true, error: '' })
     try {
       await postGoalAction(sessionId, 'stop-all')
@@ -199,7 +200,11 @@ export function StopAll({ sessionId }: { sessionId: string }) {
       updateStop(sessionId, { pending: false, error: errorMessage(err) })
     }
   }
-  const hint = state.pending ? '等待 DSH 确认' : '暂停当前会话的全部后台任务'
+  const hint = state.pending
+    ? '等待 DSH 确认'
+    : state.pausedOnly
+      ? '任务已暂停，可在任务中心恢复'
+      : '暂停当前会话的全部后台任务'
   return (
     <button
       type="button"
@@ -208,7 +213,7 @@ export function StopAll({ sessionId }: { sessionId: string }) {
       title={state.error || hint}
       aria-label={'StopAll · ' + hint}
       aria-busy={!!state.pending}
-      disabled={!!state.pending}
+      disabled={!!state.pending || !!state.pausedOnly}
       onClick={stop}
     >
       <span aria-hidden={true} style={{ width: 9, height: 9, borderRadius: 2, background: 'currentColor' }} />

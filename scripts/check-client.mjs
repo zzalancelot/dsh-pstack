@@ -1211,6 +1211,50 @@ if (card !== undefined) {
   }
 }
 
+// Both composer slots share one session mode poll. Exercise transitions with
+// the task center closed, including pending-only and paused-only work.
+{
+  const sessionId = 'stop-all-visibility'
+  const idle = { canStop: false, active: 0, paused: 0, pending: 0, failed: 0, verified: 0, blocked: 0 }
+  let goalStatus = idle
+  const host = { modeResponse: async () => ({ ok: true, json: async () => ({
+    ok: true, mode: 'on', taskMode: true, taskModeAvailable: true, goalStatus,
+  }) }) }
+  const instance = loadClient({ host })
+  const left = instance.seats['dsh-pstack-mode-mark'], right = instance.seats['dsh-pstack-stop-all']
+  const draw = () => instance.render(() => {
+    left({ sessionId })
+    return right({ sessionId })
+  })
+  const update = async patch => {
+    goalStatus = { ...idle, ...patch }
+    instance.advanceTime(1000)
+    await instance.settle()
+    return draw()
+  }
+  draw()
+  await instance.settle()
+  if (draw() !== null) failures.push('StopAll showed up with no goals')
+  for (const work of [{ active: 1 }, { pending: 1 }, { active: 1, paused: 1 }]) {
+    const button = await update({ ...work, canStop: true })
+    if (button?.props?.disabled !== false) failures.push('StopAll was unavailable while work could be paused')
+  }
+  const paused = await update({ paused: 1 })
+  if (paused?.props?.disabled !== true || !paused.props.title.includes('恢复')) failures.push('paused work lost its disabled StopAll or resume hint')
+  await paused?.props?.onClick()
+  if (host.lastDecision) failures.push('paused-only StopAll sent a redundant request')
+  const resumed = await update({ active: 1, canStop: true })
+  await resumed?.props?.onClick()
+  if (host.lastDecision?.session !== sessionId || host.lastDecision.action !== 'stop-all' || host.lastDecision.via !== 'task-center') {
+    failures.push('resumed work did not use the session-scoped stop-all request')
+  }
+  if ((await update({ paused: 1 }))?.props?.disabled !== true) failures.push('StopAll disappeared after a pause')
+  if (await update({})) failures.push('StopAll stayed visible after the last goal was cancelled')
+  if (await update({ verified: 1, failed: 1 })) failures.push('StopAll stayed visible with only terminal work')
+  instance.unmount()
+  if (instance.timerCount()) failures.push('StopAll fixture left a mode poll behind')
+}
+
 // Idle sessions, including busy sessions awaiting model data, stay content-sized.
 {
   const instance = loadClient({ host: { mode: 'on' } }), mark = instance.seats['dsh-pstack-mode-mark']

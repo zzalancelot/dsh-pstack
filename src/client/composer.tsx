@@ -55,13 +55,14 @@ export function ModeMark(props: ComposerProps) {
   // Typing changes the mark immediately; polling confirms command completion.
   const newest = typed || hostMode || readRemembered(props)
   const active = newest === 'off' ? false : newest === 'on' ? true : gate === 'always'
-  const showStop = active && taskMode && !taskWorker && goalStatus?.canStop === true
+  const pausedOnly = goalStatus?.canStop === false && goalStatus.paused > 0
+  const showStop = active && taskMode && !taskWorker && (goalStatus?.canStop === true || pausedOnly)
   React.useEffect(() => {
     if (!props.sessionId || !showStop) return
     const id = props.sessionId
-    updateStop(id, { visible: true })
+    updateStop(id, { visible: true, pausedOnly })
     return () => updateStop(id, { visible: false })
-  }, [props.sessionId, showStop])
+  }, [props.sessionId, showStop, pausedOnly])
   const working = busy || (!goalStatus && (execution?.participants?.length ?? 0) > 0)
   const showModels = working && !!(execution?.coordinator || execution?.participants?.length)
   const [modeNode, setModeNode] = React.useState<HTMLDivElement | null>(null)

@@ -2443,7 +2443,7 @@ var pstack = (() => {
     if (!state?.visible) return null;
     async function stop() {
       const current = stopStates.get(sessionId);
-      if (!current?.visible || current.pending) return;
+      if (!current?.visible || current.pending || current.pausedOnly) return;
       updateStop(sessionId, { pending: true, error: "" });
       try {
         await postGoalAction(sessionId, "stop-all");
@@ -2452,7 +2452,7 @@ var pstack = (() => {
         updateStop(sessionId, { pending: false, error: errorMessage(err) });
       }
     }
-    const hint = state.pending ? "等待 DSH 确认" : "暂停当前会话的全部后台任务";
+    const hint = state.pending ? "等待 DSH 确认" : state.pausedOnly ? "任务已暂停，可在任务中心恢复" : "暂停当前会话的全部后台任务";
     return /* @__PURE__ */ React.createElement(
       "button",
       {
@@ -2462,7 +2462,7 @@ var pstack = (() => {
         title: state.error || hint,
         "aria-label": "StopAll · " + hint,
         "aria-busy": !!state.pending,
-        disabled: !!state.pending,
+        disabled: !!state.pending || !!state.pausedOnly,
         onClick: stop
       },
       /* @__PURE__ */ React.createElement("span", { "aria-hidden": true, style: { width: 9, height: 9, borderRadius: 2, background: "currentColor" } }),
@@ -2736,13 +2736,14 @@ var pstack = (() => {
     const gate = readGate();
     const newest = typed || hostMode || readRemembered(props);
     const active = newest === "off" ? false : newest === "on" ? true : gate === "always";
-    const showStop = active && taskMode && !taskWorker && goalStatus?.canStop === true;
+    const pausedOnly = goalStatus?.canStop === false && goalStatus.paused > 0;
+    const showStop = active && taskMode && !taskWorker && (goalStatus?.canStop === true || pausedOnly);
     React.useEffect(() => {
       if (!props.sessionId || !showStop) return;
       const id = props.sessionId;
-      updateStop(id, { visible: true });
+      updateStop(id, { visible: true, pausedOnly });
       return () => updateStop(id, { visible: false });
-    }, [props.sessionId, showStop]);
+    }, [props.sessionId, showStop, pausedOnly]);
     const working = busy || !goalStatus && (execution?.participants?.length ?? 0) > 0;
     const showModels = working && !!(execution?.coordinator || execution?.participants?.length);
     const [modeNode, setModeNode] = React.useState(null);

@@ -335,7 +335,9 @@ try {
   record('A restored Lite upgrade is approved through the native DSH card without starting paused work')
   assert.equal(await evaluate(`/停止全部后台需求|StopAll/.test(${center}.innerText)`), false)
   await evaluate(`${trigger}.click()`)
-  await until(() => evaluate(`!${center} && ${trigger}?.innerText.includes('后台 0') && ${trigger}?.getAttribute('aria-label').includes('已暂停 1') && !${stopAll}`))
+  await until(() => evaluate(`!${center} && ${trigger}?.innerText.includes('后台 0') && ${trigger}?.getAttribute('aria-label').includes('已暂停 1') && ${stopAll}?.disabled === true`))
+  assert.equal(await evaluate('document.querySelectorAll("[data-pstack-stop-all]").length'), 1)
+  assert.equal(await evaluate(`${stopAll}.getBoundingClientRect().width > 0`), true)
   const dialog = 'document.querySelector(\'[role="dialog"][aria-label="暂停全部任务？"]\')'
   const requestPause = async () => {
     await click('StopAll')
@@ -343,9 +345,12 @@ try {
   }
   await evaluate(`${trigger}.click()`)
   await until(() => evaluate(`${center}?.innerText.includes('已暂停')`))
+  assert.equal(await evaluate(`[...${center}.querySelectorAll('button')].some(b => b.textContent.trim() === '恢复' && !b.disabled)`), true)
   await click('取消整个需求')
   await until(() => evaluate(`${trigger}?.innerText.includes('后台 0') && !${stopAll}`))
-  record('Paused work stays resumable without showing StopAll')
+  const cancelledGoal = await evaluate(`(async()=> (await fetch('/api/dsh-pstack/goals?session=${restored.id}').then(r=>r.json())).goals[0])()`)
+  assert.equal(cancelledGoal.status, 'cancelled')
+  record('Paused work can resume in the task center. StopAll stays visible and disabled until the last goal is cancelled')
   const running = await todoAction('running-full')
   await openFixture('PSTACK StopAll acceptance')
   await until(() => evaluate(`!${center} && ${stopAll}?.disabled === false`))
@@ -389,7 +394,7 @@ try {
   record('Cancelling or closing the DSH pause dialog leaves both workers running')
   await requestPause()
   await click('确认全部暂停')
-  await until(() => evaluate(`!${dialog} && !${stopAll} && ${trigger}?.innerText.includes('后台 0')`))
+  await until(() => evaluate(`!${dialog} && ${stopAll}?.disabled === true && ${stopAll}?.getAttribute('aria-busy') === 'false' && ${trigger}?.innerText.includes('后台 0') && ${trigger}?.getAttribute('aria-label').includes('已暂停 1')`))
   const afterStop = await evaluate(`(async()=> (await fetch('/api/dsh-pstack/goals?session=${running.id}').then(r=>r.json())).goals[0])()`)
   assert.equal(afterStop.status, 'paused')
   assert.deepEqual(afterStop.tasks.map(t => [t.status, t.paused]), [['parked', true], ['parked', true]])
