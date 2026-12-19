@@ -1,3 +1,4 @@
+import { leaseIndex } from './workspace-leases.mjs'
 import type { Lock, Save, Tree, Task } from './workspace-domain.mjs'
 import { isRecord } from '../shared/contracts.mjs'
 
@@ -197,7 +198,22 @@ function requestHistory(task: Task) {
   return task.resourceHistory
 }
 
-export function createResourceScheduler(save: Save, shutdown: AbortSignal, locked: Lock) {
+export function createResourceScheduler(save: Save, shutdown: AbortSignal, locked: Lock,
+  trees: ReadonlyMap<string, Tree>, withCwdLock: Lock, warn: (message: string) => void) {
+  // A release or retirement mutates the task before persistence and may roll
+  // back. Peers must continue seeing the previous lease until the save succeeds.
+  const leases = leaseIndex()
+  function publish(tree: Tree, tasks: Task[]) {
+    if (!leases.publish(tree, tasks) || shutdown.aborted) return
+    // Queue behind the peer coordinator without waiting for its lock. A waiter
+    // still persisting its queued state will see this release on the next drain.
+    for (const peer of trees.values()) {
+      if (peer !== tree && peer.cwd === tree.cwd && peer.waiters?.size) {
+        void locked(peer.session.id, () => drain(peer)).catch(error => warn(String(error)))
+      }
+    }
+  }
+
   async function stop(tree: Tree, task: Task, entry: Request, state: 'cancelled' | 'interrupted' | 'timeout', error?: unknown) {
     if (task[pending] !== entry) return
     const record = endRequest(entry.record, state)
@@ -209,7 +225,15 @@ export function createResourceScheduler(save: Save, shutdown: AbortSignal, locke
   }
 
   async function drain(tree: Tree) {
-    const busy = new Set(tree.data.tasks.flatMap(t => t.resourceLease?.resources.map(item => item.id) ?? []))
+    if (!tree.waiters?.size) return
+    // Coordinator first, then directory. The lock covers selection through
+    // publication of a grant, never the wait for another holder to release.
+    await withCwdLock(tree.cwd, () => grant(tree))
+  }
+
+  async function grant(tree: Tree) {
+    const busy = new Set<string>()
+    for (const units of leases.directory(tree.cwd).values()) for (const id of units) busy.add(id)
     // FIFO among requests that can run. A blocked bundle takes no partial
     // allocation and does not prevent another compatible unit being used.
     for (const task of tree.waiters ?? []) {
@@ -220,7 +244,7 @@ export function createResourceScheduler(save: Save, shutdown: AbortSignal, locke
         await stop(tree, task, request, 'cancelled', signal.reason ?? new Error('Resource request no longer active'))
         continue
       }
-      if (record.queuedAt != null && Date.now() >= request.deadline) {
+      if ((record.queuedAt != null || request.deadline > request.since) && Date.now() >= request.deadline) {
         await stop(tree, task, request, 'timeout')
         continue
       }
@@ -250,11 +274,13 @@ export function createResourceScheduler(save: Save, shutdown: AbortSignal, locke
       const index = history.length - 1
       const held: RequestRecord = { ...record, ...lease, occupancy, state: 'held' }
       history[index] = held
-      task.resourceLease = lease
+      // Guarded tools can be invoked concurrently. Expose the lease on the
+      // live task only once the atomic store replacement has succeeded.
+      const tasks = tree.data.tasks.map(item => item === task ? { ...task, resourceLease: lease } : item)
       try {
-        await save(tree)
+        await save({ ...tree, data: { ...tree.data, tasks } })
+        task.resourceLease = lease
       } catch (error) {
-        delete task.resourceLease
         history[index] = record
         await stop(tree, task, request, 'interrupted', error)
         continue
@@ -305,7 +331,11 @@ export function createResourceScheduler(save: Save, shutdown: AbortSignal, locke
     if (!Array.isArray(names) || !names.length) throw new Error('Specify at least one resource pool')
     const pools = task.resourcePools.filter(pool => names.includes(pool.name))
     if (names.length !== pools.length) throw new Error('Unknown or duplicate resource pool')
+    await leases.recover(tree.cwd)
+    signal.throwIfAborted()
+    if (!active()) throw new Error('Resource request no longer active')
     if (lease) {
+      if (!leases.exclusive(tree, task)) throw new Error('Conflicting historical lease. Release it before acquiring again.')
       if (lease.resources.length !== pools.length || lease.resources.some(item => !names.includes(item.name))) {
         throw new Error('Release the current lease before requesting another set of pools')
       }
@@ -355,5 +385,5 @@ export function createResourceScheduler(save: Save, shutdown: AbortSignal, locke
     task[pending]?.finish(null, new Error('Resource task has stopped'))
     delete task.resourceLease
   }
-  return { request, drain, retire }
+  return { request, drain, retire, publish, recover: leases.recover, exclusive: leases.exclusive }
 }

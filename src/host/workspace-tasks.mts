@@ -1,3 +1,4 @@
+import { validLease } from './workspace-leases.mjs'
 import { isAgent, isTaskStatus } from './workspace-state.mjs'
 import type { Agent, Session, SessionEvent, SessionState, Task, Tree, Workspace } from './workspace-domain.mjs'
 import type { Assignment, TaskExecution, TaskInput, WorkspaceContext, WorkspaceRuntime, WorkspaceSettings } from './workspace-services.mjs'
@@ -17,6 +18,7 @@ function isWorkspace(data: unknown, id: string): data is Workspace {
   return isRecord(data) && data.version === 1 && data.coordinatorSessionId === id && typeof data.enabled === 'boolean' &&
     Array.isArray(data.tasks) && data.tasks.every((task: unknown) => isRecord(task) &&
       typeof task.id === 'string' && isTaskStatus(task.status) &&
+      (task.resourceLease == null || validLease(task.resourceLease)) &&
       (task.mode === undefined || isWorkerMode(task.mode))) &&
     typeof data.nextId === 'number' && Number.isSafeInteger(data.nextId) && data.nextId >= 1
 }
@@ -111,13 +113,15 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
   const tools = () => ctx.get('tools')
   const workingDirectory = () => ctx.get('workingDirectory')
   const trees = new Map<string, Tree>(), locks = new Map<string, Promise<unknown>>(), loads = new Map<string, Promise<Tree | null>>()
+  // A coordinator being restored can still own a durable lease. Keep failed
+  // loads here so an acquisition retries recovery instead of assuming it is free.
+  const restoring = new Map<string, string>()
   function syncHold(tree: Tree) {
     if (tree.data.tasks.some(unfinished)) runtime.retain?.(tree.session, 'workspace-tasks')
     else runtime.release?.(tree.session, 'workspace-tasks')
   }
   const shutdown = new AbortController()
   const optimizer = createWorkerOptimizer(ctx, shutdown.signal, undefined, (session?: Session) => !!session && (visible({ session }, true) || !!runtime?.canList?.(session) || !!runtime?.isActive?.(session)))
-  const resources = createResourceScheduler(save, shutdown.signal, locked)
   // A paused or terminal task releases whatever scope or scheduler slot it held,
   // which can unblock other coordinators parked on the same workspace directory.
   // These transitions are observed and persisted in several places outside
@@ -256,6 +260,8 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
     }
     if (!Number.isSafeInteger(data.nextBatchId) || data.nextBatchId < 1) data.nextBatchId = 1
     if (data.activeBatchId !== null && typeof data.activeBatchId !== 'string') data.activeBatchId = null
+    // A restored worker may use a guarded tool without reacquiring first.
+    if (data.tasks.some(task => task.resourceLease)) await resources.recover(cwd)
     const persistedReleased = releasedIds(data.tasks)
     let recoveredQueue = false
     for (const task of data.tasks) {
@@ -273,7 +279,9 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
     // waking queued workers; scheduling then happens only on a real operation.
     if (data.enabled && (data.goals?.some(g => !['verified','cancelled'].includes(g.status)) ||
         (!options.quiet && data.tasks.some(t => (t.status === 'queued' && t.shared) || t.resourceLease)))) wake(id)
+    resources.publish(tree, data.tasks)
     trees.set(id, tree)
+    restoring.delete(id)
     syncHold(tree)
     return tree
   }
@@ -302,6 +310,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
     for (const goal of data.goals ?? []) goal.sessionId ??= goalSessionId(data, goal)
     const before = seenReleased.get(canonical) ?? releasedIds(data.tasks)
     await persist(tree)
+    resources.publish(canonical, data.tasks)
     runtime?.recordWorkers?.(data.tasks)
     syncHold(tree)
     const after = releasedIds(data.tasks)
@@ -363,6 +372,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
     return validateState(await current.state({ sessionId: id }, signal))
   })
   const warn = (text: string) => ctx.logger?.warn?.(text)
+  const resources = createResourceScheduler(save, shutdown.signal, locked, trees, withCwdLock, warn)
   const lifecycle = createTaskLifecycle({ controller, sessions, runtime, shutdown, bounded, stateOf, isEnabledNow,
     prepareWorker, locked, save, resources, trees, load, excluded, warn })
   const { abortRequested, cancelTreeOnAbort, cancelTask, observeAll, writing, pinWrite } = lifecycle
@@ -604,6 +614,11 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
       const active = () => !abortRequested(tree) && RUNNING.has(task.status) && task.sessionId === exec.agent.session.id &&
         (!!job.goalId || runtime.isActive(exec.agent.session)) && cwdOf(exec.agent.session) === tree.cwd
       if (args.action === 'acquire' && !visible({ session: tree.session })) throw new Error('Resource coordinator inactive')
+      if (args.action === 'acquire') {
+        for (const [peer, cwd] of restoring) {
+          if (cwd === tree.cwd && !await load(peer, { quiet: true })) throw new Error('Resource coordinator unavailable')
+        }
+      }
       // Older workers may still request the literal file:<path> name.
       if (args.action === 'acquire' && Array.isArray(args.pools) && task.preemptiveFiles?.length) {
         const aliases = new Map(task.preemptiveFiles.map(file => [`file:${file}`, filePool(file)]))
@@ -665,7 +680,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
       const tree = trees.get(job.coordinatorSessionId)
       const task = tree?.data.tasks.find(t => t.id === job.taskId && t.sessionId === session.id)
       const owns = (pool: {name: string}) => tree && task && exec.agent.session === session && RUNNING.has(task.status) && !abortRequested(tree) &&
-        task.resourceLease?.resources.some(item => item.name === pool.name)
+        resources.exclusive(tree, task) && task.resourceLease?.resources.some(item => item.name === pool.name)
       if (!required.every(owns)) return '此操作需要任务会话先申请独占资源 ' + required.map(pool => pool.name).join('、')
       return undefined
     },
@@ -717,7 +732,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
       // already held, tells the worker to release it before acquiring all pools.
       const preemptive = (job.preemptiveFiles ?? []).filter(file => target === file || target.startsWith(file + '/'))
       if (preemptive.length) {
-        const held = (pool: string) => task?.resourceLease?.resources.some(item => item.name === pool)
+        const held = (pool: string) => tree && task && resources.exclusive(tree, task) && task.resourceLease?.resources.some(item => item.name === pool)
         const allPools = preemptive.map(filePool)
         const missing = allPools.filter(pool => !held(pool))
         if (missing.length) {
@@ -1132,8 +1147,10 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
   })
   runtime?.attachWorkspaceTasks?.(service)
   for (const session of sessions()?.list?.() ?? []) {
-    if (SAFE_ID.test(session.id) && !session.header?.parentSession && cwdOf(session) &&
-        existsSync(join(cwdOf(session) ?? '.', '.pstack', 'workspace-tasks', session.id + '.json'))) {
+    if (!SAFE_ID.test(session.id) || session.header?.parentSession) continue
+    const cwd = cwdOf(session)
+    if (cwd && existsSync(join(cwd, '.pstack', 'workspace-tasks', session.id + '.json'))) {
+      restoring.set(session.id, cwd)
       void load(session.id, { quiet: true }).catch(error => warn(message(error)))
     }
   }

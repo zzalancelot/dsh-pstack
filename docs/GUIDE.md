@@ -189,7 +189,7 @@ Development and repair workers begin in Lite. Only the user can approve Standard
 
 ### Exclusive resources
 
-Workers design with read tools and call `pstack_work` with action `register` and their plan, relative write paths, read dependencies, interfaces and optional `resourcePools`. Re-register additions before writing. Conflicting declared paths wait for release. Mismatched signatures declared as `name(parameters)` go to the parent for coordination and require a new plan. Use `pstack_resource` to acquire all needed pools at once, use only granted IDs and release immediately after operations stop. Coordination applies within one parent tree. Other applications, other parent trees and undeclared resources require separate isolation. Direct shell and opaque patches are disabled for managed workers. Use native write/edit within approved scopes.
+Workers design with read tools and call `pstack_work` with action `register` and their plan, relative write paths, read dependencies, interfaces and optional `resourcePools`. Re-register additions before writing. Conflicting declared paths wait for release. Mismatched signatures declared as `name(parameters)` go to the parent for coordination and require a new plan. Use `pstack_resource` to acquire all needed pools at once, use only granted IDs and release immediately after operations stop. Parents sharing one plugin instance and workspace directory coordinate by resource ID. Other processes, directories and undeclared resources require separate isolation. Direct shell and opaque patches are disabled for managed workers. Use native write/edit within approved scopes.
 
 ### Full acceptance levels
 

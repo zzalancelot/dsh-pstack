@@ -4893,3 +4893,124 @@ test('workspace restore rejects unknown task statuses without modifying the stor
   await assert.rejects(f.make().isEnabled('root'), /Invalid workspace task store/)
   assert.equal(await readFile(file, 'utf8'), raw)
 })
+
+async function poolPeer(f, id, cwd = f.cwd) {
+  const parent = addCoordinator(f, id)
+  parent.session.header.cwd = cwd
+  await f.tasks.setEnabled(id, true)
+  const created = await f.tasks.create(parent, { ...taskArgs, writeScopes: [id],
+    resourcePools: [{ name: 'other-name', candidates: ['board-A'] }] })
+  const task = await pollPeer(f, parent, created.id)
+  assert.equal(task.status, 'running')
+  const agent = f.agents.get(task.sessionId)
+  const run = (args, signal) => f.definitions.get('pstack_resource').definition.execute(args, { agent, signal })
+  return { acquire: (timeoutSeconds = 2, signal) => run({ action: 'acquire', timeoutSeconds }, signal),
+    release: lease => run({ action: 'release', leaseId: lease.leaseId }),
+    state: async () => (await f.tasks.get(parent, task.id)).resource.state }
+}
+
+test('workspace pools serialize concurrent grants across coordinators by unit ID and wake on release', async t => {
+  const f = await lab(t, 1)
+  const a = f.workers[0], b = await poolPeer(f, 'peer')
+  const [left, right] = await Promise.all([a.acquire(0), b.acquire(0)])
+  assert.deepEqual([left.status, right.status].sort(), ['acquired', 'busy'])
+  const [holder, lease, waiter] = left.status === 'acquired' ? [a, left, b] : [b, right, a]
+  const next = waiter.acquire()
+  if (waiter === b) assert.equal(await b.state(), 'waiting')
+  else assert.equal((await f.tasks.get(f.root, a.task.id)).resource.state, 'waiting')
+  await holder.release(lease)
+  const granted = await next
+  assert.equal(granted.status, 'acquired')
+  assert.notEqual(granted.leaseId, lease.leaseId)
+  await waiter.release(granted)
+})
+
+test('workspace pools cancel disconnected waiters and wake peers only after confirmed reclamation', async t => {
+  const f = await lab(t, 1)
+  const a = f.workers[0], b = await poolPeer(f, 'peer')
+  await a.acquire()
+  const abort = new AbortController()
+  const pending = b.acquire(2, abort.signal)
+  assert.equal(await b.state(), 'waiting')
+  abort.abort(new Error('stop waiting'))
+  await assert.rejects(pending, /stop waiting/)
+  const cancel = f.services.sessionController.cancel
+  f.services.sessionController.cancel = async () => ({ accepted: false })
+  await assert.rejects(f.tasks.cancel(f.root, a.task.id), /rejected/)
+  assert.equal((await b.acquire(0)).status, 'busy')
+  f.services.sessionController.cancel = cancel
+  const next = b.acquire()
+  assert.equal(await b.state(), 'waiting')
+  await f.tasks.cancel(f.root, a.task.id)
+  const granted = await next
+  assert.equal(granted.status, 'acquired')
+  await b.release(granted)
+})
+
+test('workspace pools remain independent across directories', async t => {
+  const f = await lab(t, 1)
+  const create = f.services.sessionController.create
+  f.services.sessionController.create = async request => {
+    const result = await create(request)
+    f.agents.get(result.sessionId).session.header.cwd = request.cwd
+    return result
+  }
+  const a = f.workers[0], b = await poolPeer(f, 'peer', join(f.cwd, 'other'))
+  const [left, right] = await Promise.all([a.acquire(0), b.acquire(0)])
+  assert.equal(left.status, 'acquired')
+  assert.equal(right.status, 'acquired')
+  await Promise.all([a.release(left), b.release(right)])
+})
+
+test('workspace pools wait for cold peer recovery before granting a unit', async t => {
+  const f = await lab(t, 1)
+  const a = f.workers[0], b = await poolPeer(f, 'peer')
+  const held = await a.acquire()
+  f.services.sessions.list = () => [f.root.session, f.agents.get('peer').session]
+  f.services.workingDirectory.ensure = async agent => {
+    if (agent === f.root) throw new Error('lease owner unavailable')
+    return f.cwd
+  }
+  f.make()
+  await assert.rejects(b.acquire(0), /lease owner unavailable/)
+  delete f.services.workingDirectory.ensure
+  assert.equal((await b.acquire(0)).status, 'busy')
+  await a.release(held)
+  const granted = await b.acquire(0)
+  assert.equal(granted.status, 'acquired')
+  await b.release(granted)
+})
+
+test('workspace pools reserve durable units for a coordinator missing from sessions.list', async t => {
+  const f = await lab(t, 1)
+  const a = f.workers[0], b = await poolPeer(f, 'peer')
+  const held = await a.acquire()
+  f.services.sessions.list = () => [f.agents.get('peer').session]
+  f.tasks = f.make()
+  assert.equal((await b.acquire(0)).status, 'busy')
+  const next = b.acquire()
+  assert.equal(await b.state(), 'waiting')
+  await a.release(held)
+  const granted = await next
+  assert.equal(granted.status, 'acquired')
+  await b.release(granted)
+})
+
+test('restored guarded tools reject duplicate legacy holders even before another acquire', async t => {
+  const f = await fixture(t, { concurrency: 1 })
+  await f.tasks.setEnabled('root', true)
+  const task = await f.start({ ...taskArgs, resourcePools: [{ name: 'board', candidates: ['board-A'], guardTools: ['flash'] }] })
+  const agent = f.agents.get(task.sessionId)
+  const run = args => f.definitions.get('pstack_resource').definition.execute(args, { agent })
+  const lease = await run({ action: 'acquire' })
+  const dir = join(f.cwd, '.pstack/workspace-tasks')
+  const other = JSON.parse(await readFile(join(dir, 'root.json'), 'utf8'))
+  other.coordinatorSessionId = 'unlisted'
+  other.tasks[0].resourceLease.leaseId = 'different'
+  await writeFile(join(dir, 'unlisted.json'), JSON.stringify(other))
+  const restored = f.make()
+  await restored.get(f.root, task.id)
+  assert.match(restored.resourceDenial(agent.session, { name: 'flash', agent }), /board/)
+  await assert.rejects(run({ action: 'acquire' }), /Conflicting historical lease/)
+  assert.equal((await run({ action: 'release', leaseId: lease.leaseId })).status, 'released')
+})
