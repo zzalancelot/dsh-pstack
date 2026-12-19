@@ -19,17 +19,19 @@
 
 DSH pstack brings [Lauren Tan’s pstack workflow](NOTICE) to DeepSeek Harness. Use `/pstack` to investigate a bug, compare proposals and review a fix in one conversation. For work across modules, dispatch tasks to separate sessions and keep taking requests in the parent conversation.
 
-[Install](#install) · [Choose a mode](#choose-a-mode) · [Parallel development across sessions](#parallel-development-across-sessions) · [Concurrency and approvals](#concurrency-and-approvals) · [Project actions](#project-actions)
+[Install](#install) · [Choose a mode](#choose-a-mode) · [Parallel development across sessions](#parallel-development-across-sessions) · [Concurrency and approvals](#concurrency-and-approvals) · [Run ledger](#run-ledger) · [Project actions](#project-actions)
 
 ## Install
 
 In DeepSeek Harness, open **Plugins → Add plugin** and enter the npm package name and version.
 
 ```text
-ds-harness-pstack@0.70.3
+ds-harness-pstack@0.80.0
 ```
 
 Enable the plugin and restart if prompted. Configure models under **Plugins → DSH pstack**. Independent review can use a configured model, Codex CLI or Cursor CLI. See the [installation guide](docs/GUIDE.md#install) for CLI installation and updates.
+
+The npm package includes ready-to-load JavaScript. Features in this checkout may be ahead of the published package. To try the source version, see [Documentation and development](#documentation-and-development).
 
 ## Choose a mode
 
@@ -98,7 +100,7 @@ sequenceDiagram
 
 Workers plan their assignments and register file access and interfaces before editing. Conflicting file access queues automatically. The parent resolves incompatible interface contracts. Workers acquire [exclusive resources](docs/GUIDE.md#exclusive-resources) only when needed.
 
-Once both modules pass their own tests, a separate Standard session checks the combined result against the original request and any revisions. If the root `package.json` defines `test:integration` or `test:e2e`, each declared suite must pass. Defects traced to a specific task get up to two automatic repair rounds. Unresolved issues or missing evidence block completion.
+Once both modules pass their own tests, a separate Standard session checks the combined result against the original request and any revisions. If the root `package.json` defines `test:integration` or `test:e2e`, each declared suite must pass. Defects traced to a specific task get up to two automatic repair rounds. The task center shows “阻塞 · 待审批” while approval is pending and “执行失败” if acceptance still fails after the repair limit.
 
 **Is work still running?** The parent can be idle while workers are active. Open **Task and approval center** (任务与审批中心) in the same status menu. Expand a task to see its mode, write scope, blockers and test results. The DSH subagent count alone cannot tell you how many independent sessions are running.
 
@@ -118,6 +120,20 @@ Upgrades preserve saved limits. With **3 sessions** and **2 participants**, a fo
 - **Questions and proposals.** Worker questions go to you by default. You can delegate one question or future questions for the same request to the parent. **选定方案后继续** separately pauses a discussion until you pick a proposal.
 - **Workflow activation.** **启用方式** controls whether `/pstack` stays active after entry (default), applies to one task or starts automatically. Choose Standard or Full for new sessions under 新会话默认模式. Saved session modes take precedence.
 - **Model authorization.** Automatic authorization is on by default. On supported hosts it enables child-model selection and adds validated native models to the DSH allowlist for all sessions. Turning it off leaves existing grants in place. [Authorization details](docs/GUIDE.md#entry-authorization)
+
+### Worker permissions and optimization
+
+- **[Full worker permissions](docs/GUIDE.md#full-worker-permissions)** inherit authorized capabilities by default. You can choose strict isolation or require approval per task for isolated commands. All three modes preserve host approvals, read-only restrictions and write scopes.
+- **[Child session optimization](docs/GUIDE.md#child-session-optimization)** is optional. Standard subagents and Full workers start with a tool-free model request and use authorized tools on subsequent steps. Full also removes unrelated instructions by default. Clicking **子对话优化** uses model tokens to run one agent from the saved strong pool and create an additional trimming policy for new workers.
+
+## Run ledger
+
+Open **运行账本** beside the mode name in the conversation header to see usage across all local workspaces. The ledger automatically tracks tasks started through `/pstack` or an alias and their descendants. Ordinary conversations are excluded.
+
+- **By session (按会话)** rolls child usage into the parent session. Select a session to inspect individual runs.
+- **By model (按模型)** ranks models by token usage and shows their shares and call counts. An incomplete total includes only observed usage.
+
+**清除账本** in plugin settings clears ledger records across all local workspaces. Conversations, tasks and exported copies are preserved.
 
 ## Project actions
 
@@ -171,6 +187,13 @@ Choose `global` or `全局` to save to `$DSH_HOME/pstack/actions.json`, which de
 </details>
 
 ## Documentation and development
+
+For local development, use Node.js 20 or later. Edit the TypeScript and TSX in `src/`, run the following commands from the repository root, then follow the [local installation guide](docs/GUIDE.md#updates-and-local-development). After further edits, rebuild, reinstall from the same path and restart DSH if prompted.
+
+```sh
+npm ci
+npm run build
+```
 
 - [User guide](docs/GUIDE.md) covers settings, collaboration and delivery. Missing or stale required review evidence yields `NOT_VERIFIED`.
 - [Compatibility](docs/COMPATIBILITY.md) covers DSH 0.3 and historical 0.2 contracts.
