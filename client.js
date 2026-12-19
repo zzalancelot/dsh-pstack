@@ -310,6 +310,10 @@ window.__ModuleLoader__.load({
     }
 
     const SETTINGS_DRAFT_KEY = 'dsh-pstack:settings-draft:v1'
+    const stageLimitDraft = (limits = {}) => {
+      const defaults = { executionTokens: 0, acceptanceRounds: 20, modelCalls: 64, toolCalls: 160, failures: 2, revisions: 2 }
+      return Object.fromEntries(Object.entries(defaults).map(([name, value]) => [name, limits?.[name] ?? value]))
+    }
     const settingsDraft = config => ({
       autoAuthorizeModels: config?.autoAuthorizeModels !== false,
       verificationTimeoutSeconds: config?.verificationTimeoutSeconds ?? 600,
@@ -317,7 +321,8 @@ window.__ModuleLoader__.load({
       efforts: { ...(config?.efforts ?? {}) }, cliPaths: { ...(config?.cliPaths ?? {}) },
       verificationModel: config?.verificationModel ?? '', verificationCli: config?.verificationCli ?? '', extraClis: config?.extraClis ?? '',
       collaboration: config?.collaboration ?? 'gated', humanConfirmation: config?.humanConfirmation === true,
-      stageLimits: { executionTokens: 0, l2Percent: 50, l3Tokens: 0, modelCalls: 64, toolCalls: 160, failures: 2, revisions: 2, ...config?.stageLimits },
+      stageLimits: stageLimitDraft(config?.stageLimits),
+      workerPermissions: config?.workerPermissions ?? 'inherit',
       defaultTaskMode: config?.defaultTaskMode ?? 'standard',
       discussionAgents: config?.discussionAgents ?? 3, taskConcurrency: config?.taskConcurrency ?? 0,
     })
@@ -1017,12 +1022,19 @@ window.__ModuleLoader__.load({
           h('option', { value: 'standard' }, 'Standard（默认）'), h('option', { value: 'full' }, 'Full 多会话任务模式')),
         h('details', { style: { gridColumn: '1 / -1' } },
           h('summary', { style: { cursor: 'pointer' } }, 'Full 阶段预算与止损'),
-          h('p', { style: S.muted }, '每个阶段在下一次模型请求前检查用量，包含缓存。0 表示不限，修订次数为 0 表示不允许修订。'),
-          ...[['executionTokens','执行 Token',1000000000],['l2Percent','L2 占执行 Token 的百分比',1000],['l3Tokens','L3 Token',1000000000],
-            ['modelCalls','模型请求次数',10000],['toolCalls','工具调用次数',100000],['failures','同一工具或能力连续失败次数',100],['revisions','验收报告修订次数',10]]
+          h('p', { style: S.muted }, '执行 Token 含缓存。验收按模型回复计轮，同一回复中的并行工具只算一轮。0 表示不限，修订次数为 0 表示不允许修订。'),
+          ...[['executionTokens','执行 Token',1000000000],['acceptanceRounds','L2 / L3 验收轮数上限',1000],
+            ['modelCalls','执行阶段模型请求次数',10000],['toolCalls','工具调用次数',100000],['failures','同一工具或能力连续失败次数',100],['revisions','验收报告修订次数',10]]
             .map(([key, label, max]) => h('label', { key, style: { display: 'flex', justifyContent: 'space-between', margin: '6px 0' } }, label,
               h('input', { type: 'number', min: 0, max, step: 1, style: { ...S.field, width: 110 }, value: draft.stageLimits?.[key] ?? 0,
                 onChange: event => setDraft({ ...draft, stageLimits: { ...draft.stageLimits, [key]: Number(event.target.value) } }) })))),
+        h('div', { className: 'pstack-setting-label', style: S.name }, 'Full 子会话权限'),
+        h('select', { style: { ...S.field, ...S.wide }, 'aria-label': 'Full 子会话权限', value: draft.workerPermissions ?? 'inherit',
+          onChange: event => setDraft({ ...draft, workerPermissions: event.target.value }) },
+          h('option', { value: 'inherit' }, '继承父会话权限上限（默认）'),
+          h('option', { value: 'strict' }, '严格隔离（只读调研仅用内置检查）'),
+          h('option', { value: 'ask' }, '按任务申请隔离命令权限')),
+        h('div', { style: { ...S.muted, gridColumn: '1 / -1' } }, '新任务生效。所有模式均保留宿主审批、只读限制和写入范围。授权不开放原始 Shell 或系统提权。'),
         h('div', { className: 'pstack-setting-label', style: S.name }, '并行工作会话上限'),
         h('select', { style: { ...S.field, ...S.wide }, 'aria-label': '并行工作会话上限', value: draft.taskConcurrency,
           onChange: event => setDraft({ ...draft, taskConcurrency: Number(event.target.value) }) },
@@ -1652,6 +1664,11 @@ window.__ModuleLoader__.load({
           h('div', null, '写入范围 ', t.writeScopes.join(', ') || '无', t.blockers?.length ? ' 等待 ' + t.blockers.join(', ') : ''),
           h('div', null, '测试 ', (t.checks || []).map(c => c.suite + (c.passed ? ' ✓' : ' ×')).join(' · '),
             ' · ', t.tokens != null ? runCount(t.tokens) + ' Tokens' : live ? '用量统计中' : '未记录用量'),
+          t.stageUsage && h('div', { style: S.muted },
+            t.role === 'acceptance' ? '验收 ' + ((t.priorRounds ?? 0) + (t.stageUsage.rounds ?? 0)) + '/' + (t.roundLimit || '不限') + ' 轮 · ' : '',
+            '模型 ', t.stageUsage.models, ' 次 · 工具 ', t.stageUsage.tools, ' 次',
+            t.stageUsage.inputTokens != null && (' · 非缓存输入 ' + runCount(t.stageUsage.inputTokens) + ' · 缓存读取 ' + runCount(t.stageUsage.cacheReadTokens) +
+              ' · 缓存写入 ' + runCount(t.stageUsage.cacheWriteTokens) + ' · 输出 ' + runCount(t.stageUsage.outputTokens))),
           t.sessionId && t.sessionId !== goal.sessionId && (workspace?.openSession ? button('打开会话', () => workspace.openSession(t.sessionId)) : t.sessionId),
           live && button(t.paused ? '恢复' : '暂停', () => action(t.paused ? 'resume' : 'pause')),
           live && button('取消', () => action('cancel')),
@@ -1673,6 +1690,9 @@ window.__ModuleLoader__.load({
             ...g.approvals.filter(a => a.status === 'pending').map(a => question(g, a)),
             ...turns(g),
             h('details', null, h('summary', null, '需求与审批记录 · v' + g.revision),
+              g.l1Failure && h('div', { style: S.muted }, 'L1 转入独立验收 · ', g.l1Failure.reason,
+                ...(g.l1Failure.gaps ?? []).map(row => ' · ' + row.path + ':' + row.from + '–' + row.to),
+                g.l1Failure.criteria?.length ? ' · ' + g.l1Failure.criteria.join(', ') : ''),
               h('div', null, g.original), h('div', null, g.criteria.join(' · ')),
               h('div', null, '接单 ' + runCount(g.usage?.buckets?.intake) + ' · 合计 ' + runCount(g.usage?.total) + ' Tokens' +
                 (g.usage?.incomplete ? '（部分记录）' : '') + ' · ' + Math.round((g.updatedAt - g.createdAt) / 1000) + ' 秒'),

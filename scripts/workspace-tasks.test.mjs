@@ -4244,7 +4244,7 @@ test('Full goals keep distinct session IDs across revisions and retries without 
   const after = await restored.full.center('root')
   assert.equal(after.goals[1].sessionId, b.sessionId)
   assert.equal(restored.assignment(agent.session).taskId, acceptance.id)
-  assert.equal((await restored.output(f.root, { taskId: b.id })).text, 'first response')
+  assert.equal((await restored.output(f.root, { taskId: b.id })).text, 'offline')
   assert.equal((await restored.output(f.root, { taskId: retry.id })).text, 'second response')
 })
 
@@ -4754,7 +4754,7 @@ test('Full enforces the per-stage model budget before another request and surfac
   assert.match(done.error, /模型请求/)
 })
 
-test('Stage limits count original messages and stop repeated capability failures, with independent L2 and L3 budgets', async () => {
+test('Stage limits count original messages and stop repeated capability failures, with a shared L2 and L3 round limit', async () => {
   const { stageUsage, stopReason } = await import('../lib/stage-limits.mjs')
   const { stageLimits } = normalizeConfig({})
   const events = [{ type: 'assistant/message', data: { usage: { inputTokens: 10, cacheReadTokens: 30, outputTokens: 10 } } }]
@@ -4772,8 +4772,8 @@ test('Stage limits count original messages and stop repeated capability failures
   const usage = stageUsage(events)
   assert.equal(usage.tokens, 50)
   assert.equal(stopReason(usage, {}, stageLimits), undefined)
-  assert.match(stopReason(usage, { role: 'acceptance', acceptanceLevel: 'L2', executionTokens: 100 }, stageLimits), /50\/50/)
-  assert.match(stopReason(usage, { role: 'acceptance', acceptanceLevel: 'L3' }, { ...stageLimits, l3Tokens: 49 }), /50\/49/)
+  assert.equal(stopReason(usage, { role: 'acceptance', acceptanceLevel: 'L2' }, { ...stageLimits, executionTokens: 1 }), undefined)
+  assert.match(stopReason(usage, { role: 'acceptance', acceptanceLevel: 'L3', priorRounds: 19 }, stageLimits), /20\/20/)
   assert.match(stopReason(usage, {}, { ...stageLimits, toolCalls: 3 }), /工具调用/)
 })
 
@@ -4796,4 +4796,88 @@ test('Evidence accepts DSH grep citations only on matched lines', async () => {
   const index = evidenceIndex({ id: 's', snapshotEvents: () => events }, { sessionId: 's' })
   const [row] = citationIndex(index, ['lib/a.mjs:1 a.mjs:3 lib/a.mjs:1-3'])
   assert.deepEqual(row.references.map(r => r.captured), [true,true,false])
+})
+
+test('Full L1 repairs six rows against five criteria without repeating reads or checks', async t => {
+  const f = await fullFixture(t)
+  const task = await f.start('inspect', { taskType: 'research', constraints: ['全程只读'],
+    criteria: ['all','manifest','counts','pool','constraints'] })
+  const agent = f.agents.get(task.sessionId)
+  f.services.tools.getAll = () => [{ name: 'glob' }, { name: 'read' }]
+  await f.work(task, { action: 'capabilities', capability: 'filesystem.read' })
+  const check = await f.definitions.get('pstack_check').definition.execute({ suite: 'inventory' }, { agent })
+  let ended = 0
+  const submit = args => f.definitions.get('pstack_work').definition.execute(args, { agent, concludeTurn() { ended++ } })
+  const coverage = ['manifest','top','lib','tests','pool','constraints']
+  const report = { action: 'report', verdict: 'PASS', evidence: 'full result', coverage,
+    stages: coverage.slice(0,5).map(name => ({ name, evidence: name, verdict: 'PASS', checkId: check.id })) }
+  const receipt = await submit(report)
+  assert.equal(ended, 0)
+  assert.equal(receipt.status, 'NEEDS_MAPPING')
+  const draft = await f.tasks.output(f.root, { taskId: task.id })
+  assert.equal(draft.verified, false)
+  assert.match(draft.text, /full result/)
+  const repair = { action: 'remap', draftId: receipt.draftId, coverage: { C1: [1,2,3,4,5], C2: [1], C3: [2,3,4], C4: [5], C5: [6] } }
+  await assert.rejects(submit({ ...repair, draftId: 'old' }), /editable draft/)
+  await submit(repair)
+  assert.equal(ended, 1)
+  f.stop(task); await f.sync()
+  const goal = (await f.view()).goals[0]
+  assert.equal(goal.status, 'verified')
+  assert.equal(goal.tasks.length, 1)
+  assert.equal(goal.tasks[0].checks.length, 1)
+  assert.equal(goal.tasks[0].report.coverageById.C3, 'top\nlib\ntests')
+  assert.equal(goal.tasks[0].report.evidence, report.evidence)
+  assert.equal(goal.tasks[0].rejectedReports[0].kind, 'format')
+})
+
+test('Full coverage validates IDs, repeated tagged rows, evidence IDs and historical recovery', async () => {
+  const { normalizeCoverage, stageSources, rejectedText } = await import('../lib/report-coverage.mjs')
+  const index = [{ id: 'ev-3', tool: 'read', path: 'package.json' }]
+  const map = value => normalizeCoverage(['one','two'], value, index)
+  assert.deepEqual(map(['C2: second','C1: ev-3','C2: more']), ['ev-3','second\nmore'])
+  assert.deepEqual(map({ C2: ['second'], C1: 'first' }), ['first','second'])
+  for (const bad of [{ C1: 'one' }, { C1: ['ev-9'], C2: 'two' }, { C1: 'one', C2: 'two', C3: 'other' }])
+    assert.throws(() => map(bad), /coverage/)
+  assert.throws(() => stageSources([{ evidenceIds: ['ev-99'] }], index), /unknown stage/)
+  assert.deepEqual(stageSources([{ name: 'package.json', evidence: 'read' }], index)[0].evidenceIds, ['ev-3'])
+  const event = { type: 'tool/call', data: { name: 'pstack_work', arguments: '{"action":"report","evidence":"historical"}' } }
+  assert.equal(rejectedText({ reportError: 'bad' }, [event]), 'historical')
+  assert.equal(rejectedText({}, [event]), undefined)
+})
+
+test('Full L1 stops after the configured remap allowance and never promotes the rejected report', async t => {
+  const f = await fullFixture(t)
+  f.settings.stageLimits.revisions = 1
+  const task = await f.start('inspect', { taskType: 'research', constraints: ['全程只读'], criteria: ['a','b'] })
+  const agent = f.agents.get(task.sessionId)
+  await f.check(task)
+  let ended = false
+  const submit = args => f.definitions.get('pstack_work').definition.execute(args, { agent, concludeTurn() { ended = true } })
+  const first = await submit({ action: 'report', verdict: 'PASS', evidence: 'draft', coverage: { C1: 'one' } })
+  assert.equal(first.status, 'NEEDS_MAPPING')
+  assert.equal(ended, false)
+  const last = await submit({ action: 'remap', draftId: first.draftId, coverage: { C1: 'one' } })
+  assert.equal(last.verdict, 'BLOCKED')
+  assert.ok(ended)
+  f.stop(task); await f.sync()
+  const goal = (await f.view()).goals[0]
+  assert.equal(goal.status, 'failed')
+  assert.equal(goal.tasks[0].report, undefined)
+  assert.equal(goal.tasks[0].rejectedReports.length, 2)
+  assert.equal((await f.tasks.output(f.root, { taskId: task.id })).verified, false)
+})
+
+test('Full direct /pstack dispatch masks tools before activation without granting execution rights', async t => {
+  const f = await fullFixture(t)
+  let allowed
+  f.root.ctx = { get: () => ({ restrict({ allow }) { allowed = allow; return () => { allowed = undefined } } }) }
+  f.root.session.active = false
+  f.ctx.hooks.get('agent/inbox/claimed')({ agent: f.root, message: {
+    source: { kind: 'user' }, content: [{ type: 'text', text: '/pstack\n\n请创建一个子任务，对当前项目进行只读检查。' }],
+  } })
+  assert.deepEqual(allowed, ['pstack_task_create','pstack_task_control'])
+  assert.equal(f.tasks.visible(f.root), false)
+  f.tasks.full.observeIntake(f.root.session, { type: 'turn/end' })
+  assert.equal(allowed, undefined)
 })

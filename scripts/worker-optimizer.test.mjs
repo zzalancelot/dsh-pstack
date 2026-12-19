@@ -210,6 +210,10 @@ test('installed DSH loop admits a tool-free worker request and continues automat
   const peer = {}
   const peerTools = tools.getAll(peer)
   ctx.on('session/event', (session, event) => opt.pool.event(session, event))
+  const restoreDispatch = opt.pool.mask(agent, new Set(['read']), false, true)
+  assert.deepEqual(tools.getAll(agent).map(t => t.name), ['read'])
+  assert.deepEqual(tools.getAll(peer), peerTools)
+  restoreDispatch()
   opt.prepare(agent, undefined, false, () => ({ task: { id: 'test' } }), { taskId: 'test', mode: 'lite' })
   assert.deepEqual(tools.getAll(agent), [])
   assert.deepEqual(tools.getAll(peer), peerTools)

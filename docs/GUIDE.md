@@ -109,13 +109,29 @@ Full coordinators dispatch explicit worker requests directly. Once all work on a
 
 Research workers with directory listing access can use `pstack_check(suite="inventory")` for fingerprinted counts of regular files, top-level entries, lib extensions and common test paths. It skips .git, node_modules, .pstack and symlinks, with a limit of 20,000 entries. Read source files for implementation claims and run any required suites separately.
 
-Long read, glob, grep and inventory listings use 4,096-character pages. Follow the returned `pstack_work(action="page", pageId=…, offset=…)` hint. Each task keeps up to eight long results in memory, each capped at 524,288 characters. Narrow the query if a page expires or hits the cap.
+Inventory returns a summary. Use `pstack_work(action="inventory", query="top")` for the top level. Other queries include `tests`, `fixtures`, `helpers`, `files` and `extensions`. Select a relative directory with `scope`, use `summaryOnly` for counts and follow `nextOffset` for more rows. Test classification uses path and name heuristics. After reload, recovery requires matching listing and project fingerprints.
+
+Long read, glob and grep results use 4,096-character pages. Follow the returned `pstack_work(action="page", pageId=…, offset=…)` hint. Each assignment retains eight recent results capped at 524,288 characters each, plus up to 128 compressed in-memory snapshots totaling at most 4 MiB. Narrow the query if a page expires. Inventory has a separate cache.
+
+Identical failures for the same source within one model step count once toward consecutive failures. Every call still counts toward the tool budget. Lite research with evidence can use one remaining step after repeated failures for a BLOCKED or substantiated PARTIAL report. No further work or PASS is allowed. Parent summaries include completed checks.
+
+### Full worker permissions
+
+Set `workerPermissions` for new tasks. At launch, explicit parent read-only and workspace-write ceilings constrain the worker. Task restrictions and host approvals still apply. No mode grants raw Bash or requests system elevation.
+
+- `inherit` (default) uses available permissions within these bounds.
+- `strict` limits read-only research to scoped reads and inventory. Report missing required command evidence as blocked.
+- `ask` requires user approval for isolated checks via `pstack_work(action="permission", capability="isolatedShell", question="reason")`. Tasks forbidding escalation cannot make this request. Approval applies to this assignment only and does not replace host approval.
+
+Use `capabilities` for tool requests. Binary presence alone is provisional. A restricted host probe or an actual check confirms sandbox availability. Probe results are cached for up to 30 seconds per task and host policy.
 
 ### Session reuse and compaction
 
 On hosts with native pruning and token metering, a worker keeps the same session and original audit events across assignments. Archive markers replace old assignments and complete exchanges in model history. System instructions, host policies and unpaired calls remain intact. A changed protocol version, policy or role refreshes the worker instructions. Older hosts retain the original history.
 
 Starting at step five, every fourth step shortens long read, glob and grep results at least four steps old. The preview includes a `page` reference scoped to the current task. Explicit dispatch exposes create and control, while automatic summary exposes status and output.
+
+Capability requests are excluded from progress and delivery. Read-only research prefers inventory and authorized reads. A coordinator suggestion alone cannot require a shell. Explicit execution requirements and mandatory suites still apply. Omit acceptanceLevel by default. The legacy value standard maps to L2. Check failures count consecutively by cause. On stage limits the coordinator can retrieve the stop reason and UNVERIFIED read excerpts via pstack_task_output.
 
 Read-only research re-evaluates inferred shell dependencies and preserves explicit execution requirements. Pass only `{"suite":"inventory"}`. Within one plugin process, matching fingerprints and directory metadata allow reuse of counts with a fresh evidence ID. Acceptance always recounts.
 
@@ -185,13 +201,23 @@ Ask for “L2 standard acceptance” or “L3 strict acceptance” when submitti
 
 #### Evidence and revisions
 
-Request `filesystem.read`. Use `pstack_work(action="details", taskId="task-1")` for the delivery, citations and paths to recheck. Use `action="evidence"` with that task ID to list indexed results, then pass an `evidenceId` and a `line` or `offset`. The index records paths, captured line ranges and hashes. Text stays in DSH logs. Missing, redacted or truncated results require fresh reads. L1 escalates uncaptured file citations. Search results only cover matched lines. A captured range does not validate the interpretation.
+Criterion IDs are stable within a task revision. Submit `coverage` by criterion, for example `{"C1":["ev-12","ev-18"],"C2":["Inventory counts checked"]}`. Stages can include `evidenceIds` alongside the required check ID. Positional arrays remain supported. Repeated rows tagged with the same ID, such as `C1:`, are grouped locally.
+
+For L1 `NEEDS_MAPPING`, send `action="remap"`, the returned `draftId` and coverage only. Use one-based source rows, for example `{"C1":[1,2],"C2":[3]}`. Include every source row or supply replacement text. Stage budgets and revision limits still apply. Invalid checks cannot pass through remapping. Parents can page through rejected drafts marked UNVERIFIED using `pstack_task_output`. Older tasks require the original tool call log.
+
+A single task inherits goal criteria and keeps additional requirements. Use `pstack_work(action="evidence", query="reads")` for merged line ranges. Compaction keeps brief file, line and evidence references. Only retrieved consecutive pages bound to the original tool result count. Missing pages, redactions and partial lines do not establish coverage. Search covers matched lines only.
+
+For L1 `NEEDS_EVIDENCE`, read only missing ranges from `gaps`, then use `action="supplement"` with the same `draftId`. One focused supplement is available. Remaining gaps and escalation reasons appear in the task center. L2 uses the delivery task ID with `action="details"` to locate changes and gaps. Replay key text through `action="evidence"`, `evidenceId` and `line`. Mandatory suites and independent review still apply. Line coverage does not validate interpretation.
+
+Known tool group names supplied as skills use the normal capability authorization path. Inventory separates `namedTests` matching `*.test.*` from test sources identified by naming rules, test support code in `helpers` and data in `fixtures`.
 
 A failed independent review reopens read-only acceptance and archives the old report and findings. Resubmit corrections and obtain a fresh review. Product defects still go to the delivery owner through ISSUES.
 
 #### Stage budgets
 
-Settings → Full 阶段预算与止损 controls per-stage limits. Defaults allow 64 model requests, 160 tool calls and two report revisions. Two repeated failures of the same tool or capability stop the stage. L2 defaults to 50% of measured execution tokens. Execution and L3 have no default token cap. Zero disables a limit except that zero revisions forbids revisions. Checks use recorded DSH usage including cache, excluding external CLI costs. Missing execution usage leaves call limits in force. A request or tool batch can overshoot. At the next model boundary pstack stops the stage and reports BLOCKED with the reason.
+Settings → Full 阶段预算与止损 sets a default of **20 acceptance rounds** for L2 and L3 through `stageLimits.acceptanceRounds`. Each model reply counts once. Parallel tool calls, attempts without a reply and compaction replacements do not add rounds. Automatic rechecks after repair share the round count for the goal revision. The last four rounds include reminders. A successful final round counts. An unfinished review stops before the next request. Acceptance no longer uses token limits or the execution model request limit.
+
+Execution defaults to 64 model calls and no token limit. Stage defaults include 160 tool calls, two consecutive failures per tool or capability and two report revisions. Zero disables a limit except that zero revisions forbids revisions. Task details show uncached input, cache reads and writes, output, model calls and tool calls per stage. External CLI and missing DSH usage may be excluded.
 
 For a single worker, execution, acceptance, repair and rechecking share a session ID. Each stage has a new task ID and requires fresh evidence and grants. Parallel workers use separate sessions and a separate combined review. For L2 and L3, read-only Standard acceptance checks the original request, revisions and integrated result. It runs `pstack_check` and reports evidence for each criterion. Acceptance requires any `test:integration` and `test:e2e` scripts declared in the root package.json, closeout and configured review. Test suites include Node, npm test/check/integration/e2e, pytest, Cargo and Go. The runner uses host Bash with a read-only sandbox on macOS or Linux with bubblewrap. Tests can write to a temporary directory. They have no external network access. Each suite has a 120-second timeout. Missing sandbox support, missing evidence, required device checks that cannot run and stale results block delivery. Acceptance reserves the declared read and write paths against conflicting writes. Concurrent changes elsewhere can still invalidate the whole-workspace fingerprint. An interrupted rerun invalidates the prior pass for that suite. A reported integration defect with a responsible task schedules up to two repair rounds. Check the task center for the final verdict. Token counts depend on host usage records and can be incomplete.
 
