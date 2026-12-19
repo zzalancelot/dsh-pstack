@@ -1,4 +1,4 @@
-import { isAgent } from './workspace-state.mjs'
+import { isAgent, isTaskStatus } from './workspace-state.mjs'
 import type { Agent, Controller, Session, SessionEvent, SessionState, Task, Tree, Workspace } from './workspace-domain.mjs'
 import type { Assignment, TaskExecution, TaskInput, WorkspaceContext, WorkspaceRuntime, WorkspaceSettings } from './workspace-services.mjs'
 import { errorMessage as message, isRecord, isSessionId, isWorkerMode } from '../shared/contracts.mjs'
@@ -16,7 +16,7 @@ function isAssignment(info: unknown, sessionId: string): info is Assignment {
 function isWorkspace(data: unknown, id: string): data is Workspace {
   return isRecord(data) && data.version === 1 && data.coordinatorSessionId === id && typeof data.enabled === 'boolean' &&
     Array.isArray(data.tasks) && data.tasks.every((task: unknown) => isRecord(task) &&
-      typeof task.id === 'string' && typeof task.status === 'string' &&
+      typeof task.id === 'string' && isTaskStatus(task.status) &&
       (task.mode === undefined || isWorkerMode(task.mode))) &&
     typeof data.nextId === 'number' && Number.isSafeInteger(data.nextId) && data.nextId >= 1
 }

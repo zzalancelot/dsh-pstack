@@ -4,6 +4,10 @@ export { SESSION_ID as SAFE_ID } from '../shared/contracts.mjs'
 export const RUNNING = new Set<TaskStatus>(['running', 'waiting'])
 export const LIVE = new Set<TaskStatus>(['starting', ...RUNNING, 'cancelling'])
 export const TERMINAL = new Set<TaskStatus>(['completed', 'failed', 'cancelled'])
+const taskStatuses: ReadonlySet<string> = new Set<TaskStatus>(['queued', 'parked', ...LIVE, ...TERMINAL])
+export function isTaskStatus(value: unknown): value is TaskStatus {
+  return typeof value === 'string' && taskStatuses.has(value)
+}
 export const unfinished = (task: Pick<Task, 'status' | 'paused'>) => !TERMINAL.has(task.status)
 // Paused tasks retain their plan, but have no work for StopAll to interrupt.
 export const unpausedWork = (task: Pick<Task, 'status' | 'paused'>) => unfinished(task) && !task.paused

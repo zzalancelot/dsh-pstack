@@ -4881,3 +4881,15 @@ test('Full direct /pstack dispatch masks tools before activation without grantin
   f.tasks.full.observeIntake(f.root.session, { type: 'turn/end' })
   assert.equal(allowed, undefined)
 })
+
+test('workspace restore rejects unknown task statuses without modifying the store', async t => {
+  const f = await fixture(t)
+  await f.tasks.setEnabled('root', true)
+  const file = join(f.cwd, '.pstack/workspace-tasks/root.json')
+  const data = JSON.parse(await readFile(file, 'utf8'))
+  data.tasks = [{ id: 't1', status: 'running-unknown' }]
+  const raw = JSON.stringify(data)
+  await writeFile(file, raw)
+  await assert.rejects(f.make().isEnabled('root'), /Invalid workspace task store/)
+  assert.equal(await readFile(file, 'utf8'), raw)
+})
