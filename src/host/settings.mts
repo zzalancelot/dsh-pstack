@@ -89,14 +89,15 @@ export function normalizeConfig(config: unknown) {
   const raw = fields(config)
   const input: Record<string, unknown> = { ...DEFAULTS, ...raw }
   const merged: Record<string, unknown> & { models: Record<string, unknown>; pools: Record<string, unknown>; efforts: Record<string, unknown> } = {
-    ...input, models: fields(input.models), pools: fields(input.pools), efforts: fields(input.efforts),
+    ...input, models: fields(input.models), pools: fields(raw.pools), efforts: fields(input.efforts),
   }
   const workerPermissions = merged.workerPermissions
   const collaboration = merged.collaboration
   const legacyReview = merged.models.verification
   const verificationModel = typeof merged.verificationModel === 'string' ? merged.verificationModel.trim() : ''
   // `alias` was the single-name field before the aliases list existed.
-  const rawAliases = typeof merged.aliases === 'string' ? merged.aliases : String(merged.alias ?? DEFAULTS.aliases)
+  const rawAliases = typeof raw.aliases === 'string' ? raw.aliases
+    : raw.aliases === undefined && typeof raw.alias === 'string' ? raw.alias : DEFAULTS.aliases
   return {
     autoAuthorizeModels: merged.autoAuthorizeModels !== false,
     stageLimits: normalizeLimits(merged.stageLimits),

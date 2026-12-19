@@ -150,3 +150,17 @@ test('a zero command budget is refused by the route instead of silently running 
   assert.equal((await request({ verificationMaxCommands: 100 })).status, 200)
   assert.equal((await request({ verificationMaxCommands: 101 })).status, 400)
 })
+
+test('direct configuration preserves a legacy alias until the list is explicitly set', () => {
+  assert.deepEqual(normalizeConfig({ alias: 'legacy' }).aliases, ['legacy'])
+  assert.deepEqual(normalizeConfig({ alias: 'legacy', aliases: '' }).aliases, [])
+  assert.deepEqual(normalizeConfig({ alias: 'legacy', aliases: 'new' }).aliases, ['new'])
+  assert.deepEqual(normalizeConfig({ alias: {} }).aliases, [])
+})
+
+test('pool defaults do not mask old roles or resurrect an explicitly cleared tier', () => {
+  const legacy = { models: { 'arena-runners': 'demo/a', 'swarm-workers': 'demo/b' }, reviewPanel: 'demo/c' }
+  assert.deepEqual(normalizeConfig(legacy).pools, { strong: 'demo/a', medium: 'demo/c', weak: 'demo/b' })
+  assert.deepEqual(normalizeConfig({ ...legacy, pools: { strong: '' } }).pools,
+    { strong: '', medium: 'demo/c', weak: 'demo/b' })
+})
