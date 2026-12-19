@@ -22,3 +22,7 @@
 ## 起点实测
 
 npm run check 收集 642，625 通过、17 跳过、0 失败（38.75 s）。历史决策证据路径警告不致失败。npm run check:pack 通过，784 文件、4764607 字节、81 项 Full 测试，62 个技能。node scripts/measure-prompts.mjs --samples 复现“宿主不支持子会话首步工具隔离”，旧模拟 agent 未提供 scoped tools，先单独修复测量夹具再固定输入。原始日志及压缩包在本地 artifacts/refactor。
+
+## 阶段记录
+
+Phase 0 b2bd951，夹具修复 dd147c0。Phase 1 引入 TS 5.9、esbuild 0.27、Node 20 和 React 19 类型，仅限开发。npm run build、typecheck、check（625/642、跳过 17）、check:pack（81/81）通过。独立评审提醒空目录在 checkout 不存在，构建兼容尚未引入 shared 的阶段，发布前先检查并构建。

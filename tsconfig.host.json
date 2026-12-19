@@ -1,0 +1,11 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "lib": ["ES2023"],
+    "module": "NodeNext",
+    "types": ["node"],
+    "allowJs": true,
+    "rootDirs": ["src/host", "lib"]
+  },
+  "include": ["src/host/**/*", "src/shared/**/*"]
+}
