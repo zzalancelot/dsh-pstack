@@ -65,9 +65,11 @@ test('release Pill backfills once, waits for GitHub, then pushes a single atomic
   git('push', '-q', 'origin', first + ':refs/tags/v0.70.2')
   run({}, /没有新的提交/)
   write('feature', 'test')
-  run({}, /工作树不干净/)
   git('add', 'feature')
+  run({}, /工作树不干净/)
   git('commit', '-qm', 'fix: improve startup')
+  // Untracked scratch files are local and must not block a tag-only release.
+  write('scratch', 'untracked')
   run()
   for (const path of docs) assert.equal(read(path), 'ds-harness-pstack@0.70.3')
   for (const path of ['package.json', 'dsh-plugin.json', 'package-lock.json']) {
@@ -80,6 +82,38 @@ test('release Pill backfills once, waits for GitHub, then pushes a single atomic
     assert.equal(git('ls-remote', 'origin', ref).split('\t')[0], git('rev-parse', 'HEAD'))
   }
   run({}, /没有新的提交/)
+})
+
+test('release Pill tags an already prepared manual version without inventing a patch bump', async t => {
+  const { cwd, git, env, write, read } = fixture(t)
+  git('init', '-q', '-b', 'main')
+  git('config', 'user.name', 'Fixture')
+  git('config', 'user.email', 'fixture@example.invalid')
+  git('init', '-q', '--bare', '../origin.git')
+  const url = 'git@github.com:zzalancelot/dsh-pstack.git'
+  git('remote', 'add', 'origin', url)
+  git('config', 'url.' + join(cwd, '..', 'origin.git') + '.insteadOf', url)
+  mkdirSync(join(cwd, 'docs'))
+  const pkg = { name: 'ds-harness-pstack', version: '0.80.0' }
+  write('package.json', JSON.stringify(pkg))
+  write('dsh-plugin.json', JSON.stringify(pkg))
+  write('package-lock.json', JSON.stringify({ ...pkg, packages: { '': pkg } }))
+  for (const file of ['README.md', 'README.zh.md', 'docs/GUIDE.md', 'docs/GUIDE.zh.md']) {
+    write(file, 'ds-harness-pstack@0.80.0')
+  }
+  write('CHANGELOG.md', '## v0.80.0\n\nManual release\n\n## v0.70.3\n\nPrevious release\n')
+  git('add', '.')
+  git('commit', '-qm', 'chore: prepare 0.80.0')
+  git('push', '-q', 'origin', 'main')
+  const prepared = git('rev-parse', 'HEAD')
+  const code = 'import { release } from ' + JSON.stringify(new URL('release.mjs', import.meta.url).href) +
+    '; await release({firstCommit:"' + prepared + '",verify:async()=>{}})'
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', code], { env, cwd, encoding: 'utf8' })
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(git('ls-remote', 'origin', 'refs/tags/v0.80.0').split('\t')[0], prepared)
+  assert.equal(git('ls-remote', 'origin', 'refs/heads/main').split('\t')[0], prepared)
+  assert.equal(git('log', '-1', '--format=%s'), 'chore: prepare 0.80.0')
+  assert.equal(read('package.json').includes('0.80.0'), true)
 })
 
 // Capture the exact tarball spec passed to npm without allowing a real upload.

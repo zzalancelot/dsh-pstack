@@ -47,9 +47,25 @@ function nextFiles(pkg, previous, changes) {
   return files
 }
 
+// A manually prepared version (for example 0.80.0) is released with the
+// version already in package.json; unlike a patch bump it needs no synthetic
+// release commit. Metadata, install examples and the changelog must agree.
+function requirePreparedVersion(pkg) {
+  const lock = json('package-lock.json')
+  const manifest = json('dsh-plugin.json')
+  requireState([manifest.version, lock.version, lock.packages[''].version].every(v => v === pkg.version),
+    '插件、npm 包与锁文件的版本不一致。')
+  for (const path of ['README.md', 'README.zh.md', 'docs/GUIDE.md', 'docs/GUIDE.zh.md']) {
+    requireState(read(path).includes(pkg.name + '@' + pkg.version), '未找到安装示例 ' + path)
+  }
+  requireState(read(log).startsWith('## v' + pkg.version + '\n'), 'CHANGELOG.md 与当前版本不匹配。')
+}
+
 export async function release({ preview = false, verify = checkRelease,
   firstCommit = 'c9caf061a42959222a3dce4c9759ea9a83f0d44a' } = {}) {
-  const clean = () => requireState(!git('status', '--porcelain'), '工作树不干净。请先提交或妥善保存改动，再点击发版。')
+  // Untracked scratch files stay local and are never pushed by this release
+  // flow; only tracked modifications can make the release state ambiguous.
+  const clean = () => requireState(!git('status', '--porcelain', '--untracked-files=no'), '工作树不干净。请先提交或妥善保存改动，再点击发版。')
   clean()
   requireState(git('branch', '--show-current') === 'main', '仅允许在 main 分支发版。')
   requireState(/^(?:git@github\.com:|https:\/\/github\.com\/)zzalancelot\/dsh-pstack(?:\.git)?$/i.test(git('config', '--get', 'remote.origin.url')),
@@ -83,9 +99,10 @@ export async function release({ preview = false, verify = checkRelease,
     if (!existsSync(log)) files = { [log]: read('.github/first-release.md') }
     else requireState(subject === bootstrap && main !== head, '首次发版已请求。请检查或重跑 ' + actions)
   } else {
-    // A rejected atomic push leaves the prepared release commit on main.
-    requireState(subject === 'chore: release ' + tag && main !== head && read(log).startsWith('## ' + tag + '\n'),
-      '缺少对应远程标签，请先检查上次发布。')
+    // Either a prepared release commit from a rejected push or a deliberately
+    // bumped version already committed on main. In both cases HEAD and its
+    // package version are the source of truth for the tag.
+    requirePreparedVersion(pkg)
   }
   const target = 'v' + pkg.version
   requireState(!refs.has('refs/tags/' + target), target + ' 标签已存在，停止发布。')

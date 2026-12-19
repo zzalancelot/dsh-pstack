@@ -1,3 +1,67 @@
+## v0.80.0
+
+**Less context noise, tighter permissions, stronger verification.**
+
+**更少的上下文噪音，更可控的权限，更扎实的验收。**
+
+### Smarter worker context / 更聪明的子会话上下文
+
+Worker prompts now keep only what the task needs. Generic identities, desktop instructions and guidance for unavailable tools are trimmed by default; `dsh-purge` prompt sections stay hidden unless a request explicitly opts in with “Enable dsh-purge”. Workers start with a tool-free first request, declare their needed capability groups in JSON, and receive only protocol tools plus authorized groups on the next request. More capabilities can be requested later through `pstack_work(action="capabilities")`; file reads, file changes, browser, mobile and remote inspection each have on-demand, automatic-after-authorization and hidden modes. A settings panel lets you scan local tools, MCP entries, skills and prompt sections without calling a model; optional strong-pool optimization only classifies unmatched tools and never grants permissions.
+
+子会话提示词现在只保留任务真正需要的内容：默认移除通用身份、桌面操作和不可用工具的说明，`dsh-purge` 提示段只有在请求中明确说“启用 dsh-purge”时才会加载。子会话首轮不携带工具，先用 JSON 声明所需能力组，下一轮只获得协议工具和已授权的能力组；之后可以随时通过 `pstack_work(action="capabilities")` 追加申请。文件读取、文件修改、浏览器、移动端和远程只读分别支持按需申请、授权后自动加载或隐藏。设置页的「子会话能力管理」可以在不调用模型的情况下扫描本机工具、MCP、技能与提示段；可选的强池优化只会给未知工具分类，不会赋予任何权限。
+
+Skills use the same on-demand model: a worker can ask its parent coordinator via `pstack_work(action="skills")` and receives only matching skill instructions. Instructions already in context are referenced by name and reloaded after compaction or skill changes. Unlike before, the full skill catalog is no longer injected into every worker prompt.
+
+技能同样按需加载：子会话可以通过 `pstack_work(action="skills")` 向父协调者请求，只返回匹配的技能说明；已在上下文中的说明会按名称复用，在压缩或技能变更后重新完整加载。完整技能目录不再注入每个子会话的提示词。
+
+Compared with native Agent-SubAgent and the first pstack release, the latest pstack consumes fewer tokens and finishes faster:
+
+与原生 Agent-SubAgent 和第一版 pstack 相比，最新 pstack 的 Token 消耗和执行耗时都更低：
+
+```text
+Token 消耗趋势
+原生 Agent-SubAgent
+██████████████████████████████  1,418,258
+第一版 pstack
+███████████████████               893,409
+最新 pstack
+██████████                        492,133
+
+执行效率对比
+原生 Agent-SubAgent
+███████████████████          133.7 秒
+第一版 pstack
+██████████████████           124.3 秒
+最新 pstack
+██████████████               103.4 秒
+```
+
+### Worker permissions and default mode / 子会话权限与默认模式
+
+Full tasks now support three worker permission modes: `inherit` (default, uses available permissions within the parent and host limits), `strict` (read-only research is limited to scoped reads and inventory) and `ask` (isolated shell checks require explicit user approval per task). No mode enables raw Bash or bypasses host approvals, and write scopes and exclusive resource leases still apply. You can also choose Standard or Full as the default mode for new sessions.
+
+Full 任务支持三种子会话权限模式：`inherit`（默认，在父会话与宿主限制内使用已授权能力）、`strict`（只读研究仅限授权的读取和清单查询）以及 `ask`（隔离 shell 检查需要用户逐次批准）。任何模式都不会开放原始 Bash 或绕过宿主审批，写入范围与独占资源租约仍然生效。新会话还可以设置默认进入 Standard 或 Full。
+
+### Acceptance levels and evidence / 分级验收与证据
+
+Acceptance now scales to risk and evidence coverage. L1 handles explicitly read-only Lite research with inventory checks; L2 is the standard independent review; L3 requires fresh independent verification for every criterion and cannot pass without a configured reviewer. `acceptanceLevel: auto` is the default and escalates when proof is missing. Stage budgets limit acceptance rounds, model calls, tool calls, consecutive failures and report revisions. Reports are checked against actual retrieved file ranges and evidence IDs, with gap filling and remapping for incomplete reports. If independent review fails, acceptance reopens in read-only mode with the old report archived, so corrections are preserved and rechecked rather than silently lost.
+
+验收现在会按风险和证据完整度分级。L1 面向显式只读的 Lite 研究任务，配合文件清单核验；L2 是标准独立验收；L3 要求每个验收项都经过配置好的评审模型或 CLI 做最新独立复核，没有配置评审就无法通过。默认 `acceptanceLevel: auto`，证据不足时会自动升级。阶段预算限制验收轮次、模型调用、工具调用、连续失败次数和报告修订次数。验收报告会对照实际读取过的文件行范围和证据 ID 检查，不完整的报告可以补齐缺口或重新映射。独立评审未通过时，验收会恢复只读状态并归档旧报告，修正不会被悄悄丢掉，而是重新复核。
+
+### Session reuse and long results / 会话复用与长结果
+
+For a single worker, execution, acceptance, repair and rechecking can share one session while each stage keeps its own task ID, fresh evidence and fresh grants; parallel workers still use separate sessions and a combined review. Old assignments are archived rather than deleted, and long read/glob/grep results are paged through `pstack_work` instead of flooding the context. Research workers also gain a fingerprinted `inventory` check covering files, tests, helpers, fixtures and extensions without scanning the whole tree.
+
+单条工作线的执行、验收、修复和复验现在可以复用同一个会话，但每个阶段仍有独立任务 ID，并要求重新取证与授权；并行 worker 仍使用独立会话和合并验收。旧任务分配会被归档而不是删除，冗长的 read/glob/grep 结果会通过 `pstack_work` 分页读取，避免一次灌满上下文。研究型 worker 还获得了带指纹的 `inventory` 清单查询，可统计文件、测试、测试辅助、fixture 和扩展名，不必扫描整棵目录树。
+
+### Task center and reliability / 任务中心与可靠性
+
+Task center now separates blocked, failed and reported-issues states, and shows each task's effective acceptance level, capabilities, detected entry points, check outcomes, elapsed time, retries and blockers. StopAll stays visible while paused work remains. Settings preserve legacy aliases and model pools during partial saves, and independent review can use a configured DSH model, Codex CLI or Cursor CLI. Resource leases now coordinate across parent sessions, persisted records reject malformed task, collaboration and history entries, and the run ledger aggregates global runs by parent session and model with child deduplication.
+
+任务中心现在区分阻塞、执行失败和发现问题三种状态，并展示任务的实际验收等级、能力、检测到的入口点、检查结果、耗时、重试和阻塞原因。只要还有暂停中的任务，StopAll 就会保持可见。设置页在部分保存时会保留旧别名与模型池；独立评审可以使用已配置的 DSH 模型、Codex CLI 或 Cursor CLI。资源租约支持跨父会话协调，持久化记录会拒绝损坏的任务、协作与历史条目，运行账本则按父会话和模型汇总全局运行，并对子会话去重。
+
+Install / 安装：`npm install ds-harness-pstack@0.80.0`
+
 ## v0.70.3
 
 - fix: wake peer coordinators when a worker releases its grant (1a74c6c)
