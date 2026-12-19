@@ -62,7 +62,7 @@ export function workerProtocol(task: Task, policy: ReturnType<typeof workerPolic
 function reviewBrief(goal: Goal, task: Task, prefix: string) {
   const payload = acceptanceContext(task.prompt)
   const data: Record<string, unknown> = { acceptanceLevel: task.acceptanceLevel, id: task.id, goalId: goal.id, revision: task.revision, constraints: goal.constraints,
-    criteria: numbered(task.criteria), mandatorySuites: task.mandatorySuites, decision: task.answer }
+    criteria: numbered(task.criteria ?? []), mandatorySuites: task.mandatorySuites, decision: task.answer }
   if (task.acceptanceLevel === 'L2' && goal.l1Failure) {
     const { reason, gaps, criteria } = goal.l1Failure
     data.focus = { reason, gaps: gaps?.slice(0, 6), criteria: criteria?.slice(0, 12) }
@@ -115,7 +115,7 @@ export function goalBrief(tree: Tree, task: Task, environment?: {protocol?: stri
     info.constraints = [...new Set([...goal.constraints, ...limits])]
     info.details = info.criteria ? 'pstack_work details: full requirements' : 'Read pstack_work details before acting'
   }
-  if (info.criteria) info.criteria = numbered(task.criteria)
+  if (info.criteria) info.criteria = numbered(task.criteria ?? [])
   for (const key of Object.keys(info)) if (Array.isArray(info[key]) && !info[key].length) delete info[key]
   return prefix + JSON.stringify(info)
 }

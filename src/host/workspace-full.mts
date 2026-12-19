@@ -661,7 +661,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
             if (!owner) throw new Error('ISSUES must name a completed deliverable taskId')
           }
           if (args.verdict === 'ISSUES' && reportOnly(task)) {
-            if (!args.coverage) normalizeCoverage(task.criteria, args.coverage, task.evidenceIndex)
+            if (!args.coverage) normalizeCoverage(task.criteria, args.coverage, task.evidenceIndex ?? [])
             if (resourceIssue(task)) throw new Error(resourceIssue(task))
             const hash = await projectFingerprint(tree.cwd, task.auditLog, task.writeScopes)
             if (!task.granted || !hasReportEvidence(task, hash)) throw new Error('Current terminal pstack_check evidence required for findings')
@@ -686,10 +686,10 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
           const needsCoverage = goal.acceptanceLevel === 'L1' && args.verdict === 'PASS' && exec.concludeTurn &&
             (settings.stageLimits?.revisions ?? 2) > 0
           if (required || needsCoverage || (args.coverage && (!Array.isArray(args.coverage) || args.coverage.length))) {
-            const rows = normalizeCoverage(task.criteria, args.coverage, task.evidenceIndex, originalRows)
+            const rows = normalizeCoverage(task.criteria, args.coverage, task.evidenceIndex ?? [], originalRows)
             args = { ...args, coverage: rows }
           }
-          const stages = stageSources(args.stages, task.evidenceIndex)
+          const stages = stageSources(args.stages, task.evidenceIndex ?? [])
           const coverage = Array.isArray(args.coverage) ? args.coverage : undefined
           task.citations = citationIndex(task.evidenceIndex ?? [], [...(coverage ?? []), evidence])
           const missing = missingCitations(task.citations)
