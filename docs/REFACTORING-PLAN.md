@@ -33,3 +33,6 @@ Phase 2 7be49ff，独立检查确认会话校验不变，CLI 解析仅用于格�
 
 Phase 3 227c7e4。Phase 4 模型、配置、授权、CLI、能力池及设置路由。提前迁移 settings-persistence 以在保存边界直接检查 ConfigEditor 接口，Schema 默认值引用 DEFAULTS。build、typecheck、check 627/644，跳过 17，原始提示无差异。两处迁移中的 JS 数组补充 JSDoc，避免空数组被推断为 never[]。
 独立评审确认原生授权及配置兼容，发现阶段预算局部更新可能丢失现有值，另行修复。项目快捷动作非 portal 回退问题由回归重现后独立修复 2dd8daf。
+
+Phase 4 2a0ba7f，独立修复 b42c554。新回归在旧版复现 revisions 从 7 被改回 2，改用锁内当前值并保留未来的预算字段。Phase 5 第一批包含指令、模式生命周期、历史、待办和项目动作服务。拆出动作解析、远程、执行及存储，写入事务保持在同一模块。build、typecheck、静态检查及 check 627/644，跳过 17，提示未变化。
+独立评审确认退出、历史恢复、动作写入与远端过滤无阻断回归。

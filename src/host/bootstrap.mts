@@ -1,3 +1,4 @@
+import type { PillContext } from './pill-tool.mjs'
 /**
  * dsh-pstack: bundled skill provider.
  *
@@ -23,7 +24,9 @@ import { createProvider } from './provider.mjs'
 
 import type { SettingsContext } from './settings-services.mjs'
 
-type PluginContext = SettingsContext & {
+import type { SessionContext } from './session-services.mjs'
+
+type PluginContext = PillContext & SessionContext & SettingsContext & {
   get(key: string): unknown
   skills: { registerProvider(factory: () => ReturnType<typeof createProvider>): void }
 }

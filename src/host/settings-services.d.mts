@@ -1,3 +1,4 @@
+import type { ProjectContext } from './action-contracts.mjs'
 import type { ModelAgent, ModelContext } from './model-context-services.mjs'
 import type { Settings } from './settings.mjs'
 import type { ConfigContext } from './settings-persistence.mjs'
@@ -28,7 +29,7 @@ interface Skill {
   description: string
 }
 
-export type SettingsContext = ConfigContext & ModelContext & {
+export type SettingsContext = ProjectContext & ConfigContext & ModelContext & {
   get(key: 'webServer'): WebServer | undefined
   get(key: 'skills'): { list(): Promise<Skill[]> } | undefined
   get(key: 'sessionQuery'): {

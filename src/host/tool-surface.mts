@@ -10,11 +10,11 @@ interface Definition<Args extends unknown[]> {
   isConcurrencySafe?(): boolean
   host?: string
 }
-export interface Tools<Args extends unknown[]> {
-  register(definition: Definition<Args>, options: { when(input: {agent: ToolAgent}): boolean }): unknown
+export interface Tools<Args extends unknown[], Agent extends ToolAgent = ToolAgent> {
+  register(definition: Definition<Args>, options: { when(input: {agent: Agent}): boolean }): unknown
   include?(selection: {
-    getAll(agent: ToolAgent): Definition<Args>[]
-    get(name: string, agent: ToolAgent): Definition<Args> | undefined
+    getAll(agent: Agent): Definition<Args>[]
+    get(name: string, agent: Agent): Definition<Args> | undefined
   }): unknown
 }
 
@@ -39,9 +39,9 @@ export function jsonTool<Args extends unknown[]>(definition: Definition<Args>) {
 
 // Each step captures a fresh tool list. Execution guards still apply if
 // a session changes state after capture.
-export function registerPublicTool<Args extends unknown[]>(tools: Tools<Args>, definition: Definition<Args>, when: (agent: ToolAgent) => boolean) {
+export function registerPublicTool<Args extends unknown[], Agent extends ToolAgent>(tools: Tools<Args, Agent>, definition: Definition<Args>, when: (agent: Agent) => boolean) {
   definition = jsonTool(definition)
-  const visible = (agent: ToolAgent) => !!agent?.session && agent.session.header?.origin !== 'subagent' && when(agent)
+  const visible = (agent: Agent) => !!agent?.session && agent.session.header?.origin !== 'subagent' && when(agent)
   if (typeof tools.include !== 'function') return tools.register(definition, { when: ({ agent }) => visible(agent) })
   return tools.include({
     getAll: agent => visible(agent) ? [definition] : [],

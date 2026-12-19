@@ -166,7 +166,7 @@ export function registerConfigRoute(ctx: SettingsContext, settings: Settings, co
           || (body.scope !== undefined && body.scope !== 'workspace' && body.scope !== 'global')) throw new Error('invalid project action')
       } catch { send(400, { ok: false, reason: 'session、id、布尔 confirmed 与可选 scope（workspace|global）需合法。' }); return }
       try {
-        const options = { confirmed: body.confirmed === true, scope: body.scope }
+        const options = { confirmed: body.confirmed === true, scope: body.scope } as const
         const result = await runProjectAction(ctx, body.session, body.id, options)
         send(200, { ok: true, result })
       } catch (error) {
