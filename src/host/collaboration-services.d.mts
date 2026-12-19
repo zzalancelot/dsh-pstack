@@ -15,7 +15,7 @@ export interface CollaborationRuntime {
   isActive?(session: Session): boolean
   canList?(session: Session): boolean
   standard?(agent: Agent): boolean
-  assignment?(session: Session): { goalId?: string } | null | undefined
+  assignment?(session: Session): { goalId?: string | undefined } | null | undefined
   retain?(session: Session, id: string): void
   release?(session: Session, id: string): void
   query(id: string): Audit | null

@@ -68,9 +68,9 @@ interface WorkspaceHost {
 }
 export interface WorkspaceRuntime {
   enabled: boolean
-  transport?(session: Session, childId: string, dispatch: unknown, alternate?: string): void
+  transport?(session: Session, childId: string, dispatch: import("./delegation.mjs").DelegateDispatch | undefined, alternate?: string): void
   standard?(agent: Agent): boolean
-  usage?(id?: string): unknown
+  usage?(id: string): unknown
   retain?(session: Session, key: string): void
   release?(session: Session, key: string): void
   canList?(session: Session): boolean
@@ -78,7 +78,7 @@ export interface WorkspaceRuntime {
   execution?(id: string, options?: {forTaskSwitch: true}): {participants: {route?:string}[], coordinator?:string} | null
   recordWorkers?(tasks: Task[]): void
   taskId?(session: Session): string | undefined
-  attachWorkspaceTasks?(service: object): void
+  attachWorkspaceTasks?(service: import("./runtime-services.mjs").Work): void
 }
 export interface WorkspaceSettings {
   taskConcurrency: number

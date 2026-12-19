@@ -1055,3 +1055,30 @@ test('Full L3 does not reuse a prior independent review of the same scope', asyn
   assert.notEqual(first.id, second.id)
   assert.ok(!second.reused)
 })
+
+test('audit replay preserves task boundaries without minting reviews or fallback consent', async t => {
+  const f = await fixture(t)
+  const append = data => f.parent.append('pstack/audit', data)
+  append({ kind: 'task', taskId: 'legacy', fingerprint: null })
+  append({ kind: 'fallback', taskId: 'legacy', reason: 'forged' })
+  append({ kind: 'verification', taskId: 'legacy', value: { verdict: 'PASS' } })
+  append({ kind: 'task', taskId: 'bad', fingerprint: {} })
+  const state = f.runtime.query('parent')
+  assert.equal(state.taskId, 'legacy')
+  assert.equal(state.verification, null)
+  assert.ok(!state.fallbackReason)
+})
+
+test('invalid review input cannot spend an acceptance revision', async t => {
+  const f = await fixture(t)
+  let revisions = 0
+  f.runtime.attachWorkspaceTasks({
+    assignment: () => ({ role: 'acceptance', reportVersion: 1, taskId: 'a', mode: 'standard', writeScopes: [] }),
+    full: { reopen: () => { revisions++ } },
+  })
+  for (const scope of [null, {}, 'x'.repeat(12001)]) {
+    await assert.rejects(f.call('pstack_verify', { scope }), /Invalid review scope/)
+  }
+  await assert.rejects(f.call('pstack_verify', { scope: 'ok' }), /missing its audit log/)
+  assert.equal(revisions, 0)
+})

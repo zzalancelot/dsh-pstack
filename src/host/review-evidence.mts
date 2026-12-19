@@ -19,7 +19,7 @@ export interface ReviewContext {
   peers?: unknown
   resources?: unknown
   writingEvidence?: Write[]
-  baseline?: { capturedAt: unknown; fingerprint: string; files: Manifest }
+  baseline?: { capturedAt: unknown; fingerprint: string; files: Manifest } | undefined
 }
 interface Delta {
   path: string

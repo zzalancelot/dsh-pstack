@@ -1,5 +1,5 @@
 import { isAgent, isTaskStatus } from './workspace-state.mjs'
-import type { Agent, Controller, Session, SessionEvent, SessionState, Task, Tree, Workspace } from './workspace-domain.mjs'
+import type { Agent, Session, SessionEvent, SessionState, Task, Tree, Workspace } from './workspace-domain.mjs'
 import type { Assignment, TaskExecution, TaskInput, WorkspaceContext, WorkspaceRuntime, WorkspaceSettings } from './workspace-services.mjs'
 import { errorMessage as message, isRecord, isSessionId, isWorkerMode } from '../shared/contracts.mjs'
 
@@ -34,7 +34,7 @@ import { createTaskLifecycle, taskEvents, LIVE, RUNNING, SAFE_ID, TERMINAL, occu
 import { createTaskScheduler } from './workspace-scheduler.mjs'
 import { allTasks, checkCapacity, find, manageBatch, recovered, recovery, restoreBatches, snapshot, summary } from './workspace-batches.mjs'
 import { projectFingerprint } from './project-checks.mjs'
-import { createResourceScheduler, recoverWaiter, resourceMetrics, resourceIssue, resourceLabel, resourcePools, resourcePoolsSchema, filePool } from './workspace-resources.mjs'
+import { createResourceScheduler, recoverWaiter, resourceMetrics, resourceIssue, resourceLabel, resourcePools, filePool } from './workspace-resources.mjs'
 import { registerPublicTool } from './tool-surface.mjs'
 import { readFile, writeFile, mkdir, rename } from 'node:fs/promises'
 import { existsSync, readFileSync, renameSync, statSync, unlinkSync } from 'node:fs'
@@ -620,7 +620,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
   }
   const service = {
     assignment, full, optimizeWorkers: optimizer.optimize, scanCapabilities: optimizer.pool.scan,
-    async reviewContext(session: Session, writingEvidence: unknown, taskId: string) {
+    async reviewContext(session: Session, writingEvidence: import("./file-attribution.mjs").WritingEvidence[], taskId: string) {
       const job = assignment(session)
       const id = job?.coordinatorSessionId ?? session.id
       if (!job && !trees.has(id) && !existsSync(join(cwdOf(session) ?? '.', '.pstack', 'workspace-tasks', id + '.json'))) return

@@ -3,14 +3,18 @@ import type { ModelContext, AuthorizationSession } from './model-context-service
 export interface Message {
   id?: string
   role?: string
-  source?: { kind: string; form?: string; name: string }
+  source?: { kind: string; form?: string; name: string; archive?: string }
   content?: { type: string; text: string }[]
 }
 export interface Todo { content: string; status: 'completed' | 'pending' | 'in_progress' }
 export interface Event {
   seq: number
   type: string
-  data: Message & { reason?: { kind: string }; todos?: Todo[]; allowedModels?: unknown }
+  data: Message & {
+    callId?: string; name?: string; childId?: string
+    provider?: string; model?: string
+    header?: {config: {provider: string; model: string}}
+    reason?: { kind: string }; todos?: Todo[]; allowedModels?: unknown }
 }
 export interface Session extends AuthorizationSession {
   header: { origin?: string; parentSession?: string; cwd?: string; agentPreset?: string }

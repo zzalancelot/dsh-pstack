@@ -812,7 +812,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
     const transition = (t: Task) => [t.status, t.phase, t.granted, t.waitingSince ?? '', ...(t.blockers ?? [])].join('|')
     const transitions = tree.data.tasks.map(transition)
     for (const goal of tree.data.goals) {
-      const usage = runtime.usage?.(goal.coordinatorTaskId)
+      const usage = goal.coordinatorTaskId ? runtime.usage?.(goal.coordinatorTaskId) : undefined
       if (isRecord(usage) && isRecord(usage.buckets)) {
         const buckets = Object.fromEntries(Object.entries(usage.buckets)
           .filter((pair): pair is [string, number] => typeof pair[1] === 'number'))

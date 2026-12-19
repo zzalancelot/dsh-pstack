@@ -29,7 +29,7 @@ import type { SettingsContext } from './settings-services.mjs'
 
 import type { SessionContext } from './session-services.mjs'
 
-type PluginContext = CollaborationContext & DelegationContext & WorkspaceContext & PillContext & SessionContext & SettingsContext & {
+type PluginContext = import('./runtime-services.mjs').RuntimeContext & CollaborationContext & DelegationContext & WorkspaceContext & PillContext & SessionContext & SettingsContext & {
   get(key: string): unknown
   skills: { registerProvider(factory: () => ReturnType<typeof createProvider>): void }
 }

@@ -190,6 +190,7 @@ export function createRunLedger({
   }
   function workers(tasks: readonly WorkerTask[]) {
     for (const task of tasks) {
+      if (!task.coordinatorTaskId) continue
       const run = runs.get(task.coordinatorTaskId)
       if (!run) continue
       let worker = run.workers.find((item) => item.taskId === task.id)

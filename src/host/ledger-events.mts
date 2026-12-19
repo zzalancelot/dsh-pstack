@@ -38,8 +38,8 @@ export interface LedgerSession {
 }
 export interface WorkerTask {
   id: string
-  coordinatorTaskId: string
-  batchId?: string
+  coordinatorTaskId?: string | null | undefined
+  batchId?: string | null
   retryOf?: string
   sessionId?: string
   status: string

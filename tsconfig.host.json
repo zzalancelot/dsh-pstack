@@ -3,9 +3,7 @@
   "compilerOptions": {
     "lib": ["ES2023"],
     "module": "NodeNext",
-    "types": ["node"],
-    "allowJs": true,
-    "rootDirs": ["src/host", "lib"]
+    "types": ["node"]
   },
   "include": ["src/host/**/*", "src/shared/**/*"]
 }

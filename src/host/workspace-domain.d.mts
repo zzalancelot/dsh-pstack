@@ -1,3 +1,4 @@
+import type { Session as HostSession } from './session-services.mjs'
 import type { WorkerInput } from './workspace-services.mjs'
 import type { WorkerMode } from '../shared/contracts.mjs'
 import type { ResourceAssignment } from './workspace-resources.mjs'
@@ -277,23 +278,23 @@ export interface SessionEvent {
     mode?: string
   }
 }
-export interface Session {
+export interface Session extends HostSession {
   id: string
-  header?: {agentPreset?: string, cwd?: string, origin?: string, parentSession?: string}
+  header: {agentPreset?: string, cwd?: string, origin?: string, parentSession?: string}
   surface?: {nodes?: number[]}
   append(type: string, data: object, options?: object): void
   append(batch: unknown[]): void
   eventAt?(seq: number): SessionEvent
-  deriveMessages?(): Message[]
+  deriveMessages(): (Message & import("./session-services.mjs").Message)[]
   inheritedEventCount?: number
-  snapshotEvents(): SessionEvent[]
+  snapshotEvents(): (SessionEvent & import("./session-services.mjs").Event)[]
   isOwnSeq?(seq: number): boolean
   deriveEventMessage?(event: SessionEvent): Message | undefined
 }
 export interface Agent {
   session: Session
   inject?(message: Message): void
-  model?: {select(route: {provider: string, model: string, reasoningEffort?: string}): void}
+  model?: {current?(): import("../shared/models.mjs").NativeRoute | undefined; select(route: {provider: string, model: string, reasoningEffort?: string}): void}
   followup?(message: Message & {id: string}): void
   whenIdle?(): Promise<void>
   ctx: {

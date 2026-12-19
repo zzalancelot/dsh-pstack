@@ -50,7 +50,7 @@ export interface DelegationRuntime {
   enabled: boolean
   isActive(session: Session): boolean
   prepare(args: DelegateArgs, exec: DelegateExecution): Promise<Preflight>
-  assignment?(session: Session): { role?: string; writeScopes?: readonly string[] } | null | undefined
+  assignment?(session: Session): { role?: string | undefined; writeScopes?: readonly string[] } | null | undefined
   taskId?(session: Session): string | undefined
   canList?(session: Session): boolean
   standard?(agent: DelegateAgent): boolean

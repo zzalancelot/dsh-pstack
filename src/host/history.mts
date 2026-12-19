@@ -25,7 +25,7 @@ type HistorySession = Session & {
   isOwnSeq(seq: number): boolean
   append(batch: Change[]): void
 }
-type HistoryAgent = CommandAgent & { session: HistorySession }
+export type HistoryAgent = CommandAgent & { session: HistorySession }
 interface Execution { agent: HistoryAgent; signal: AbortSignal }
 interface Query { id: number; offset?: number; find?: string }
 export type HistoryContext = {
