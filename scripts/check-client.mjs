@@ -1239,6 +1239,9 @@ if (card !== undefined) {
   group.getBoundingClientRect = () => ({ right: 518 })
   instance.observers.at(-1).callback(); tree = instance.render(mark, props)
   if (tree.props.style.width !== 174) failures.push('mode width did not reserve controls following the mark in the left group')
+  node.currentCSSZoom = 1.25
+  instance.observers.at(-1).callback(); tree = instance.render(mark, props)
+  if (tree.props.style.width !== 137) failures.push('zoomed viewport pixels were applied as local CSS pixels')
   props.useSessionStatus = () => 'idle'
   tree = instance.render(mark, props)
   const idleTrigger = tree.children.find(child => child?.props?.['data-pstack-mode-trigger'] === '')

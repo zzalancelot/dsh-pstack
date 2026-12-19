@@ -370,6 +370,18 @@ try {
     if (width === 1040) await writeFile(join(output, 'full-row-narrow.png'), Buffer.from((await page.call('Page.captureScreenshot', { format: 'png' })).data, 'base64'))
   }
   record('Full status with a failed goal and StopAll stays on one row through window resizes')
+  for (const scheme of ['dark', 'light']) {
+    await page.call('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] })
+    await evaluate("document.documentElement.style.zoom = '125%'")
+    await until(() => evaluate(`(() => {
+      const a = ${trigger}?.getBoundingClientRect(), b = ${stopAll}?.getBoundingClientRect()
+      return matchMedia('(prefers-color-scheme: ${scheme})').matches && a?.width > 0 && b?.width > 0 &&
+        b.left > a.right && a.top < b.bottom && b.top < a.bottom && b.right <= innerWidth
+    })()`))
+  }
+  await evaluate("document.documentElement.style.removeProperty('zoom')")
+  await page.call('Emulation.setEmulatedMedia', { features: [] })
+  record('Full controls remain visible on one row at 125% CSS zoom in light and dark system preferences')
   await writeFile(join(output, 'full-stop-all.png'), Buffer.from((await page.call('Page.captureScreenshot', { format: 'png' })).data, 'base64'))
   const previousControl = await evaluate(`(() => {
     const rect = ${stopAll}.getBoundingClientRect()

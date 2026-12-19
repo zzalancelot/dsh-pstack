@@ -2873,11 +2873,14 @@ var pstack = (() => {
         if (!alive || modeNode.isConnected === false) return;
         const frameStyle = style(frame);
         const visiblePeers = peers.filter((node) => style(node).display !== "none");
-        const reserved = visiblePeers.reduce((total, node) => total + node.getBoundingClientRect().width, 0) + number(frameStyle.columnGap) * visiblePeers.length;
-        const edge = frame.getBoundingClientRect().right - number(frameStyle.paddingRight) - number(frameStyle.borderRightWidth);
+        const bounds = frame.getBoundingClientRect();
+        const scale = modeNode.currentCSSZoom || ("offsetWidth" in frame && typeof frame.offsetWidth === "number" && frame.offsetWidth ? bounds.width / frame.offsetWidth : 1);
+        const reserved = visiblePeers.reduce((sum, node) => sum + node.getBoundingClientRect().width, 0);
+        const spacing = number(frameStyle.columnGap) * visiblePeers.length + number(frameStyle.paddingRight) + number(frameStyle.borderRightWidth);
         const mark = modeNode.getBoundingClientRect();
         const trailing = row && group ? Math.max(0, group.getBoundingClientRect().right - mark.right) : 0;
-        setModeWidth(Math.max(0, Math.floor(edge - mark.left - reserved - trailing)));
+        const remaining = (bounds.right - mark.left - reserved - trailing) / scale - spacing;
+        setModeWidth(Math.max(0, Math.floor(remaining)));
       };
       measure();
       const observer = new ResizeObserver(measure);

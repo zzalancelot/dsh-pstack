@@ -88,18 +88,19 @@ export function ModeMark(props: ComposerProps) {
       if (!alive || modeNode.isConnected === false) return
       const frameStyle = style(frame)
       const visiblePeers = peers.filter((node) => style(node).display !== 'none')
-      // Auto margins consume unused space; they are not reserved controls.
-      const reserved =
-        visiblePeers.reduce((total, node) => total + node.getBoundingClientRect().width, 0) +
-        number(frameStyle.columnGap) * visiblePeers.length
-      const edge =
-        frame.getBoundingClientRect().right - number(frameStyle.paddingRight) - number(frameStyle.borderRightWidth)
-      // DSH may put another picker after us in the left group, even
-      // through display:contents slots. Reserve its actual footprint.
+      // DOMRects use viewport pixels. Flex gaps, padding and the width we
+      // assign use local CSS pixels, even when the host zooms its root.
+      const bounds = frame.getBoundingClientRect()
+      const scale = modeNode.currentCSSZoom ||
+        ('offsetWidth' in frame && typeof frame.offsetWidth === 'number' && frame.offsetWidth ? bounds.width / frame.offsetWidth : 1)
+      // Auto margins consume unused space and are not reserved controls.
+      const reserved = visiblePeers.reduce((sum, node) => sum + node.getBoundingClientRect().width, 0)
+      const spacing = number(frameStyle.columnGap) * visiblePeers.length +
+        number(frameStyle.paddingRight) + number(frameStyle.borderRightWidth)
       const mark = modeNode.getBoundingClientRect()
       const trailing = row && group ? Math.max(0, group.getBoundingClientRect().right - mark.right) : 0
-      // Read the surrounding allocation, but size only our own element.
-      setModeWidth(Math.max(0, Math.floor(edge - mark.left - reserved - trailing)))
+      const remaining = (bounds.right - mark.left - reserved - trailing) / scale - spacing
+      setModeWidth(Math.max(0, Math.floor(remaining)))
     }
     measure()
     const observer = new ResizeObserver(measure)
