@@ -14,15 +14,51 @@ const text = (blocks?:{type:string;text?:string}[]) => (blocks ?? []).filter(blo
 const copy = <T,>(value:T):T => JSON.parse(JSON.stringify(value))
 
 // Old profiles can contain log-only panel events. New writes stay in memory.
-function isPanelData(value:unknown):value is PanelData {
- if(!isRecord(value) || typeof value.id!=='string')return false
- switch(value.action){
- case 'start':return typeof value.title==='string' && (value.participants==null || Number.isInteger(value.participants))
- case 'agent':return isRecord(value.agent) && typeof value.agent.id==='string' && Array.isArray(value.agent.activity)
- case 'interrupt':return true
- case 'finish':case 'cancel':case 'exit':return typeof value.summary==='string' && Array.isArray(value.selected)
- default:return false
- }
+const optionalText = (value: unknown) => value === undefined || typeof value === 'string'
+
+function validParticipant(value: unknown) {
+  return isRecord(value) && !Object.hasOwn(value, '__proto__') &&
+    typeof value.id === 'string' && value.id.length > 0 &&
+    typeof value.name === 'string' && typeof value.model === 'string' &&
+    typeof value.progress === 'string' && typeof value.conclusion === 'string' &&
+    optionalText(value.label) && optionalText(value.runId) && optionalText(value.stopReason) &&
+    typeof value.status === 'string' && ['pending', 'running', 'completed', 'cancelled', 'unknown', 'error'].includes(value.status) &&
+    Array.isArray(value.activity) && value.activity.every((item: unknown) =>
+      isRecord(item) && typeof item.id === 'string' && typeof item.name === 'string' &&
+      (item.status === 'running' || item.status === 'completed' || item.status === 'error'))
+}
+
+function validAudit(value: unknown) {
+  return isRecord(value) && Array.isArray(value.issues) &&
+    (value.verificationRequired === undefined || typeof value.verificationRequired === 'boolean') &&
+    (value.codeChanged === undefined || typeof value.codeChanged === 'boolean') &&
+    (value.closeout == null || (isRecord(value.closeout) &&
+      optionalText(value.closeout.kind) && optionalText(value.closeout.verdict)))
+}
+
+function isPanelData(value: unknown, limit: number): value is PanelData {
+  if (!isRecord(value) || typeof value.id !== 'string' || !value.id) return false
+  switch (value.action) {
+    case 'start':
+      return typeof value.title === 'string' && !!value.title.trim() && value.title.length <= 160 &&
+        (value.phase === undefined || value.phase === 'work' || value.phase === 'review') &&
+        (value.participants === undefined || (typeof value.participants === 'number' &&
+          Number.isInteger(value.participants) && value.participants >= 1 && value.participants <= limit))
+    case 'agent':
+      return validParticipant(value.agent)
+    case 'interrupt':
+      return true
+    case 'finish':
+    case 'cancel':
+    case 'exit':
+      return typeof value.summary === 'string' && typeof value.selectionReason === 'string' &&
+        Array.isArray(value.selected) && value.selected.every((id: unknown) => typeof id === 'string') &&
+        (value.audit === undefined || validAudit(value.audit)) &&
+        (value.status === undefined || (value.action === 'finish' &&
+          (value.status === 'completed' || value.status === 'not-verified' || value.status === 'awaiting-user')))
+    default:
+      return false
+  }
 }
 
 /** Presentation state is scoped to real parent sessions; no model reasoning is retained. */
@@ -120,7 +156,15 @@ export function registerCollaboration(ctx:CollaborationContext, { aliases = [], 
   // event makes the whole log unreadable to this harness: one session was lost
   // that way. The panel is live presentation only, so fold it in memory instead.
   const fold = (session:Session,event:HostEvent) => {
-    if (event.type===EVENT && isPanelData(event.data))write(session,event.data)
+    if (event.type !== EVENT || !isPanelData(event.data, discussionAgents ?? 5)) return
+    const data = event.data
+    if (data.action === 'finish') {
+      const group = parents.get(session.id)?.groups.get(data.id)
+      if (!group || data.selected.some(id => !group.agents.some(row => row.id === id && row.status === 'completed'))) return
+      if (data.status === 'awaiting-user' && (!group.humanConfirmation || data.selected.length ||
+          !group.agents.some(row => row.status === 'completed' && row.conclusion.trim()))) return
+    }
+    write(session, data)
   }
   // Passive panels use real, overlapping child runs. They do not reserve
   // seats, hold the mode open or become an explicit decision stage.
@@ -210,7 +254,7 @@ export function registerCollaboration(ctx:CollaborationContext, { aliases = [], 
     // Restore only recorded children, never infer membership from inherited history.
     const group = activeFor(session)
     if (group) {
-      group.status = 'awaiting-summary'
+      if (group.status !== 'awaiting-user') group.status = 'awaiting-summary'
       for (const row of group.agents) {
         if (row.status === 'running') row.status = 'unknown'
         children.set(row.id, { parent: session, group, row })

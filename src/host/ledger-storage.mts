@@ -82,7 +82,13 @@ export async function clearStoredRuns(root: string) {
   return { removed, failed }
 }
 
-type StoredCall = Pick<Call, 'tokens' | 'identity' | 'model' | 'provider'>
+interface StoredCall {
+  tokens?: Call['tokens']
+  identity?: unknown
+  model?: unknown
+  provider?: unknown
+}
+type StoredMetrics = Partial<Record<keyof Metric, unknown>>
 interface StoredRun {
   started: number | string
   rootSession: unknown
@@ -101,7 +107,7 @@ interface StoredRun {
     verification: unknown[]
     closeout: unknown[]
   }[]
-  workers?: { metrics?: Partial<Metric> }[]
+  workers?: { metrics?: StoredMetrics | null }[] | null
 }
 function validCall(call: unknown) {
   if (!isRecord(call)) return false
@@ -128,7 +134,8 @@ function validRun(value: unknown, taskId: string): value is StoredRun {
     !Number.isFinite(new Date(value.started).getTime())
   )
     return false
-  if (value.workers != null && !Array.isArray(value.workers)) return false
+  if (value.workers != null && (!Array.isArray(value.workers) || !value.workers.every((worker: unknown) =>
+    isRecord(worker) && (worker.metrics == null || isRecord(worker.metrics))))) return false
   return value.sessions.every(
     (row: unknown) =>
       isRecord(row) &&
@@ -141,7 +148,7 @@ function validRun(value: unknown, taskId: string): value is StoredRun {
       ['retries', 'verification', 'closeout'].every((key) => Array.isArray(row[key])),
   )
 }
-function metrics(raw: Partial<Metric>): Metric {
+function metrics(raw: StoredMetrics): Metric {
   const valid = (n: unknown) => (typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 ? n : 0)
   return {
     checks: valid(raw.checks),

@@ -285,3 +285,27 @@ test('Full history shows only coordinator runs and counts child usage once', asy
   assert.deepEqual(row.tokens, parent.tokens)
   assert.equal(row.tokens.total, row.sessions[0].tokens + row.sessions[1].tokens)
 })
+
+test('ledger isolates corrupt worker rows without hiding old calls or partial metrics', async t => {
+  const f = await fixture(t)
+  const { ledger, start, emit } = f.open()
+  start('valid')
+  emit('assistant/message', message(10))
+  await ledger.flush()
+  const original = await f.read('valid')
+  const write = (taskId, data) => writeFile(join(f.dir, taskId + '.json'), JSON.stringify({ ...original, taskId, ...data }))
+  const sessions = structuredClone(original.sessions)
+  delete sessions[0].calls[0].model
+  delete sessions[0].calls[0].provider
+  await write('old', { sessions, workers: [{ metrics: { checks: 2, futureField: true } }] })
+  await write('bad-worker', { workers: [true] })
+  await write('bad-metrics', { workers: [{ metrics: ['unexpected'] }] })
+  await write('bad-calls', { sessions: [{ ...sessions[0], calls: [{ tokens: { total: 12 } }] }] })
+  const { runs, unreadable } = await readRunLedger(f.root)
+  assert.equal(unreadable, 3)
+  assert.deepEqual(runs.map(run => run.taskId).sort(), ['old', 'valid'])
+  const old = runs.find(run => run.taskId === 'old')
+  assert.equal(old.models[0].name, 'unknown/unknown')
+  assert.deepEqual(old.efficiency, [{ checks: 2, passed: 0, checkMs: 0, retries: 0, blocked: 0 }])
+  assert.deepEqual(old.tokens, original.tokens)
+})

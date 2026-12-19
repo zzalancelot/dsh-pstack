@@ -506,3 +506,46 @@ test('managed Standard workers cannot bypass the configured stage limit', async 
   const second = await dispatch(() => assert.fail('over limit'))
   assert.equal(second.error.info.code, 'PSTACK_PARTICIPANT_LIMIT')
 })
+
+test('legacy collaboration replay validates quotas, participant results and terminal actions', async () => {
+  const f = fixture({ discussionAgents: 2 })
+  const replay = (id, ...rows) => f.session(id, rows.map((data, seq) => ({ type: 'pstack/collaboration', seq, data })))
+  const start = { action: 'start', id: 'panel', title: 'Legacy' }
+  for (const count of [0, -1, 1.5, 3, '2']) {
+    const owner = replay('quota-' + count, { ...start, participants: count })
+    assert.equal(f.panel.query(owner.id, 'panel'), null)
+  }
+
+  const agent = { id: 'child', name: 'worker', model: '', progress: '', status: 'completed', conclusion: 'done', activity: [] }
+  const finish = { action: 'finish', id: 'panel', summary: 'done', selected: ['child'], selectionReason: 'completed' }
+  const owner = replay('valid', start, { action: 'agent', id: 'panel', agent }, finish)
+  const view = f.panel.query(owner.id, 'panel')
+  assert.equal(view.status, 'completed')
+  assert.deepEqual(view.agents, [agent])
+  assert.deepEqual(view.selected, ['child'])
+
+  const malformed = [{ conclusion: null }, { status: 'verified' }, { activity: [null] }, { activity: [{ id: 'a' }] }]
+  const broken = replay('broken', start,
+    ...malformed.map((patch, i) => ({ action: 'agent', id: 'panel', agent: { ...agent, id: 'bad-' + i, ...patch } })),
+    { ...finish, status: 'verified' }, { ...finish, selected: [1] }, { ...finish, audit: { issues: false } },
+    { ...finish, selected: ['missing'] }, { ...finish, status: 'awaiting-user', selected: [] })
+  const pending = f.panel.query(broken.id, 'panel')
+  assert.equal(pending.status, 'awaiting-summary')
+  assert.deepEqual(pending.agents, [])
+  assert.deepEqual(pending.selected, [])
+  await assert.rejects(f.call({ action: 'finish', groupId: 'panel', summary: 'done' }, 'finish', broken), /requires 2 distinct agents/)
+})
+
+test('restoring a pending user choice keeps the native dispatch gate closed', async () => {
+  const f = fixture({ humanConfirmation: true })
+  const owner = f.session('pending', [
+    { action: 'start', id: 'panel', title: 'Choose' },
+    { action: 'agent', id: 'panel', agent: { id: 'a', name: 'a', model: '', progress: '', status: 'completed', conclusion: 'done', activity: [] } },
+    { action: 'finish', id: 'panel', summary: 'choose', selected: [], selectionReason: '', status: 'awaiting-user' },
+  ].map((data, seq) => ({ type: 'pstack/collaboration', seq, data })))
+  assert.equal(f.panel.query(owner.id, 'panel').status, 'awaiting-user')
+  const result = await f.dispatch({}, () => assert.fail('Dispatched before confirmation'), owner)
+  assert.equal(result.isError, true)
+  assert.match(result.error.message, /等待用户/)
+  assert.equal(f.panel.select(owner.id, 'panel', 'a').status, 'completed')
+})
