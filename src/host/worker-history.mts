@@ -28,7 +28,7 @@ export function isolateHistory(ctx: WorkspaceContext, session: Session, task: Hi
   if (!task.previousStageId || !task.eventStart) return false
   const view = projection(ctx, session)
   if (!view) return false
-  const group: SessionEvent[] = [], calls = new Set<string | undefined>()
+  const group: SessionEvent[] = [], calls = new Set<string>()
   let changed = false, safe = true
   const flush = () => {
     if (group.length && safe && !calls.size) {
@@ -48,9 +48,12 @@ export function isolateHistory(ctx: WorkspaceContext, session: Session, task: Hi
     if (!e || e.seq >= task.eventStart) { flush(); continue }
     const msg = session.deriveEventMessage?.(e)
     if (msg?.role === 'assistant') {
-      for (const p of msg.content) if (p.type === 'tool-call') calls.add(p.id)
+      for (const p of msg.content) if (p.type === 'tool-call') {
+        if (typeof p.id !== 'string' || !p.id || calls.has(p.id)) safe = false
+        else calls.add(p.id)
+      }
     } else if (msg?.role === 'tool') {
-      if (!calls.delete(msg.toolCallId)) safe = false
+      if (!msg.toolCallId || !calls.delete(msg.toolCallId)) safe = false
     } else if (msg?.role !== 'user' || !['user','time-context','ptc-mode','skill-catalog','pstack-audit'].includes(msg.source?.kind ?? '')
       || msg.source?.summary === '历史任务已归档') {
       flush()
@@ -68,14 +71,14 @@ export function pruneReads(ctx: WorkspaceContext, session: Session, task: Histor
   if (!task || !Number.isInteger(step) || step < 5 || (step - 5) % 4) return
   const view = projection(ctx, session)
   if (!view) return
-  const reads = new Set<string | undefined>()
+  const reads = new Set<string>()
   const captured = task.native ? new Map<string, Evidence>() : new Map(evidenceIndex(session, task).map(row => [row.id, row]))
   for (const e of view.nodes) {
     if (!e || e.seq < (task.eventStart ?? 0) || e.data.turn !== turn || (e.data.step ?? 0) > step - 4) continue
     if (e.type === 'assistant/message') {
-      for (const p of e.data.message?.content ?? []) if (p.type === 'tool-call' && ['glob','read','grep'].includes(p.name ?? '')) reads.add(p.id)
+      for (const p of e.data.message?.content ?? []) if (p.type === 'tool-call' && typeof p.id === 'string' && p.id && ['glob','read','grep'].includes(p.name ?? '')) reads.add(p.id)
     }
-    if (e.type !== 'tool/result' || !reads.has(e.data.message?.toolCallId)) continue
+    if (e.type !== 'tool/result' || !e.data.message?.toolCallId || !reads.has(e.data.message.toolCallId)) continue
     const msg = session.deriveEventMessage?.(e)
     if (!msg || msg.isError || msg.content.length !== 1 || msg.content[0]?.type !== 'text') continue
     const text = msg.content[0].text

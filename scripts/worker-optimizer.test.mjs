@@ -454,3 +454,28 @@ test('worker reads first capability selection from current step history before n
   opt.pool.event(session, { type: 'step/end', data: { turn: 1, step: 1 } })
   assert.deepEqual(f.services.tools.getAll().map(t => t.name), ['glob','read','pstack_work'])
 })
+
+test('unidentified calls cannot authorize pruning, history replacement or read replay', async () => {
+  const { isolateHistory, pruneReads } = await import('../lib/worker-history.mjs')
+  const { readPage } = await import('../lib/worker-results.mjs')
+  const ctx = { get: () => ({ estimateMessage: () => 1000 }) }
+  const task = { sessionId: 'worker', native: true, eventStart: 1 }
+  for (const id of [undefined, '', null]) {
+    const assistant = { role: 'assistant', content: [{ type: 'tool-call', name: 'read', id }] }
+    const result = { role: 'tool', toolCallId: id, content: [{ type: 'text', text: 'x'.repeat(2000) }] }
+    const marker = { ...result, content: [{ type: 'text', text: '[pstack_worker {"action":"page","pageId":"read-2","offset":0}]' }] }
+    const events = [null,
+      { seq: 1, type: 'assistant/message', data: { turn: 1, step: 1, message: assistant } },
+      { seq: 2, type: 'tool/result', data: { turn: 1, step: 1, message: result } },
+      { seq: 3, type: 'tool/result', data: { message: marker }, sourceEventSeqs: [2],
+        surfaceOp: { op: 'replace', startSeq: 2, endSeq: 2 } },
+    ]
+    const session = { id: 'worker', surface: { nodes: [1, 2] }, eventAt: seq => events[seq],
+      isOwnSeq: () => true, snapshotEvents: () => events.slice(1), deriveEventMessage: e => e.data.message,
+      append: () => assert.fail('must retain an incomplete exchange') }
+    assert.equal(isolateHistory(ctx, session, { ...task, eventStart: 3, previousStageId: 'prev' }), false)
+    pruneReads(ctx, session, task, 1, 5)
+    session.surface.nodes = [3]
+    assert.throws(() => readPage(task, 'read-2', 0, session), /Page unavailable/)
+  }
+})

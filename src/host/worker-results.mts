@@ -75,7 +75,8 @@ export function readPage(task: PageTask, id: string | undefined, offset: number 
         e.surfaceOp.endSeq === seq && e.sourceEventSeqs?.[0] === seq &&
         session.deriveEventMessage?.(e)?.content?.[0]?.text?.endsWith(JSON.stringify({ action: 'page', pageId: id, offset: 0 }) + ']'))
       const original = session.eventAt?.(seq)
-      if (marker && original?.type === 'tool/result' && marker.data.message?.toolCallId === original.data.message?.toolCallId)
+      const callId = marker?.data.message?.toolCallId
+      if (typeof callId === 'string' && callId && original?.type === 'tool/result' && callId === original.data.message?.toolCallId)
         text = session.deriveEventMessage?.(original)?.content?.[0]?.text
     }
   }
