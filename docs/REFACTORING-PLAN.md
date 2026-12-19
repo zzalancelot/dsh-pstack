@@ -5,7 +5,7 @@
 ## 迁移顺序与风险
 
 0. 保存测试清单、压缩包、性能和已知失败。原测试发现模式 scripts/*.test.mjs。
-1. 保持公开根、client、native-delegate、research-policy、locale、icon、Cordis 子路径。采用 src/host/*.mts → lib/*.mjs、src/index.ts → index.js 和浏览器独立构建，保留相对路径和 import.meta.url，减少打包、镜像重命名、测试及热加载风险。生成物随源码提交以支持直接链接。开发依赖只用于编译和类型。迁移期间旧 JS 可导入，按领域替换。
+1. 保持公开根、client、native-delegate、research-policy、locale、icon、Cordis 子路径。采用 src/host/*.mts → lib/*.mjs、薄 index.js → lib/bootstrap.mjs 和浏览器独立构建，保留相对路径和 import.meta.url，减少打包、镜像重命名、测试及热加载风险。生成物随源码提交以支持直接链接。开发依赖只用于编译和类型。迁移期间旧 JS 可导入，按领域替换。
 2. 共享工作模式、请求与错误，保持旧线格式。边界拒绝非法输入，不推断授权。
 3. 宿主定位、Schema、注册、技能加载、原生委派和只读预设。可选服务缺失时保留降级。
 4. 配置与路由、模型池、CLI、健康检查与授权。保留旧键、草稿与并发保存。
@@ -57,3 +57,5 @@ Phase 6 补丁 c51b5d3。Phase 9 再审发现缺省值遮蔽旧别名和模型�
 Phase 8 防护 b32b22e。缩放回归先在真实宿主复现换行及客户端夹具宽度超限，按本地 CSS 像素计算后通过 build、typecheck、check:client 和 DSH Web 21 项验收（2026-12-19T11-47-12.978Z）。未修改宿主按钮或容器样式。
 
 Phase 8 缩放 355bad2。Phase 10 增加静态检查、固定提示快照、派发测量、升级回滚及真实 Desktop 检查，接入 CI 和发布前校验。独立复核发现缺少 DSH 时无法静态导入原生委派，改为先在无宿主环境加载插件，再用单独的最小宿主夹具验证该适配器。实际 Desktop 与 Web 另行通过。macOS 本地 20/22/24 的 ci、typecheck、lint、build、check（642/659）、test:decisions（13/13）、test:integration（357/359）、test:performance 均通过。包与镜像 81/81，三个安装阶段均通过。未触发远程任务。
+
+Phase 10 1a7d776。Phase 11 以实际公开入口为约束，保留手写单行 index.js 和按源文件生成的 ESM，避免变更公开地址。独立终审、双宿主、压缩包及性能证据见[验收报告](REFACTORING-REPORT.md)。未实测的真实模型、远端 CI 与长期负载仍保留为开放项。Phase 11 提交可通过 git log -1 -- docs/REFACTORING-REPORT.md 查询。

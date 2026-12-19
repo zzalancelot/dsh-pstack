@@ -113,6 +113,7 @@ Under **Plugins → DSH pstack → 多 Agent 协作**, the two limits apply at d
 
 Upgrades preserve saved limits. With **3 sessions** and **2 participants**, a fourth session queues when all three slots are busy. Each Standard session can use up to two participants per stage. Lite workers cannot delegate.
 
+- **StopAll** sits beside Send. Confirm to pause the current tasks. When only paused work remains, the button stays disabled. Resume each task in the task center.
 - **Worker upgrades.** Development and repair workers start in Lite. Only you can approve a request to enable `/pstack` (Standard) on the native DSH card. A Standard worker can delegate one level. Workers cannot enter Full or create more sessions.
 - **Questions and proposals.** Worker questions go to you by default. You can delegate one question or future questions for the same request to the parent. **选定方案后继续** separately pauses a discussion until you pick a proposal.
 - **Workflow activation.** **启用方式** controls whether `/pstack` stays active after entry (default), applies to one task or starts automatically. Choose Standard or Full for new sessions under 新会话默认模式. Saved session modes take precedence.
@@ -174,6 +175,7 @@ Choose `global` or `全局` to save to `$DSH_HOME/pstack/actions.json`, which de
 - [User guide](docs/GUIDE.md) covers settings, collaboration and delivery. Missing or stale required review evidence yields `NOT_VERIFIED`.
 - [Compatibility](docs/COMPATIBILITY.md) covers DSH 0.3 and historical 0.2 contracts.
 - [Acceptance](docs/ACCEPTANCE.md) describes repeatable host and browser checks.
+- The [architecture](docs/ARCHITECTURE.md) and [migration guide](docs/MIGRATION.md) describe the TypeScript sources and ready-to-load JavaScript package.
 - [Development](docs/DEVELOPMENT.md) explains how to run `npm run check` and validate the installation archive with `npm run check:pack`.
 
 ## License

@@ -32,6 +32,10 @@ macOS 默认读取 `/Applications/DeepSeek Harness.app`。其他安装需设置 
   --user-data-dir=/tmp/pstack-browser-acceptance --no-first-run about:blank
 ```
 
+## Desktop 与显示缩放
+
+macOS 安装 DSH Desktop 后运行 `npm run test:desktop`。脚本创建独立 HOME、DSH_HOME 和 Electron 用户目录，加载本地插件并打开设置页，核对真实 HTTP 默认值和分组顺序，退出后清理临时目录。此脚本使用本机简体中文界面。Web 脚本另验证 125% CSS 缩放及深浅色系统偏好下的工具栏布局。
+
 ## 多会话验收
 
 脚本会在隔离的 DSH Web 中检查默认并行工作会话数与每阶段人数能否分别保存，通过输入框状态菜单切换 Standard 和 Full，读取任务中心，并恢复一条暂停中的 Lite 升级申请。脚本在任务中心关闭时点击 DSH 原生审批卡片的「允许开启 /pstack」，再检查服务端记录的审批人、Standard 模式和暂停状态。暂停用于确保该步骤不会请求真实模型。没有任务时 **StopAll** 应隐藏。仅有暂停任务时，后台计数为零，按钮保留且禁用，任务中心保留恢复入口。取消整个需求且没有其他未完成任务后，按钮隐藏。脚本会启动两个离线工作会话，分别在步骤开始前和模型请求前等待取消。检查按钮紧邻发送键右侧，取消弹窗后两个会话都继续运行，点击红色「确认全部暂停」后两个任务都已暂停且按钮禁用。可用 `full-center.png`、`full-approval.png`、`full-stop-all.png` 和 `full-pause-confirm.png` 核对布局。

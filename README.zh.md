@@ -113,6 +113,7 @@ sequenceDiagram
 
 升级会保留已保存的上限。例如，设为 **3 个工作会话、每阶段 2 人** 时，三个名额用满后，第四个工作会话需要排队。每个 Standard 会话每阶段最多安排两名 Agent。Lite 工作会话不能委派 Agent。
 
+- **StopAll** 位于发送键右侧。确认后暂停当前范围内的任务。只剩暂停任务时按钮保留且禁用，可在任务中心逐项恢复。
 - **工作会话升级。** 开发和修复会话从 Lite 开始。只有用户能在 DSH 原生审批卡片上批准开启 `/pstack`，升级到 Standard。升级后只允许委派一层 Agent。工作会话不能进入 Full，也不能再创建工作会话。
 - **提问与选方案。** 工作会话默认向用户提问。用户可将单个问题或同一需求的后续问题交给父会话决定。“选定方案后继续”只控制讨论结束后是否等待用户选择方案，与升级审批相互独立。
 - **启用方式。** 可选“/pstack 后持续启用”（默认）、“仅当前任务”或“始终启用”。可在“新会话默认模式”中选择 Standard 或 Full，已保存的会话模式优先。
@@ -176,6 +177,7 @@ sequenceDiagram
 - [使用指南](docs/GUIDE.zh.md)介绍设置、协作与交付。必需的评审证据缺失或过期时，收尾结果为 `NOT_VERIFIED`。
 - [兼容性](docs/COMPATIBILITY.md)列出 DSH 0.3 的验证范围和历史 0.2 接口约定。
 - [验收说明](docs/ACCEPTANCE.md)提供可复跑的宿主与浏览器检查步骤。
+- [架构](docs/ARCHITECTURE.md)与[迁移说明](docs/MIGRATION.md)介绍 TypeScript 源码和可直接加载的 JavaScript 包。
 - [开发说明](docs/DEVELOPMENT.md)介绍如何用 `npm run check` 检查项目、用 `npm run check:pack` 验证安装包。
 
 ## 许可

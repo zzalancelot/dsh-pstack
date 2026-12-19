@@ -14,6 +14,12 @@
 
 第一次使用：安装插件 → 配置角色和模型池 → 输入 `/pstack 任务` → 查看讨论与验证结果 → `/pstack-off`。
 
+## 重构与维护 / Refactoring
+
+- [验收报告](REFACTORING-REPORT.md) · [阶段记录](REFACTORING-PLAN.md) · [安装与回退](MIGRATION.md)
+- [架构](ARCHITECTURE.md) · [状态和恢复](STATE-MACHINES.md) · [接口与事件](CONTRACTS.md)
+- [回归测试](TESTING.md) · [性能与 Token](PERFORMANCE.md)
+
 ## 开发与集成 / Development
 
 | 文档 / Document | 权威范围 / Scope |

@@ -2,6 +2,10 @@
 
 [Documentation](README.md) · [Development](DEVELOPMENT.md)
 
+## Refactoring verification
+
+On macOS arm64 with DSH 0.3.0-rc.4, the isolated Desktop settings smoke test and all 21 Web acceptance checks passed. Five legacy native tests require 0.2 APIs. See the [test matrix](TESTING.md) and [acceptance scope](REFACTORING-REPORT.md).
+
 ## Compatibility at a glance
 
 | Area | Documented baseline and boundary |

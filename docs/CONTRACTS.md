@@ -7,3 +7,17 @@ GET goals 读取指定会话。POST goals 需要 x-pstack-action 为 task-center
 原生模型按首个斜杠拆分厂商和模型，其后斜杠属于模型。池内 @ 后为推理等级。角色、池使用 cli:id，评审使用 verificationCli 的裸 id。客户端不得把可选路由解释为授权。
 
 工具返回 JSON 值，不允许非有限数、函数或缺失数组元素。委派必须先通过父会话权限与 binding 解析，再调用原生 pstack_delegate。子任务说明和证据是数据，独立评审只接受结构化 verdict、summary 和 findings，最终有效性还取决于指纹、评审身份与证据。
+
+## 路由与消息归属
+
+| 路径或事件 | 处理规则 |
+| --- | --- |
+| config、models、efforts、cli-check、health、recommend | settings-route 负责路由，settings-save 校验并写入。推荐只生成候选草稿，迟到结果不能覆盖用户编辑。原生路由与 CLI 按用途验证，授权仍取宿主实时策略。 |
+| mode、task-mode、goals | 前端按当前 session 关联响应。目标操作还核对 goalId、revision 和动作结果。stop-all 返回 paused 数组，只有暂停需求时前端禁用重复请求。 |
+| collaboration、collaboration/select、audit | 只查询指定会话和分组。用户选择必须匹配当前组及实际参与者。重放展示事件不能代替任务验证或授权。 |
+| usage、runs、runs/clear | 分别按会话和账本记录聚合，详情缺失时保留未知值。清除账本需要显式确认。 |
+| capabilities、skills、optimize-workers、actions、actions/run | 能力列表和操作显示不授予新权限。由宿主验证会话、动作、工作区与当前权限。 |
+| pstack_task_create、pstack_work、pstack_check | 需求带任务类型、约束和标准。工作会话按 assignment 申报计划、文件范围、依赖与证据。超出任务区间的事件不能作为当前工作证明。 |
+| pstack_resource、pstack_verify、pstack_closeout | 资源按租约标识释放，验证以当前报告版本及源码绑定，最终交付独立核对。 |
+
+`src/shared` 维护通用契约、模型身份与账本。各端还保留专属输入校验及兼容投影，如客户端任务摘要和宿主完整任务树。新增字段应允许旧读取方忽略，新增枚举值先定义拒绝或降级策略。HTTP 错误保留原有状态码、reason 和业务错误前缀。处理可重试错误时重新读取当前版本，不把异常当作允许、成功或空闲。

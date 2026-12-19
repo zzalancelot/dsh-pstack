@@ -4,18 +4,24 @@
 
 ## Development setup
 
-Use Node.js 20 or newer, as declared in [package.json](../package.json). Run the commands below from the repository root. The plugin ships plain ES modules; asset generation is separate from host installation.
+Use Node.js 20 or newer, as declared in [package.json](../package.json). Run the commands below from the repository root. Edit the strict TypeScript and TSX in `src/`. Run the build before linking local changes. Installed packages contain the JavaScript and assets required by DSH.
 
 For local installation and reload steps, see the [user guide](GUIDE.md#install). Host-native tests require the actual Harness modules and runtime described in [compatibility](COMPATIBILITY.md#native-test-command).
 
 ## Checks
 
 ```sh
+npm ci
+npm run typecheck
+npm run lint
+npm run build
 npm run check
-node scripts/test-check-decisions.mjs
+npm run test:decisions
+npm run test:integration
+npm run test:performance
 ```
 
-Without npm, run the individual commands in `package.json`: assets, links, decision log, client rendering, then `node --test scripts/*.test.mjs`. Link checks cover project documentation, assets, locale detail paths and literal package inclusions. Historical decision rows are append-only even when their referenced drafts are removed; old evidence remains available through Git history.
+Without npm, run the individual commands in `package.json`: assets, links, decision log, client rendering, then `node --test scripts/*.test.mjs tests/*.test.mjs`. Link checks cover project documentation, assets, locale detail paths and literal package inclusions. Historical decision rows are append-only even when their referenced drafts are removed; old evidence remains available through Git history.
 
 Native integration tests require `DSH_HOST_MODULE_ROOT`; the [compatibility guide](COMPATIBILITY.md) gives the ASAR command. They use deterministic metadata, reviewers and summaries without paid model calls. Client rendering fixtures check component paths, not live application appearance. Reinstall and restart for an installed-app check after integration changes.
 
@@ -53,18 +59,19 @@ npm ci --ignore-scripts --no-audit --no-fund
 npm run check
 npm run test:decisions
 npm run check:pack
+npm run check:upgrade
 ```
 
 `check:package` requires `package.json`, `dsh-plugin.json` and `package-lock.json` to agree on the package version. Update the plugin manifest when bumping the npm version, and refresh the lockfile with `npm install --package-lock-only --ignore-scripts`. On a tag build, the tag must be exactly `v<version>`.
 
-`npm pack` runs `prepack`: regenerate the skill registry and coverage, then check metadata, assets and documentation links. `npm run check:pack` runs that hook explicitly and packs once without repeating it, installs the resulting archive into a temporary project offline, checks the installed assets, links and browser render fixture, and loads every registered skill through the installed package's public entry point. It also checks the client, icon and bundle-patch exports. The installed archive also runs the Full workflow regression tests. When the local `npm` command proxies pnpm, the verifier uses pnpm's JSON report and an isolated offline store. The DSH Web acceptance runner exercises the host separately.
+`npm pack` runs `prepack`: regenerate the skill registry, coverage, host ESM, browser bundle and avatar, then check metadata, assets and documentation links. `npm run check:pack` runs that hook explicitly and packs once without repeating it, installs the resulting archive into a temporary project offline, checks the installed assets, links and browser render fixture, and loads every registered skill through the installed package's public entry point. It also checks the client, icon and bundle-patch exports. The installed archive also runs the Full workflow regression tests. When the local `npm` command proxies pnpm, the verifier uses pnpm's JSON report and an isolated offline store. The DSH Web acceptance runner exercises the host separately.
 
 The verified archive and its file/integrity report are written to `artifacts/` (Git-ignored). To make an archive without the installation smoke check, use `npm pack`; that writes the archive to the current directory.
 
 GitHub Actions CI (`.github/workflows/ci.yml` in the source checkout) runs on pushes, pull requests and manual dispatch:
 
-1. Node 20, 22 and 24 jobs install from the lockfile, regenerate resources, reject uncommitted generated changes, and run the full checks plus decision-audit regression tests. Full Git history is fetched for the append-only baseline check.
-2. After every check job succeeds, a Node 24 job validates the real npm archive and uploads `artifacts/*.tgz` and `package-report.json` as a downloadable artifact for 14 days.
+1. Node 20, 22 and 24 jobs install from the lockfile, run type and import checks, regenerate resources and code, reject uncommitted outputs and run regression, integration, decision-audit and performance checks. Full Git history is fetched for the append-only baseline check.
+2. After every check job succeeds, a Node 24 job verifies installation, upgrade and rollback and uploads `artifacts/*.tgz` and `package-report.json` as a downloadable artifact for 14 days.
 
 Review-evidence test repositories disable inherited system/global Git configuration inside their isolated test worker. Hosted runners can define Git LFS filters globally; those filters intentionally make production evidence collection withhold host-side diffs. Separate regressions keep both local and inherited filter protection enforced. CI records check logs outside the repository, preserves the failing exit code with `pipefail`, and publishes bounded failure-stack annotations plus seven-day log artifacts.
 
@@ -88,7 +95,7 @@ Command semantics follow the [npm pack documentation](https://docs.npmjs.com/cli
 
 ## Implementation boundaries
 
-`index.js` loads the host schema, registers providers and connects services. The host half uses plain ES modules; `client.js` remains self-contained because the desktop loader differs from a normal web server.
+The thin `index.js` entry re-exports `src/host/bootstrap.mts` through generated ESM. Each host source has a matching module under `lib/`. Shared sources generate `shared/`. The browser build starts at `src/client/index.ts` and uses React from the host. Treat the output paths below as a runtime map. Edit their source counterparts and run `npm run build`. See [architecture](ARCHITECTURE.md), [test environments](TESTING.md) and [migration](MIGRATION.md).
 
 - `lib/settings.mjs`: roles, pools, defaults, legacy migration and Active settings.
 - `lib/settings-route.mjs`: authenticated settings, catalogue, mode, audit and panel endpoints.

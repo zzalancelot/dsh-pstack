@@ -55,3 +55,22 @@ scripts/workspace-tasks.test.mjs
 ﹣ installed DSH loop admits a tool-free worker request and continues automatically (0.065125ms) # SKIP
 ﹣ installed DSH catalog stays with the parent, and worker loading honors host exclusions (0.156666ms) # SKIP
 ~~~
+
+## 迁移后的测试
+
+保留以上 35 个测试文件，再收集 tests/contracts.test.mjs，共 36 个文件。客户端的渲染、无障碍和定时器夹具由 check-client 单独执行。基线 642 项，当前 659 项，数字包含嵌套测试，不含检查脚本和真实浏览器路径。未增加跳过条件。
+
+| 命令 | 覆盖与环境 |
+| --- | --- |
+| npm ci | 从锁文件安装开发依赖。CI 使用 --ignore-scripts --no-audit --no-fund。 |
+| npm run typecheck、npm run lint、npm run build | 两个严格 TS 工程、源码导入边界与运行时循环、资源及 JS 生成。 |
+| npm run check、npm run test:decisions | 版本、资源、链接、决策记录、客户端夹具、两个目录的全部单测，另有 13 种决策审计情形。 |
+| npm run test:integration | 工作区、委派、运行时与设置持久化共 359 项，与完整测试重叠。普通环境跳过两条原生宿主用例。 |
+| npm run test:performance | 对照 tests/prompt-baseline.json 校验提示摘要，检查 create → prompt 次数，输出启动、派发和内存统计。 |
+| npm run check:pack、npm run check:upgrade | 离线安装及加载、81 项 Full 回归、同版本不同包的升级和回退。需完整 Git 历史及 npm CLI。 |
+| npm run test:desktop | 本机 macOS DSH Desktop 独立用户目录，菜单、插件详情和真实配置读取。 |
+| npm run test:acceptance | 使用本地 CDP 与实际 DSH Web，见[操作说明](ACCEPTANCE.md)。 |
+
+在 0.3.0-rc.4 上指定 DSH_HOST_MODULE_ROOT 并用配套 Electron 的 Node 模式重跑相关文件。原生测试中 11 项执行，余下 5 项依赖旧版 SessionStore、policy 或 compactor API。具体为原生活动协作、增量授权、历史压缩、技能进入和原生策略拒绝。按[兼容性说明](COMPATIBILITY.md)使用对应宿主。单独设置 PSTACK_CODEX_SANDBOX_TEST=1 可运行本机 Codex 离线文件隔离测试，不能在禁止嵌套 sandbox-exec 的外层沙箱内运行。
+
+CI 的普通任务在 Node 20、22、24 上执行。包检查由 Node 24 运行。真实宿主任务仅在 main 手动触发、仓库变量 PSTACK_HOST_TESTS 为 true 且有 dsh 标签的自托管运行器时启动。需专用本地 CDP 端口 9222，macOS 还执行 Desktop。常规 PR 无需宿主、凭据或真实模型。

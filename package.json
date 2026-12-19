@@ -46,7 +46,14 @@
     "docs/acceptance",
     "docs/DEFECT-entry-authorization.md",
     "docs/DEFECT-route-gate-2026-12-11.md",
-    "docs/CONTRACTS.md"
+    "docs/CONTRACTS.md",
+    "docs/ARCHITECTURE.md",
+    "docs/STATE-MACHINES.md",
+    "docs/MIGRATION.md",
+    "docs/REFACTORING-PLAN.md",
+    "docs/TESTING.md",
+    "docs/PERFORMANCE.md",
+    "docs/REFACTORING-REPORT.md"
   ],
   "dsh": {
     "bundle": {
