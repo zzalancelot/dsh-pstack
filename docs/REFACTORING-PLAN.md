@@ -28,3 +28,5 @@ npm run check 收集 642，625 通过、17 跳过、0 失败（38.75 s）。历�
 Phase 0 b2bd951，夹具修复 dd147c0。Phase 1 引入 TS 5.9、esbuild 0.27、Node 20 和 React 19 类型，仅限开发。npm run build、typecheck、check（625/642、跳过 17）、check:pack（81/81）通过。独立评审提醒空目录在 checkout 不存在，构建兼容尚未引入 shared 的阶段，发布前先检查并构建。
 
 Phase 1 d51734a。Phase 2 共享身份、会话模式、HTTP 请求响应和冲突错误，原 task-mode 路由复用同一校验。build、typecheck、check 627/644，跳过 17。新增两项边界回归，保留原 35 个文件。
+
+Phase 2 7be49ff，独立检查确认会话校验不变，CLI 解析仅用于格式识别。Phase 3 提取 bootstrap、schema、provider 和原生工具适配。build、typecheck、check 627/644，跳过 17，17 份提示逐字节相同。独立评审确认入口、资源和守卫契约。旧 Schema 对 Object.fromEntries 传入无效的额外参数，保留实际生效字段，旧配置仍由 normalizeConfig 处理。
