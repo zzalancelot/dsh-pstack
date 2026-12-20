@@ -57,7 +57,8 @@ export function workerProtocol(task: Partial<Task>, policy: Partial<ReturnType<t
       ' Prefer inventory. Before isolated commands request pstack_work permission capability=isolatedShell with question, then stop.')
     : task.permissionMode === 'strict' && research ? ' Inventory only for checks.' : ''
   const scope = policy.readOnly ? ' Report observed tool actions only. DSH and pstack persist logs and state.' : ''
-  return 'pstack worker. Host permissions are upper bounds. ' + role + shellPolicy + skills + scope + ' ' + rule + ' Stop if parked. pstack_check → pstack_work report.'
+  return 'pstack worker. Host permissions are upper bounds. ' + role + shellPolicy + skills + scope + ' ' + rule +
+    ' Resolve technical details locally. If blocked on a user decision, use pstack_work action=question with question and choices, then stop. Stop if parked. pstack_check → pstack_work report.'
 }
 
 function reviewBrief(goal: Goal, task: Task, prefix: string) {

@@ -16,7 +16,7 @@ interface HostEvents {
   'subagent/start': [{id: string}]
   'agent/request-error': [{agent: Agent, signal: AbortSignal, turn: number, failure?: {code?: string, message?: string}}, () => Promise<unknown>]
   'system-prompt/assemble': [unknown, {session?: Session, toolStep?: {declarations?: import('./capability-services.mjs').Tool[]}}, () => Promise<Assembly>]
-  'agent/inbox/claimed': [{agent: Agent & Scoped, message?: {source?: {kind: string}, content?: Part[]}}]
+  'agent/inbox/claimed': [{agent: Agent & Scoped, message?: {source?: {kind: string, name?: string, form?: string}, content?: Part[]}}]
   'approval/request': Parameters<Parameters<NonNullable<Parameters<typeof nativeApprovals>[0]['ctx']['on']>>[1]>
   'session/event': [Session, SessionEvent]
   'session/disposed': [Session]

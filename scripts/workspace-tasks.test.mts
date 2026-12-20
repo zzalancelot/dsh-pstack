@@ -2950,7 +2950,7 @@ test('Full routes incompatible declared interfaces to the coordinator and requir
 
 test('Full isolates the user message, combines matching questions and keeps the parent free on abort', async t => {
   const f = await fullFixture(t)
-  f.tasks.full.notice(f.root, [{ source: { kind: 'user' }, content: [{ type: 'text', text: 'original private wording' }] }])
+  f.tasks.full.notice(f.root, [{ source: { kind: 'user' }, content: [{ type: 'text', text: 'Implement original private wording' }] }])
   const goal = await f.dispatch('interpreted task', { tasks: [taskArgs, taskArgs] })
   const [a, b] = await Promise.all(goal.tasks.map((row: WorkerTask) => f.started(row)))
   for (const [, request] of f.calls.filter(([kind]) => kind === 'prompt')) {
@@ -2963,7 +2963,7 @@ test('Full isolates the user message, combines matching questions and keeps the 
   }
   await f.sync()
   const group = (await f.view()).goals[0]
-  assert.equal(group.original, 'original private wording')
+  assert.equal(group.original, 'Implement original private wording')
   assert.equal(group.approvals.length, 1)
   assert.equal(group.approvals[0].authority, 'user')
   assert.deepEqual(group.approvals[0].taskIds, [a.id, b.id])
@@ -4659,13 +4659,20 @@ test('Full switches coordinator tools before capture and restores them at turn e
     source: { kind: 'user' }, content: [{ type: 'text', text }],
   } })
   claim('请创建一个子任务')
-  assert.deepEqual(allowed, ['pstack_task_create','pstack_task_control'])
+  assert.deepEqual(allowed, ['pstack_task_create'])
   assert.equal(f.tasks.full.phaseAllows(f.root.session, 'output'), false)
   claim('[pstack-result] complete')
   assert.deepEqual(allowed, ['pstack_task_status','pstack_task_output'])
   f.tasks.full.observeIntake(f.root.session, { type: 'turn/end' })
   assert.equal(allowed, undefined)
   assert.equal(f.tasks.full.phaseAllows(f.root.session, 'create'), true)
+  const skill = (name: string) => f.ctx.hooks.get('agent/inbox/claimed')({ agent: f.root, message: {
+    source: { kind: 'skill-invocation', form: 'instructions', name }, content: [{ type: 'text', text: '创建子任务' }],
+  } })
+  skill('pstack')
+  assert.deepEqual(allowed, ['ask_user_question'])
+  skill('pstack-off')
+  assert.equal(allowed, undefined)
 })
 
 test('Full accepts all passing stages only with complete coverage and current checks', async t => {
@@ -4977,6 +4984,71 @@ test('Full L1 stops after the configured remap allowance and never promotes the 
   assert.equal((await f.tasks.output(f.root, { taskId: task.id })).verified, false)
 })
 
+test('Full exposes only the requested coordinator operations, including execution checks', async t => {
+  const f = await fullFixture(t)
+  const { session } = f.root, { full } = f.tasks
+  let allowed: string[] = []
+  f.root.ctx = { get: () => ({ restrict({ allow }: Fixture) { allowed = allow; return () => { allowed = [] } } }) }
+  const cases: [string, string[]][] = [
+    ['聊聊会员系统', ['ask_user_question']],
+    ['先梳理需求边界，怎么实现导出', ['ask_user_question']],
+    ['如何修复这个问题？', ['ask_user_question']],
+    ['先不写代码，讨论方案', ['ask_user_question']],
+    ['修复任务进度条的颜色', ['ask_user_question', 'pstack_task_create']],
+    ['检查仓库，不要修改文件', ['ask_user_question', 'pstack_task_create']],
+    ['查看任务进度', ['pstack_task_status']],
+    ['Show task-1 output', ['pstack_task_status', 'pstack_task_output']],
+    ['暂停 G-1', ['pstack_task_status', 'pstack_task_control']],
+    ['查看历史批次', ['pstack_task_batch']],
+  ]
+  for (const [text, expected] of cases) {
+    const message = { source: { kind: 'user' }, content: [{ type: 'text', text: '/pstack ' + text }] }
+    f.ctx.hooks.get('agent/inbox/claimed')({ agent: f.root, message })
+    full.notice(f.root, [message])
+    assert.deepEqual(allowed, expected, text)
+    for (const name of ['read', 'glob', 'todo_write', 'pstack_pill', 'bash', 'ask_user_question',
+      'pstack_task_status', 'pstack_task_output', 'pstack_task_create', 'pstack_task_control', 'pstack_task_batch']) {
+      assert.equal(!full.denial({ agent: f.root, name }, session), expected.includes(name), text + name)
+      if (name.startsWith('pstack_task_'))
+        assert.equal(f.definitions.get(name).options.when({ agent: f.root }), expected.includes(name), text + name)
+    }
+  }
+  await assert.rejects(f.definitions.get('pstack_task_control').definition.execute(
+    { action: 'pause', goalId: 'G-1' }, { agent: f.root }), /unavailable during this phase/)
+  full.observeIntake(session, { type: 'turn/end' })
+  assert.deepEqual(allowed, [])
+})
+
+test('Full switches from scope questions to dispatch only for an explicit start decision', async t => {
+  const f = await fullFixture(t)
+  const { session } = f.root, { full } = f.tasks
+  let allowed: string[] = []
+  f.root.ctx = { get: () => ({ restrict({ allow }: Fixture) { allowed = allow; return () => { allowed = [] } } }) }
+  const message = { source: { kind: 'user' }, content: [{ type: 'text', text: '请帮我明确首版需求范围' }] }
+  f.ctx.hooks.get('agent/inbox/claimed')({ agent: f.root, message })
+  assert.match(required(full.notice(f.root, [message])), /exclusions.*acceptance/)
+  const reply = (id: string, ...selected: string[]) => {
+    full.observeIntake(session, { type: 'tool/call', data: { name: 'ask_user_question', callId: 'q' } })
+    full.observeIntake(session, { type: 'tool/result', data: { message: { toolCallId: 'q',
+      content: [{ type: 'text', text: JSON.stringify({ answers: [{ id, selected }] }) }] } } })
+  }
+  reply('feature', '实现离线导出')
+  reply('next_step', '继续讨论')
+  reply('next_step', '确认开始实施', '继续讨论')
+  assert.deepEqual(allowed, ['ask_user_question'])
+  await assert.rejects(f.dispatch('premature'), /unavailable during this phase/)
+  reply('next_step', '确认开始实施')
+  assert.deepEqual(allowed, ['pstack_task_create'])
+  assert.match(required(full.takeFollowup(session)), /confirmed scope/)
+  assert.ok(full.denial({ agent: f.root, name: 'ask_user_question' }, session))
+  const task = await f.start('离线导出')
+  const worker = f.agents.get(task.sessionId)
+  assert.equal(full.denial({ agent: worker, name: 'pstack_work', arguments: { action: 'question' } }, worker.session), undefined)
+  assert.match(required(full.denial({ agent: worker, name: 'ask_user_question' }, worker.session)), /pstack_work/)
+  full.observeIntake(session, { type: 'turn/end' })
+  assert.deepEqual(allowed, [])
+})
+
 test('Full clarifies bare product ideas and keeps an answered plan request in the parent', async t => {
   const f = await fullFixture(t)
   const { session } = f.root
@@ -5089,6 +5161,10 @@ test('Full previews implementation tools for a configured entry and unlocks them
   assert.equal(listed(), false)
   reply('q', true)
   assert.equal(listed(), false)
+  tasks.full.observeIntake(session, { type: 'tool/call', data: { name: 'ask_user_question', callId: 'partial' } })
+  tasks.full.observeIntake(session, { type: 'tool/result', data: { message: { toolCallId: 'partial',
+    content: [{ type: 'text', text: '{"answers":[{"id":"purpose","selected":["离线记账"]}]}' }] } } })
+  assert.equal(listed(), false)
   tasks.full.observeIntake(session, { type: 'tool/call', data: { name: 'ask_user_question', callId: 'q2' } })
   reply('q2')
   assert.equal(listed(), true)
@@ -5110,7 +5186,7 @@ test('Full direct /pstack dispatch masks tools before activation without grantin
   f.ctx.hooks.get('agent/inbox/claimed')({ agent: f.root, message: {
     source: { kind: 'user' }, content: [{ type: 'text', text: '/pstack\n\n请创建一个子任务，对当前项目进行只读检查。' }],
   } })
-  assert.deepEqual(allowed, ['pstack_task_create','pstack_task_control'])
+  assert.deepEqual(allowed, ['pstack_task_create'])
   assert.equal(f.tasks.visible(f.root), false)
   f.tasks.full.observeIntake(f.root.session, { type: 'turn/end' })
   assert.equal(allowed, undefined)

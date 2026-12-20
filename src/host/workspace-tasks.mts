@@ -975,7 +975,11 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
       name: `pstack_task_${suffix}`, description,
       parameters: { type: 'object', properties, required, additionalProperties: false },
       output: { schema: { type: 'object', additionalProperties: true }, render: (_args: unknown, value: unknown) => [{ type: 'text', text: JSON.stringify(value) }] },
-      async execute(args, exec) { await guard(exec.agent, options); exec.signal?.throwIfAborted(); const value = await execute(exec.agent, args, exec.callId)
+      async execute(args, exec) {
+        await guard(exec.agent, options)
+        exec.signal?.throwIfAborted()
+        if (!full.phaseAllows(exec.agent.session, suffix)) throw new Error('Task operation unavailable during this phase')
+        const value = await execute(exec.agent, args, exec.callId)
         if (suffix === 'create') exec.concludeTurn?.()
         return value },
     }, agent => isAgent(agent) && visible(agent, true, full.preview(agent.session)) && full.phaseAllows(agent.session, suffix))
