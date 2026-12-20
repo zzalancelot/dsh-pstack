@@ -481,3 +481,22 @@ test('unidentified calls cannot authorize pruning, history replacement or read r
     assert.throws(() => readPage(task, 'read-2', 0, session), /Page unavailable/)
   }
 })
+
+test('research compaction retains complete small files within one shared character budget', async () => {
+  const { pruneReads } = await import('../lib/worker-history.mjs')
+  const events: Fixture[] = [], replaced: number[] = []
+  function add(type: string, payload: Fixture) {
+    events.push({ seq: events.length, type, data: { turn: 1, step: 1, ...payload } })
+  }
+  for (const id of ['first', 'second']) {
+    add('assistant/message', { message: { role: 'assistant', content: [{ type: 'tool-call', name: 'read', id }] } })
+    add('tool/call', { name: 'read', callId: id, arguments: JSON.stringify({ file_path: id }) })
+    const text = '1: ' + 'x'.repeat(5000) + '\n2: last\n\n(End of file - total 2 lines)\n</content>'
+    add('tool/result', { message: { role: 'tool', toolCallId: id, content: [{ type: 'text', text }] } })
+  }
+  const session = { id: 'worker', surface: { nodes: events.map(e => e.seq) }, eventAt: (seq: number) => events[seq],
+    snapshotEvents: () => events, deriveEventMessage: (e: Fixture) => e.data.message,
+    append: (batch: [string, Fixture][]) => { for (const [type, data] of batch) if (type === 'compaction/prune') replaced.push(...data.shadowedSeqs) } }
+  pruneReads({ get: () => ({ estimateMessage: () => 1000 }) }, session, { sessionId: 'worker', taskType: 'research' }, 1, 5)
+  assert.deepEqual(replaced, [5])
+})

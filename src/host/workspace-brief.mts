@@ -45,7 +45,7 @@ export function acceptanceContext(prompt: string) {
 
 export function workerProtocol(task: Partial<Task>, policy: Partial<ReturnType<typeof workerPolicy>>) {
   const research = allowsInventory(task)
-  const skills = (research ? ' Request filesystem.read. Call pstack_check({"suite":"inventory"}) first. Use pstack_work inventory query=top/tests for lists, read targeted sources. No shell for counts. Report BLOCKED for missing proof, never claim PASS after rejection.' : '') + ' Need a skill? Ask parent via pstack_work(action="skills", capability="…").'
+  const skills = (research ? ' Request filesystem.read. Call pstack_check({"suite":"inventory"}) first. pstack_work inventory query=top/tests, summaryOnly for counts. No shell for counts. Cite lines, read only gaps. BLOCKED if proof missing. Never claim PASS after rejection.' : '') + ' Need a skill? Ask parent via pstack_work(action="skills", capability="…").'
   if (task.role === 'acceptance' && task.acceptanceLevel === 'L2') return 'L2 read-only. pstack_work details by delivery taskId. Check critical claims via evidenceId. Read only changes/gaps. Run mandatory suites + targeted pstack_check. PASS covers all criteria, no blocked stages. ISSUES names owner. Stop if parked. pstack_work report → pstack_verify → pstack_closeout last.' + skills
   if (task.role === 'acceptance') return (task.acceptanceLevel === 'L3' ? 'L3: recheck all criteria and suites from scratch. Require fresh independent verification. ' : '') + (task.continueFrom ? 'Switch to read-only Standard acceptance. Recheck from scratch, ignoring prior role and grants.' : 'Read-only independent review.') + skills + ' pstack_work details for evidence (taskId selects delivery). PASS covers criteria, never blocked stages. ISSUES names owner. Stop if parked. pstack_check → pstack_work report → pstack_verify → pstack_closeout last.'
   const role = task.mode === 'lite' ? 'Lite. No delegation or /pstack.' :
@@ -56,7 +56,8 @@ export function workerProtocol(task: Partial<Task>, policy: Partial<ReturnType<t
     ? (policy.noEscalation || task.shellApproved === false ? ' No shell requests.' :
       ' Prefer inventory. Before isolated commands request pstack_work permission capability=isolatedShell with question, then stop.')
     : task.permissionMode === 'strict' && research ? ' Inventory only for checks.' : ''
-  return 'pstack worker. Host permissions are upper bounds. ' + role + shellPolicy + skills + ' ' + rule + ' Stop if parked. pstack_check → pstack_work report.'
+  const scope = policy.readOnly ? ' Report observed tool actions only. DSH and pstack persist logs and state.' : ''
+  return 'pstack worker. Host permissions are upper bounds. ' + role + shellPolicy + skills + scope + ' ' + rule + ' Stop if parked. pstack_check → pstack_work report.'
 }
 
 function reviewBrief(goal: Goal, task: Task, prefix: string) {

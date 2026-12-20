@@ -3,7 +3,7 @@ import type { ModelContext, AuthorizationSession } from './model-context-service
 export interface Message {
   id?: string
   role?: string
-  source?: { kind: string; form?: string; name: string; archive?: string }
+  source?: { kind: string; form?: string; name: string; rpcId?: string; archive?: string }
   content?: { type: string; text: string }[]
 }
 export interface Todo { content: string; status: 'completed' | 'pending' | 'in_progress' }

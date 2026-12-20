@@ -237,6 +237,8 @@ The reader prints aggregate numbers only. Each snapshot starts independently at 
 
 ## Run ledger
 
+If DSH expands a slash command after pre-step, recording begins on the committed skill instruction in the same step. Full terminal prompts use the host request ID to resume the original ledger row, even across intervening requests. A recognized summary without a retained dispatch creates an incomplete record marked `missing-dispatch`.
+
 Each coordinator task in an explicitly entered /pstack session (including aliases) gets one v1 JSON file under `$DSH_HOME/pstack/runs/<sha256(canonical workspace)>/<taskId>.json` (default home `~/.dsh`). Set `PSTACK_RUNS_ROOT` to replace the runs directory for both plugin and CLI and `PSTACK_RUNS_KEEP` to change the 30 most recently updated files per workspace. Node tests require an explicit temporary root to record.
 
 The ledger automatically tracks these runs and their descendants. Ordinary conversations in always mode are excluded. Confirming Clear Ledger in plugin settings removes ledger records across all local workspaces. Existing tasks continue without repopulating the ledger. New runs are recorded normally. Exported copies and session history remain intact.

@@ -1,6 +1,6 @@
 import type { Session, SessionEvent, Task, Evidence } from './workspace-domain.mjs'
 import type { WorkspaceContext } from './workspace-services.mjs'
-type HistoryTask = Pick<Task, 'sessionId' | 'eventStart' | 'eventEnd' | 'previousStageId'> & {native?: boolean}
+type HistoryTask = Pick<Task, 'taskType' | 'sessionId' | 'eventStart' | 'eventEnd' | 'previousStageId'> & {native?: boolean}
 import { evidenceIndex } from './workspace-evidence.mjs'
 import { randomUUID } from 'node:crypto'
 
@@ -71,6 +71,9 @@ export function pruneReads(ctx: WorkspaceContext, session: Session, task: Histor
   if (!task || !Number.isInteger(step) || step < 5 || (step - 5) % 4) return
   const view = projection(ctx, session)
   if (!view) return
+  // Keep a small complete source visible for exact-value reports (e.g.
+  // manifests). Bound the total across the turn, even on repeated prunes.
+  let retained = task.taskType === 'research' && !task.native ? 8192 : 0
   const reads = new Set<string>()
   const captured = task.native ? new Map<string, Evidence>() : new Map(evidenceIndex(session, task).map(row => [row.id, row]))
   for (const e of view.nodes) {
@@ -85,6 +88,11 @@ export function pruneReads(ctx: WorkspaceContext, session: Session, task: Histor
     if (!text || text.length < 1500) continue
     const pageId = 'read-' + e.seq
     const entry = captured.get('ev-' + e.seq)
+    if (entry?.tool === 'read' && entry.from === 1 && text.length <= retained &&
+        text.endsWith('(End of file - total ' + entry.to + ' lines)\n</content>')) {
+      retained -= text.length
+      continue
+    }
     const marker = entry?.from ? JSON.stringify([entry.id, entry.path?.slice(-180), entry.from, entry.to]) + ' ' : ''
     const preview = marker + text.slice(0, marker ? 65 : 140) + '\n[… ' + text.length + ' chars. ' + (task.native ? 'pstack_worker ' : 'pstack_work ') +
       JSON.stringify({ action: 'page', pageId, offset: 0 }) + ']'

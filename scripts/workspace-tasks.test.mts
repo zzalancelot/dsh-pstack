@@ -4518,6 +4518,11 @@ test('Full research inventory uses scoped read permissions, pages results and re
   assert.equal(stats.tests, 1)
   assert.deepEqual(stats.extensions, { '.js': 1, '(none)': 1 })
   assert.equal(result.passed, true)
+  const file = '<path>package.json</path>\n<type>file</type>\n<content>\n1: ' + 'a'.repeat(5000) + '\n2: last\n</content>'
+  const render = (text: string) => f.ctx.hooks.get('tools/post-execute')({ agent, name: 'read' },
+    { content: [{ type: 'text', text }] }, async () => ({ kind: 'accept' }))
+  assert.equal((await render(file)).content[0].text, file)
+  assert.match((await render(file.replace('last', 'x'.repeat(8192)))).content[0].text, /"offset":4096/)
   const large = 'a'.repeat(4096) + 'remaining'
   const rendered = await f.ctx.hooks.get('tools/post-execute')({ agent, name: 'read' },
     { content: [{ type: 'text', text: large }] }, async () => ({ kind: 'accept' }))
@@ -4659,6 +4664,41 @@ test('Full L1 unifies criteria, records a fresh inventory proof and skips model 
   assert.equal(goal.acceptanceProof.listingHash, goal.tasks[0].checks[0].listingHash)
   assert.ok(goal.acceptanceProof.listingHash)
   assert.equal(goal.productVerdict, 'PASS')
+})
+
+for (const length of [11477, 17000]) test('Full L1 delivers bounded read-only evidence with exact continuation ' + length, async t => {
+  const f = await fullFixture(t)
+  f.runtime.taskId = () => 'dispatch'
+  const receipt = await f.dispatch('inspect', { taskType: 'research', constraints: ['全程只读'], criteria: ['count'] })
+  assert.match(receipt.message, /会话日志和任务记录/)
+  const task = await f.started(receipt)
+  const agent = f.agents.get(task.sessionId)
+  f.services.tools.getAll = () => [{ name: 'glob' }, { name: 'read' }]
+  await f.work(task, { action: 'capabilities', capability: 'filesystem.read' })
+  await f.definitions.get('pstack_check').definition.execute({ suite: 'inventory' }, { agent })
+  const evidence = 'file list ' + 'x'.repeat(length - 10)
+  await f.work(task, { action: 'report', verdict: 'PASS', coverage: ['count verified'], evidence })
+  f.stop(task)
+  await f.sync()
+  const prompt = required(f.calls.find(([kind, req]) => kind === 'prompt' && req.sessionId === 'root'))[1]
+  const text = prompt.content[0].text
+  assert.match(text, /Never claim zero disk writes/)
+  assert.equal(f.tasks.full.summaryTaskId('root', prompt.requestId), 'dispatch')
+  assert.equal(f.tasks.full.summaryTaskId('root', prompt.requestId + '-other'), undefined)
+  assert.equal(f.tasks.full.summaryTaskId('other', prompt.requestId), undefined)
+  const payload = text.slice(text.indexOf('{'))
+  assert.ok(payload.length <= 12288)
+  const [row] = JSON.parse(payload).results
+  assert.equal(!!row.truncated, length > 12288)
+  let result = row.evidence
+  let offset = row.nextOffset
+  while (offset != null) {
+    assert.equal(offset, result.length)
+    const page = await f.tasks.output(f.root, { taskId: task.id, offset, limit: 4096 })
+    result += page.text
+    offset = page.nextOffset
+  }
+  assert.equal(result, evidence)
 })
 
 test('Full L1 escalates missing coverage to focused L2 review', async t => {

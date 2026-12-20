@@ -347,3 +347,52 @@ test('ledger excludes implicit always-mode conversations and records explicit al
   const enabledDir = runDirectory(on.parent.header.cwd, root)
   assert.equal((await readdir(enabledDir)).length, 1)
 })
+
+test('late committed /pstack records dispatch, worker and correlated terminal turn once', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'ledger-direct-'))
+  const previous = process.env.PSTACK_RUNS_ROOT
+  process.env.PSTACK_RUNS_ROOT = root
+  t.after(async () => {
+    if (previous === undefined) delete process.env.PSTACK_RUNS_ROOT
+    else process.env.PSTACK_RUNS_ROOT = previous
+    await rm(root, { recursive: true, force: true })
+  })
+  const f = await fixture(t, { collaboration: 'gated' })
+  const answer = (session: Fixture, turn: number, inputTokens: number) =>
+    session.append('assistant/message', { turn, step: 1, usage: { inputTokens, outputTokens: 0 },
+      message: { source: { provider: 'demo', model: 'actual' }, content: [] } })
+  const dir = runDirectory(f.parent.header.cwd, root)
+  const request = { source: { kind: 'user' }, content: [{ type: 'text', text: '/pstack inspect' }] }
+  await f.preStep(request)
+  f.parent.append('user/message', request)
+  await f.runtime.flushRuns()
+  assert.deepEqual(await readdir(dir).catch(() => []), [], 'raw text must not opt in')
+  f.enter()
+  const taskId = f.runtime.taskId(f.parent)
+  answer(f.parent, 1, 20119)
+  await f.end()
+  const job = { id: 'task-1', sessionId: 'worker', coordinatorTaskId: taskId, status: 'running' }
+  f.runtime.recordWorkers([job])
+  const worker = f.session('worker')
+  answer(worker, 1, 364261)
+  worker.append('turn/end', { reason: { kind: 'completed' } })
+  f.runtime.recordWorkers([{ ...job, status: 'completed' }])
+  await f.runtime.flushRuns()
+  assert.deepEqual(await readdir(dir).catch(() => []), [taskId + '.json'])
+  f.runtime.attachWorkspaceTasks({ assignment: () => null, visible: () => true, full: {
+    notice: () => 'summarize', summaryTaskId: (_id: string, rpcId: string) => rpcId === 'receipt' ? taskId : undefined,
+  } })
+  const summary = { source: { kind: 'user', rpcId: 'receipt' }, content: [{ type: 'text', text: '[pstack-result] done' }] }
+  await f.preStep(summary)
+  f.parent.append('user/message', summary)
+  f.enter()
+  answer(f.parent, 2, 107753)
+  await f.end()
+  await f.runtime.flushRuns()
+  assert.deepEqual(await readdir(dir), [taskId + '.json'])
+  const run = JSON.parse(await readFile(join(dir, taskId + '.json'), 'utf8'))
+  assert.equal(run.complete, true)
+  assert.equal(run.tokens.total, 492133)
+  assert.deepEqual(run.sessions.map((row: Fixture) => [row.role, row.calls.length]), [['root', 2], ['worker', 1]])
+  assert.equal(run.workers[0].status, 'completed')
+})

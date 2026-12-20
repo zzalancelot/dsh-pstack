@@ -285,7 +285,26 @@ export function registerSessionRuntime(ctx: RuntimeContext, settings: Settings, 
       shutdown.abort(); await Promise.allSettled(reviews)
       await ledger.shutdown()
     })
+    // DSH may expand a direct slash command after pre-step. Wait for the
+    // committed instruction in the same step, never opt in on raw user text.
+    const pendingEntry = new WeakMap<Session, { rpcId?: string }>()
+    const summaryOf = (session: Session, rpcId?: string) =>
+      rpcId ? workspaceTasks?.full?.summaryTaskId?.(session.id, rpcId) : undefined
     ctx.on('session/event', (session, event) => {
+      if (event.type === 'step/end' || event.type === 'turn/end') pendingEntry.delete(session)
+      if (event.type === 'user/message' && session.header?.origin !== 'subagent' &&
+          session.isOwnSeq?.(event.seq) !== false && (typeof event.surfaceOp !== 'object' || event.surfaceOp?.op !== 'replace')) {
+        const source = event.data.source
+        if (source?.kind === 'user' && ledger.needsEntry(session)) pendingEntry.set(session, source)
+        const pending = pendingEntry.get(session)
+        if (pending && source?.kind === 'skill-invocation' && source.form === 'instructions' &&
+            ['pstack', ...settings.aliases].includes(source.name) && !workspaceTasks?.assignment(session)) {
+          pendingEntry.delete(session)
+          record(session, 'task', { taskId: randomUUID(), fingerprint: null })
+          const state = stateOf(session)
+          ledger.start(session, state.cwd, state.taskId, [source], summaryOf(session, pending.rpcId))
+        }
+      }
       ledger.event(session, event)
       if (event.type === 'tool/result' && typeof event.surfaceOp === 'object' && event.surfaceOp?.op === 'replace') return
       replay(session, event)
@@ -404,7 +423,9 @@ export function registerSessionRuntime(ctx: RuntimeContext, settings: Settings, 
       // opting their messages into the ledger. Workers attach via recordWorkers.
       if (!workspaceTasks?.assignment(session) && (entering ||
           (typeof session.deriveMessages === 'function' && latestMode(session, 'pstack', settings.aliases) === 'pstack'))) {
-        ledger.start(session, state.cwd, state.taskId, sources.filter(source => source !== undefined))
+        const users = sources.filter(source => source?.kind === 'user')
+        const prior = users.length === 1 ? summaryOf(session, users[0]?.rpcId) : undefined
+        ledger.start(session, state.cwd, state.taskId, sources.filter(source => source !== undefined), prior)
       }
       const messages = entering ? retainedEntry(session, decision.messages, settings.aliases) : decision.messages
       if (intake && !workspaceTasks?.assignment(session)) {

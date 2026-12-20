@@ -298,3 +298,21 @@ test('ledger isolates corrupt worker rows without hiding old calls or partial me
     assert.deepEqual(old.efficiency, [{ checks: 2, passed: 0, checkMs: 0, retries: 0, blocked: 0 }]);
     assert.deepEqual(old.tokens, original.tokens);
 });
+test('Full summaries resume their own intake across other turns and flag missing dispatches', async (t) => {
+    const f = await fixture(t);
+    const { ledger, emit } = f.open();
+    for (const [task, usage, parent] of [['one', 10], ['two', 20], ['summary', 30, 'one'], ['orphan', 40, 'unknown']]) {
+        ledger.start(f.session, f.cwd, task, [], parent);
+        emit('assistant/message', message(usage));
+        emit('turn/end', { reason: { kind: 'completed' } });
+    }
+    await ledger.flush();
+    assert.deepEqual((await readdir(f.dir)).sort(), ['one.json', 'orphan.json', 'two.json']);
+    const resumed = await f.read('one');
+    assert.equal(resumed.complete, true);
+    assert.equal(resumed.tokens.input, 40);
+    assert.equal((await f.read('two')).tokens.input, 20);
+    const orphan = await f.read('orphan');
+    assert.equal(orphan.complete, false);
+    assert.deepEqual(orphan.issues, ['missing-dispatch']);
+});

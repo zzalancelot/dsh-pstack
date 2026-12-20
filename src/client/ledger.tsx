@@ -76,6 +76,7 @@ const runIssue: Record<string, string> = {
   'missing-usage': '用量缺失',
   'unconfirmed-route': '模型未确认',
   'missing-child': '子会话缺失',
+  'missing-dispatch': '缺少原始派发记录',
   'missing-result': '工具结果缺失',
   'unfinished-session': '会话未结束',
   'unfinished-worker': '工作任务未结束',

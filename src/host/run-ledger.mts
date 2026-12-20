@@ -73,8 +73,9 @@ export function createRunLedger({
     parent: string | null,
     role: Row['role'],
     session?: LedgerSession,
+    resume?: Row,
   ) {
-    const row: Row = {
+    const row: Row = resume ?? {
       id: id(sessionId),
       parentSession: parent ? id(parent) : null,
       role,
@@ -98,12 +99,13 @@ export function createRunLedger({
       seq: -1,
       effort: 'unknown',
     }
-    run.sessions.push(row)
+    if (resume) resume.status = 'running'
+    else run.sessions.push(row)
     live.set(sessionId, state)
     save(run)
     return state
   }
-  function start(session: LedgerSession, cwd: string, taskId: string, sources: readonly Source[]) {
+  function start(session: LedgerSession, cwd: string, taskId: string, sources: readonly Source[], summaryOf?: string) {
     const current = live.get(session.id)
     if (current?.row.role === 'worker') {
       current.row.runtimeTaskId = id(taskId)
@@ -115,18 +117,25 @@ export function createRunLedger({
       current.run.issues.add('superseded')
       save(current.run)
     }
-    const run: Recording = {
+    // A terminal prompt can follow other user turns. Resume the matching
+    // root row, resetting the event cursor and usage fold for this turn.
+    const prior = summaryOf ? runs.get(summaryOf) : undefined
+    const dir = runDirectory(cwd, root)
+    const resume = prior?.rootSession === id(session.id) && prior.dir === dir
+      ? prior.sessions.find(row => row.role === 'root' && row.status !== 'running') : undefined
+    const run: Recording = prior && resume ? prior : {
       taskId,
       rootSession: id(session.id),
       started: Date.now(),
-      dir: runDirectory(cwd, root),
+      dir,
       sessions: [],
       workers: [],
       catalog: new Set(),
       issues: new Set(),
     }
-    runs.set(taskId, run)
-    const state = attach(run, session.id, null, 'root', session)
+    if (summaryOf && !resume) run.issues.add('missing-dispatch')
+    runs.set(run.taskId, run)
+    const state = attach(run, session.id, null, 'root', session, resume)
     for (const source of sources)
       if (source?.kind === 'skill-invocation') {
         state.row.skills.push({ kind: 'invoke', name: id(source.name) })
@@ -284,6 +293,7 @@ export function createRunLedger({
     }
   return {
     start: safe(start),
+    needsEntry: (session: LedgerSession) => active && live.get(session.id)?.row.status !== 'running',
     child: safe(child),
     end: safe(end),
     event: safe(event),
