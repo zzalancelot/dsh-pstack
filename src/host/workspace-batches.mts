@@ -13,7 +13,7 @@ const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value))
 const BATCH_LIMIT = 32
 const MAX_RETRIES = 2
 export function recovery(task: Task) {
-  if (task.status !== 'failed' || task.retriedBy) return undefined
+  if (task.status !== 'failed' || task.retriedBy || task.dependencyFailure) return undefined
   const remaining = Math.max(0, MAX_RETRIES - (task.retryCount ?? 0))
   return { remaining, action: remaining ? 'inspect-before-retry' : 'report-blocked', taskId: task.id }
 }

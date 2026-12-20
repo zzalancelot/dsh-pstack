@@ -2731,7 +2731,7 @@ var pstack = (() => {
         "verificationId"
       ]) && optionalCounts(task, ["revision", "tokens", "priorRounds", "roundLimit"]) && (task.paused === void 0 || typeof task.paused === "boolean") && (task.stageUsage === void 0 || validStageUsage(task.stageUsage)) && (task.recovery === void 0 || isRecord(task.recovery) && Number.isSafeInteger(task.recovery.remaining)) && (task.remoteDiscovery === void 0 || isRecord(task.remoteDiscovery) && typeof task.remoteDiscovery.status === "string" && ["discovered", "workspaces", "unavailable", "no-online-host", "workspace-lookup-failed"].includes(
         task.remoteDiscovery.status
-      )) && (task.taskType === void 0 || typeof task.taskType === "string" && ["development", "test", "review", "research", "diagnosis"].includes(task.taskType)) && (task.blockers == null || strings(task.blockers)) && (task.capabilities == null || isRecord(task.capabilities) && typeof task.capabilities.isolatedShell === "boolean" && (task.capabilities.remoteInventory === void 0 || typeof task.capabilities.remoteInventory === "boolean") && (task.capabilities.manifests == null || strings(task.capabilities.manifests))) && (task.checks == null || Array.isArray(task.checks) && task.checks.every(
+      )) && (task.taskType === void 0 || typeof task.taskType === "string" && ["development", "test", "review", "research", "diagnosis"].includes(task.taskType)) && (task.dependencies == null || strings(task.dependencies)) && (task.blockers == null || strings(task.blockers)) && (task.capabilities == null || isRecord(task.capabilities) && typeof task.capabilities.isolatedShell === "boolean" && (task.capabilities.remoteInventory === void 0 || typeof task.capabilities.remoteInventory === "boolean") && (task.capabilities.manifests == null || strings(task.capabilities.manifests))) && (task.checks == null || Array.isArray(task.checks) && task.checks.every(
         (check) => isRecord(check) && typeof check.suite === "string" && typeof check.passed === "boolean"
       )) && (task.report == null || isRecord(task.report) && (task.report.stages == null || Array.isArray(task.report.stages) && task.report.stages.every(
         (stage) => isRecord(stage) && (stage.verdict === "PASS" || stage.verdict === "ISSUES" || stage.verdict === "BLOCKED") && typeof stage.name === "string" && typeof stage.evidence === "string"
@@ -2932,7 +2932,7 @@ var pstack = (() => {
         partial: "部分完成",
         issues: t.status === "completed" ? "已完成 · 发现问题" : "执行失败 · 发现问题",
         failed: "执行失败"
-      }[t.outcome ?? ""] || goalLabels[t.status] || goalLabels[t.phase ?? ""] || t.status)), /* @__PURE__ */ React.createElement("div", { style: S.muted }, t.plan, " ", t.progress || "", " ", t.error || ""), t.role === "acceptance" && /* @__PURE__ */ React.createElement("div", null, t.sessionId && t.sessionId === goal.sessionId ? "同会话只读验收" : "独立验收"), t.report?.stages?.map((stage) => /* @__PURE__ */ React.createElement("div", { key: stage.name, style: S.muted }, stage.name, " · ", { PASS: "通过", BLOCKED: "未完成", ISSUES: "发现问题" }[stage.verdict], " · ", stage.evidence)), t.remoteDiscovery && /* @__PURE__ */ React.createElement("div", { style: S.muted }, "远程查询 · ", {
+      }[t.outcome ?? ""] || goalLabels[t.status] || goalLabels[t.phase ?? ""] || t.status)), /* @__PURE__ */ React.createElement("div", { style: S.muted }, t.plan, " ", t.progress || "", " ", t.error || ""), t.role === "analyst" && /* @__PURE__ */ React.createElement("div", null, "只读分析与任务拆分"), !!t.dependencies?.length && /* @__PURE__ */ React.createElement("div", null, "前置任务 · " + t.dependencies.join(", ")), t.role === "acceptance" && /* @__PURE__ */ React.createElement("div", null, t.sessionId && t.sessionId === goal.sessionId ? "同会话只读验收" : "独立验收"), t.report?.stages?.map((stage) => /* @__PURE__ */ React.createElement("div", { key: stage.name, style: S.muted }, stage.name, " · ", { PASS: "通过", BLOCKED: "未完成", ISSUES: "发现问题" }[stage.verdict], " · ", stage.evidence)), t.remoteDiscovery && /* @__PURE__ */ React.createElement("div", { style: S.muted }, "远程查询 · ", {
         discovered: "已发现主机",
         workspaces: "已查询工作区",
         unavailable: "查询失败",
@@ -2998,7 +2998,7 @@ var pstack = (() => {
               "div",
               null,
               input(g.id, "追加或修改需求"),
-              ...g.tasks.filter((t) => t.revision === g.revision && !t.retriedBy && t.role !== "acceptance").map(
+              ...g.tasks.filter((t) => t.revision === g.revision && !t.retriedBy && t.role !== "acceptance" && !(t.role === "analyst" && t.status === "completed")).map(
                 (t) => button("更新 " + t.id, () => act(g, "revise", { prompt: draft[g.id], taskIds: [t.id] }))
               ),
               !["verified", "cancelled"].includes(g.status) && button("取消整个需求", () => act(g, "cancel-goal", {}))

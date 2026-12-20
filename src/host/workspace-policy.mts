@@ -14,7 +14,7 @@ export interface Spec {
   mandatorySuites?: string[]
   shellRequired?: boolean
 }
-export const current = (tree: Tree, goal: Goal) => tree.data.tasks.filter((t): t is GoalTask => t.goalId === goal.id && t.revision === goal.revision && !t.retriedBy)
+export const current = (tree: Tree, goal: Goal) => tree.data.tasks.filter((t): t is GoalTask => t.goalId === goal.id && t.revision === goal.revision && !t.retriedBy && !t.expanded)
 // BLOCKED describes missing evidence in a report. Only a live decision
 // can put a goal into approval, including when reading pre-migration stores.
 export function goalStatus(tree: Tree, goal: Goal) {
@@ -83,9 +83,9 @@ export function capabilityPlan(goal: Goal, spec: Spec, role: Role) {
 export function workerPolicy(goal: Goal, task: Pick<Task, 'role' | 'parentReadOnly'>) {
   const limits = goal.constraints ?? []
   return {
-    readOnly: !!task.parentReadOnly || task.role === 'acceptance' || /(?:全程只读|禁止创建、修改、删除|^read[- ]only\b)/im.test(goal.original) || limits.some(s => /(?:执行|进行|做(?:完整)?)只读检查|禁止创建、修改、删除|^(?:全程|仅限)?只读(?:[：:，。 ]|$)|^read[- ]only(?=[:. ,]|$)/i.test(s)),
-    noDelegation: limits.some(s => /^(?:不得|禁止|不要)(?:创建|启动|使用)(?:新的)?子(?:代理|任务|会话)|^no (?:delegation|subagents?)\b/i.test(s)),
-    noEscalation: /(?:不得|禁止|不要)(?:申请)?(?:提权|沙箱升级)|no (?:privilege |sandbox )?escalation/i.test(goal.original) || limits.some(s => /^(?:不得|禁止|不要)(?:申请)?(?:提权|沙箱升级)|^no (?:privilege |sandbox )?escalation\b/i.test(s)),
+    readOnly: task.role === 'analyst' || !!task.parentReadOnly || task.role === 'acceptance' || /(?:全程只读|禁止创建、修改、删除|^read[- ]only\b)/im.test(goal.original) || limits.some(s => /(?:执行|进行|做(?:完整)?)只读检查|禁止创建、修改、删除|^(?:全程|仅限)?只读(?:[：:，。 ]|$)|^read[- ]only(?=[:. ,]|$)/i.test(s)),
+    noDelegation: task.role === 'analyst' || limits.some(s => /^(?:不得|禁止|不要)(?:创建|启动|使用)(?:新的)?子(?:代理|任务|会话)|^no (?:delegation|subagents?)\b/i.test(s)),
+    noEscalation: task.role === 'analyst' || /(?:不得|禁止|不要)(?:申请)?(?:提权|沙箱升级)|no (?:privilege |sandbox )?escalation/i.test(goal.original) || limits.some(s => /^(?:不得|禁止|不要)(?:申请)?(?:提权|沙箱升级)|^no (?:privilege |sandbox )?escalation\b/i.test(s)),
   }
 }
 

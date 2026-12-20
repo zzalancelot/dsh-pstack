@@ -36,6 +36,7 @@ interface Task {
   taskType?: 'development' | 'test' | 'review' | 'research' | 'diagnosis'
   capabilities?: { isolatedShell: boolean; remoteInventory?: boolean; manifests?: string[] }
   writeScopes: string[]
+  dependencies?: string[]
   blockers?: string[]
   checks?: { suite: string; passed: boolean }[]
   tokens?: number
@@ -187,6 +188,7 @@ function isGoal(goal: unknown): goal is Goal {
         (task.taskType === undefined ||
           (typeof task.taskType === 'string' &&
             ['development', 'test', 'review', 'research', 'diagnosis'].includes(task.taskType))) &&
+        (task.dependencies == null || strings(task.dependencies)) &&
         (task.blockers == null || strings(task.blockers)) &&
         (task.capabilities == null ||
           (isRecord(task.capabilities) &&
@@ -468,6 +470,8 @@ export function TaskCenter({ session }: { session: string }) {
         <div style={S.muted}>
           {t.plan} {t.progress || ''} {t.error || ''}
         </div>
+        {t.role === 'analyst' && <div>只读分析与任务拆分</div>}
+        {!!t.dependencies?.length && <div>{'前置任务 · ' + t.dependencies.join(', ')}</div>}
         {t.role === 'acceptance' && (
           <div>{t.sessionId && t.sessionId === goal.sessionId ? '同会话只读验收' : '独立验收'}</div>
         )}
@@ -667,7 +671,8 @@ export function TaskCenter({ session }: { session: string }) {
                 null,
                 input(g.id, '追加或修改需求'),
                 ...g.tasks
-                  .filter((t) => t.revision === g.revision && !t.retriedBy && t.role !== 'acceptance')
+                  .filter((t) => t.revision === g.revision && !t.retriedBy && t.role !== 'acceptance' &&
+                    !(t.role === 'analyst' && t.status === 'completed'))
                   .map((t) =>
                     button('更新 ' + t.id, () => act(g, 'revise', { prompt: draft[g.id], taskIds: [t.id] })),
                   ),

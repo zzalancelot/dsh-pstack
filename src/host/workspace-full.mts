@@ -1,3 +1,4 @@
+import { parseHandoff, routing } from './analysis-handoff.mjs'
 import { answerMode, intakePhase, coordinatorPhases, chooseNotice,
   prototypeTask, isDirectionQuestion, type Phase, type ProductChoice } from './coordinator-intake.mjs'
 export { coordinatorNotice } from './coordinator-intake.mjs'
@@ -87,7 +88,7 @@ function requireAvailable(task: Pick<Task, 'id' | 'requiredCapabilities' | 'capa
   for (const name of task.requiredCapabilities ?? []) if (!task.capabilities || (name !== 'isolatedShell' && name !== 'remoteInventory') || task.capabilities[name] !== true)
     throw new Error('[PSTACK_CAPABILITY_MISSING] ' + name + ' unavailable for ' + task.id + '. Resolve or use an explicit fallback.')
 }
-export const intakeProperties = { ...spec, acceptanceLevel: { type: 'string', enum: acceptanceLevels }, constraints: strings, tasks: { type: 'array', minItems: 1,
+export const intakeProperties = { ...spec, analysis: { type: 'string', enum: ['direct','single','parallel'], description: routing }, acceptanceLevel: { type: 'string', enum: acceptanceLevels }, constraints: strings, tasks: { type: 'array', minItems: 1,
   items: { type: 'object', additionalProperties: false, properties: spec, required: ['title','prompt'] } } }
 const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value))
 const delegate = new Set(['subagent','subagent_fork','pstack_delegate','pstack_implement','pstack_subagent','workflow'])
@@ -395,6 +396,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
       if (prototype) goal.deliverable = 'clickable-prototype'
       goal.notifyParent = true
       if (purgeRequested(request)) goal.allowPurge = true
+      if (goal.analysis) requireAvailable({ id: goal.id, capabilities: available, requiredCapabilities: goal.analysis.requiredCapabilities })
       tasks.forEach(requireAvailable)
       await schedule(tree, data)
       wake(tree.session.id)
@@ -406,7 +408,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
   }
   function receipt(goal: Goal, tasks: Task[]) {
     if (!tasks[0]) throw new Error('Missing worker task')
-    const scope = readOnlyGoal(goal, tasks) ? '只读限制适用于任务操作。DSH 和 pstack 仍会保存会话日志和任务记录。' : ''
+    const scope = tasks[0].role === 'analyst' ? '先只读分析，通过后按方案创建执行任务。' : readOnlyGoal(goal, tasks) ? '只读限制适用于任务操作。DSH 和 pstack 仍会保存会话日志和任务记录。' : ''
     return { ...summary(tasks[0]), accepted: true, acceptanceLevel: goal.acceptanceLevel, goalId: goal.id, tasks: tasks.map(t => summary(t)),
       message: '已接单 ' + goal.id + '，后台执行中，可继续提交需求。' + scope }
   }
@@ -496,6 +498,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
 
   const discoveries = new Map<string, ReturnType<typeof discoverArtifacts>>()
   function shellGate(task: Task, job: Assignment) {
+    if (task.role === 'analyst') return 'Analysis uses inventory and scoped reads only'
     if (task.permissionMode === 'strict' && task.taskType === 'research' && (reportOnly(task) || task.reportsOnly))
       return 'Strict research: use inventory and scoped reads only'
     if (task.permissionMode === 'ask' && task.shellApproved !== true)
@@ -515,6 +518,10 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
   async function worker(args: WorkerInput, exec: TaskExecution) {
     const job = assignment(exec.agent?.session)
     if (!job?.goalId) throw new Error('Task tools require an active worker assignment')
+    if (job.role === 'analyst') {
+      if (args.action === 'upgrade' || args.action === 'permission' || args.resourcePools ||
+          (args.action === 'check' && args.suite !== 'inventory')) throw new Error('Read-only analysis requires inventory')
+    }
     const id = job.coordinatorSessionId
     const active = (tree: Tree) => {
       const t = find(tree, job.taskId)
@@ -787,6 +794,10 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
               if (task.mandatorySuites?.some(name => !latest.has(name))) throw new Error('Missing mandatory integration or e2e suite')
             }
           }
+          if (task.role === 'analyst' && args.verdict !== 'BLOCKED') {
+            if (!goal.analysis || args.verdict !== 'PASS') throw new Error('Analysis requires PASS with a plan or BLOCKED')
+            task.handoff = parseHandoff(args.plan, goal.analysis.mode)
+          }
           const { evidence, verdict } = args
           const required = args.verdict === 'PARTIAL' || (args.verdict === 'ISSUES' && reportOnly(task)) ||
             (args.verdict === 'PASS' && (args.stages || task.role === 'acceptance'))
@@ -1028,6 +1039,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
           const approval = goal.approvals.find(item => item.id === id)
           if (approval) approval.revision = goal.revision
         }
+        const replacements = new Map<string, Task>()
         for (const t of group) {
           if (t.role === 'acceptance') continue
           if (affected.has(t.id)) {
@@ -1036,6 +1048,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
             const criteria = !direct ? t.criteria : args.criteria?.length ? listCriteria(args.criteria)
               : whole || !t.customCriteria ? [prompt] : t.criteria
             const replacement = newTask(tree.data, goal, { title: t.title, prompt, criteria, taskType: taskType(t) }, t.role, available, plans.get(t.id))
+            replacements.set(t.id, replacement)
             continueWorker(goal, t, replacement)
             replacement.customCriteria = direct ? !!args.criteria?.length || (!whole && t.customCriteria) : t.customCriteria
             if (!direct) replacement.updatedDependency = changes
@@ -1049,6 +1062,16 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
               if (old && old.status === 'expired') requestDecision(goal, t, { action: old.kind, question: old.question, choices: old.choices })
             }
           }
+        }
+        // Resolve retry chains before remapping both ends of revised edges.
+        for (const t of targets) {
+          const replacement = replacements.get(t.id)
+          if (!replacement || !t.plannedDependencies) continue
+          replacement.dependencies = replacement.plannedDependencies = t.plannedDependencies.map(key => {
+            const prior = dependency(tree, key)
+            return replacements.get(prior.id)?.id ?? prior.id
+          })
+          replacement.status = 'parked'
         }
         stage(goal, 'dispatched')
         record(goal, 'revision', changes)
@@ -1064,7 +1087,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
         // An already-cancelled goal may still hold a nonterminal task from a
         // failed earlier stop; only an idempotent cancel of that task is allowed.
         if (mismatched || (goal.status === 'cancelled' && (args.action !== 'cancel' || !unfinished(t)))) throw new Error('Stale task')
-        if (args.action === 'retry' && t.status === 'failed' && (t.retryCount ?? 0) < 2) {
+        if (args.action === 'retry' && !t.dependencyFailure && t.status === 'failed' && (t.retryCount ?? 0) < 2) {
           const available = capabilities(tree.cwd, tools(), { session: tree.session })
           const plan = capabilityPlan(goal, t, t.role)
           requireAvailable({ id: t.id, ...plan, capabilities: available })
@@ -1076,6 +1099,10 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
             next.priorRounds = t.priorRounds ?? 0
           }
           if (t.role !== 'worker' && t.continueFrom) next.continueFrom = t.sessionId ? t.id : t.continueFrom
+          if (t.plannedDependencies) {
+            next.dependencies = next.plannedDependencies = t.plannedDependencies
+            next.status = 'parked'
+          }
           next.repairOf = t.repairOf
           if (t.verdict === 'BLOCKED' && t.role !== 'acceptance') {
             next.dependencies = t.dependencies
@@ -1110,7 +1137,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
       approvals: approvals(goal).map(a => ({ ...a, dismissed: native.dismissed(a.id) })),
       tasks: tree.data.tasks.filter(t => t.goalId === goal.id).map(t => ({ ...summary(t, true), plan: t.plan,
         permissionMode: t.permissionMode, shellApproved: t.shellApproved, capabilities: t.capabilities ?? capabilities(tree.cwd, tools(), { session: tree.session }),
-        readFiles: t.readFiles, interfaces: t.interfaces, progress: t.progress, blockers: t.blockers, checks: t.checks,
+        readFiles: t.readFiles, dependencies: t.plannedDependencies ?? t.dependencies, interfaces: t.interfaces, progress: t.progress, blockers: t.blockers, checks: t.checks,
         rejectedReports: t.rejectedReports?.map(({ id, at, kind, reason }) => ({ id, at, kind, reason })),
         stageUsage: t.stageUsage, priorRounds: t.priorRounds, roundLimit: settings.stageLimits?.acceptanceRounds, stopReason: t.stopReason, reportHistory: t.reportHistory, citations: t.citations, evidenceIndex: t.evidenceIndex, remoteDiscovery: t.remoteDiscovery, report: t.report, paused: t.paused, waitingSince: t.waitingSince, barrier: hasScopeBarrier(t),
         createdAt: t.createdAt, startedAt: t.startedAt, tokens: tokens.get(t.id) ?? goal.usage?.buckets?.[t.id] })) })) })

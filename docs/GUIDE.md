@@ -199,6 +199,20 @@ Workers inspect files, edit code and verify results. When a decision needs your 
 
 If you ask for help choosing an idea and want a clickable prototype, the parent compares four ideas, recommends one and waits for your selection. Only then does it dispatch development with your chosen direction and platform. Acceptance checks the main screens, interaction feedback and complete user flow. The handoff includes launch and verification steps.
 
+### On-demand analysis and handoff
+
+One goal covers the entire request. Discussion and planning stay in the parent. Research and diagnosis go directly to report workers. For development, `pstack_task_create` accepts an `analysis` route independent of the acceptance level.
+
+| Route | Example | Workflow |
+| --- | --- | --- |
+| `direct` | Button color change | Workers inspect and implement |
+| `single` | Module refactor requiring exploration | Read-only analyst followed by one worker |
+| `parallel` | Cross-module change | Read-only analyst followed by 1–8 tasks, with independent tasks eligible to run concurrently |
+
+When omitted, the host recognizes selected refactoring and cross-module requests and otherwise dispatches directly. Explicit task lists and clickable prototypes use direct execution by default.
+
+The analyst uses read-only tools and inventory checks, pausing for product decisions via native questions. After a verified handoff the host schedules sibling sessions with their own objectives, criteria and dependencies. The task center lists prerequisites. Workers must register actual write scopes and wait for prerequisites to succeed. Analysis history stays in the analyst session. A separate reviewer checks the deliveries against the requirements.
+
 Full dispatches one versioned goal per intake with `pstack_task_create`. It can include several tasks. The saved receipt ends the turn so the parent can take the next request. Watch the task center for the outcome. A normal intake stop leaves existing goals running. Cancel an individual task or goal in the task center. **StopAll** appears to the right of Send while this parent has tasks to pause, including queued tasks and tasks awaiting approval. Paused goals have their own count and do not count as active. StopAll opens a DSH warning dialog. Cancel or close it to leave work running. The red confirmation button pauses the remaining active or waiting tasks in the confirmed scope. Resume tasks individually in the task center. When only paused work remains, StopAll stays visible and disabled with a resume hint. It disappears when all work has ended. A pause interrupts the current worker and resumes it from its saved plan. It cannot undo previous edits. Existing 32-attempt batches remain accessible through `pstack_task_batch`.
 
 Development and repair workers begin in Lite. Only the user can approve Standard via DSH’s native approval card. DSH presents ordinary questions in its question interface with options to answer or delegate one question or future questions on the goal. The native card takes the place of the composer until answered. Other workers continue. If delivery fails or the card is dismissed without an answer, the task remains pending and the task center can reopen the request. Technical conflicts go to the parent. Use the task center for approval history, retries, amendments, progress and test evidence. All workers are barred from creating sessions. Standard must open a `pstack_collaboration` stage before delegating one level under its configured participant limit. Subagents cannot delegate.

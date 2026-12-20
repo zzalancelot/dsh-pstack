@@ -5,7 +5,7 @@ import type { ResourceAssignment } from './workspace-resources.mjs'
 
 export type TaskStatus = 'queued' | 'starting' | 'running' | 'waiting' | 'parked' | 'cancelling' | 'cancelled' | 'completed' | 'failed'
 export type GoalStatus = 'dispatched' | 'approval' | 'developing' | 'acceptance' | 'repair' | 'verified' | 'failed' | 'cancelled' | 'blocked' | 'paused'
-export type Role = 'worker' | 'acceptance' | 'repair'
+export type Role = 'analyst' | 'worker' | 'acceptance' | 'repair'
 export type TaskType = 'development' | 'research' | 'diagnosis' | 'test' | 'review'
 export type Level = 'L1' | 'L2' | 'L3'
 export type WaitReason = 'approval' | 'resources'
@@ -69,6 +69,10 @@ export interface Citation {
 }
 
 export interface Task extends ResourceAssignment {
+  handoff?: import('./analysis-handoff.mjs').AssignmentPlan[]
+  expanded?: boolean
+  dependencyFailure?: boolean
+  plannedDependencies?: string[]
   id: string
   status: TaskStatus
   title: string
@@ -185,6 +189,7 @@ export interface Approval {
   at: number
 }
 export interface Goal {
+  analysis?: { mode: 'single' | 'parallel', requiredCapabilities: string[] }
   id: string
   deliverable?: 'clickable-prototype'
   title: string

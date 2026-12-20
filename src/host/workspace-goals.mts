@@ -1,3 +1,4 @@
+import { parseHandoff, route, type Route } from './analysis-handoff.mjs'
 import type { Actor, Approval, Capabilities, Goal, GoalStatus, GoalTask, Level, Role, Task, Tree, Workspace } from './workspace-domain.mjs'
 import { capabilityPlan, current, lookup, reportOnly, taskType, workerPolicy, type Spec } from './workspace-policy.mjs'
 import { errorMessage } from '../shared/contracts.mjs'
@@ -5,6 +6,7 @@ export { acceptanceContext, goalBrief, workerProtocol } from './workspace-brief.
 export { allowsInventory, capabilityPlan, current, goalStatus, lookup, reportOnly, taskType, taskTypes, workerPolicy } from './workspace-policy.mjs'
 
 interface Intake extends Spec {
+  analysis?: Route
   tasks?: Spec[]
   constraints?: string[]
   acceptanceLevel?: string
@@ -113,7 +115,14 @@ export function intake(tree: Tree, args: Intake, request: string | undefined, ta
   if (!goal.criteria.length) throw new Error('Acceptance criteria required')
   data.nextGoalId = (data.nextGoalId ?? 1) + 1
   data.goals.push(goal)
-  const tasks = (args.tasks?.length ? args.tasks : [args]).map(spec => newTask(data, goal, {
+  const mode = route(goal, args.analysis ?? (args.tasks?.length ? 'direct' : undefined))
+  if (mode !== 'direct') {
+    if (args.tasks?.length) throw new Error('Omit tasks when requesting analysis')
+    goal.analysis = { mode, requiredCapabilities: args.requiredCapabilities ?? [] }
+  }
+  const tasks = goal.analysis ? [newTask(data, goal, {
+    title: '分析 · ' + goal.title, prompt: goal.objective, taskType: 'research',
+  }, 'analyst', available)] : (args.tasks?.length ? args.tasks : [args]).map(spec => newTask(data, goal, {
     ...spec, taskType: taskType(spec, args.taskType), requiredCapabilities: [...new Set([...(args.requiredCapabilities ?? []), ...(spec.requiredCapabilities ?? [])])],
   }, 'worker', available))
   const level = args.acceptanceLevel ?? 'auto'
@@ -299,7 +308,7 @@ export async function registerPlan(tree: Tree, task: Task, args: Plan, scopes: (
   if (task.role === 'acceptance') throw new Error('Acceptance is read-only')
   if (args.writeScopes?.length && workerPolicy(lookup(tree, task.goalId), task).readOnly) throw new Error('Read-only assignment')
   const plan = required(args.plan)
-  const dependencies = list(args.dependencies ?? task.dependencies)
+  const dependencies = list([...(task.plannedDependencies ?? []), ...(args.dependencies ?? task.dependencies ?? [])])
   validateDependencies(tree, task, dependencies)
   const pools = resourcePools(args.resourcePools ?? task.resourcePools)
   const writeScopes = scopes([ ...task.writeScopes, ...(args.writeScopes ?? []) ])
@@ -319,6 +328,35 @@ export async function registerPlan(tree: Tree, task: Task, args: Plan, scopes: (
   if (!await grant(tree, task, cwdPeers)) task.park = 'resources'
 }
 
+// A restart can occur between recording the analyst report and scheduling.
+// Validate the persisted plan again and publish all task IDs in one transition.
+function expandAnalysis(tree: Tree, goal: Goal, analyst: GoalTask, available: Capabilities | undefined) {
+  if (!goal.analysis || !analyst.handoff || analyst.report?.verdict !== 'PASS' || analyst.verdict !== 'INDIVIDUALLY_VERIFIED')
+    throw new Error('Missing verified analysis handoff')
+  const { requiredCapabilities, mode } = goal.analysis
+  const missing = requiredCapabilities.find(name => !available || !Object.hasOwn(available, name) || !Reflect.get(available, name))
+  if (missing) throw new Error('Missing execution capability: ' + missing)
+  const specs = parseHandoff(analyst.handoff, mode)
+  const data: Workspace = { ...tree.data, tasks: [] }
+  const ids = new Map<string, string>()
+  for (const spec of specs) {
+    const worker = newTask(data, goal, { title: spec.title, prompt: spec.prompt,
+      criteria: spec.criteria, requiredCapabilities }, 'worker', available)
+    ids.set(spec.id, worker.id)
+    if (spec.dependencies.length) {
+      worker.dependencies = worker.plannedDependencies = spec.dependencies.map(id => required(ids.get(id)))
+      worker.blockers = [...worker.dependencies]
+      worker.status = 'parked'
+    }
+  }
+  tree.data.tasks.push(...data.tasks)
+  tree.data.nextId = data.nextId
+  goal.primaryTaskId = required(data.tasks[0]?.id)
+  analyst.expanded = true
+  record(goal, 'analysis-complete', { analyst: analyst.id, workers: [...ids.values()] })
+  stage(goal, 'developing')
+}
+
 export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: () => Capabilities | undefined = () => undefined, roundLimit = 20) {
   const pending = []
   for (const goal of tree.data.goals ?? []) {
@@ -326,6 +364,23 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
     const group = current(tree, goal)
     for (const approval of goal.approvals) {
       if (approval.status === 'pending' && !group.some(t => unfinished(t) && t.approvalId === approval.id)) approval.status = 'expired'
+    }
+    // Planned tasks have no session until every prerequisite succeeds.
+    // A failed branch must settle too, or terminal notification never runs.
+    // Retry resolves through dependency(), restoring only unstarted descendants.
+    for (const t of group) {
+      if (!t.plannedDependencies || t.sessionId || t.paused || (t.status !== 'parked' && !t.dependencyFailure)) continue
+      const blocked = t.plannedDependencies.map(id => dependency(tree, id))
+        .filter(d => d.status === 'failed' || d.status === 'cancelled')
+      if (blocked.length) {
+        t.status = 'failed'
+        t.dependencyFailure = true
+        t.error = 'Unavailable prerequisite: ' + blocked.map(d => d.id).join(', ')
+      } else if (t.dependencyFailure) {
+        t.status = 'parked'
+        delete t.dependencyFailure
+        delete t.error
+      }
     }
     // A cancelled prerequisite can never satisfy a dependency. An unfinished
     // dependent that waits on it would otherwise stay parked in a developing
@@ -368,6 +423,16 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
     }
     const last = group.at(-1)
     if (!last) continue
+    if (last.role === 'analyst' && last.status === 'completed') {
+      try {
+        expandAnalysis(tree, goal, last, detect())
+      } catch (error) {
+        last.status = 'failed'
+        last.error = errorMessage(error)
+        stage(goal, 'failed')
+      }
+      continue
+    }
     if (last.role === 'acceptance') {
       if (last.verdict === 'VERIFIED') {
         const reports = group.filter(t => reportOnly(t) && t.status === 'completed')
@@ -433,7 +498,7 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
       } : { original: goal.original, objective: goal.objective, deliveries: deliveryRows }) }, 'acceptance', detect())
     // A single line of work can change roles in place. Never pick one
     // parallel author's history as the context for a combined review.
-    if (goal.sessionId && deliverables.every(t => t.sessionId === goal.sessionId)) {
+    if (!goal.analysis && goal.sessionId && deliverables.every(t => t.sessionId === goal.sessionId)) {
       acceptance.continueFrom = latest.id
     }
     acceptance.priorRounds = group.filter(t => t.role === 'acceptance').reduce((n, t) => n + (t.stageUsage?.rounds ?? 0), 0)
@@ -449,6 +514,12 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
   // ahead of younger ones across goals.
   pending.sort((a, b) => (precedes(a, b) ? -1 : precedes(b, a) ? 1 : 0))
   for (const t of pending) {
+    if (t.plannedDependencies?.length) {
+      t.blockers = unmetDependencies(tree, t)
+      if (t.blockers.length) continue
+      t.plannedDependencies = t.plannedDependencies.map(id => dependency(tree, id).id)
+      t.dependencies = list(t.dependencies?.map(id => dependency(tree, id).id))
+    }
     if (t.plan && !t.replan && !await grant(tree, t, cwdPeers)) continue
     if (!t.plan || t.replan) t.phase = 'design'
     delete t.park

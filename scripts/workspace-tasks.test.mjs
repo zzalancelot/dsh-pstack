@@ -5178,3 +5178,104 @@ test('restored guarded tools reject duplicate legacy holders even before another
     await assert.rejects(run({ action: 'acquire' }), /Conflicting historical lease/);
     assert.equal((await run({ action: 'release', leaseId: lease.leaseId })).status, 'released');
 });
+const analysisRows = [
+    { id: 'api', title: 'API', prompt: 'Implement API in src/api', criteria: ['API works'] },
+    { id: 'ui', title: 'UI', prompt: 'Use API in src/ui', criteria: ['UI works'], dependencies: ['api'] },
+];
+async function analyze(f, title, options = {}) {
+    const task = await f.start(title, options);
+    assert.equal(task.role, 'analyst');
+    const agent = f.agents.get(task.sessionId);
+    const previous = f.services.tools.getAll;
+    f.services.tools.getAll = () => [{ name: 'glob' }, { name: 'read' }];
+    await f.work(task, { action: 'capabilities', capability: 'filesystem.read' });
+    await f.definitions.get('pstack_check').definition.execute({ suite: 'inventory' }, { agent });
+    f.services.tools.getAll = previous;
+    return task;
+}
+test('Full analyst is read-only and dispatches once with dependencies before independent review', async (t) => {
+    const f = await fullFixture(t);
+    const task = await analyze(f, '多模块重构');
+    await assert.rejects(f.plan(task, 'src/api'), /Read-only/);
+    await assert.rejects(f.check(task), /Read-only/);
+    await assert.rejects(f.work(task, { action: 'upgrade', question: 'write?' }), /Read-only/);
+    await f.work(task, { action: 'report', verdict: 'PASS', evidence: 'API before UI', plan: JSON.stringify(analysisRows) });
+    assert.equal((await f.view()).goals[0].tasks.length, 1);
+    f.stop(task);
+    await f.sync();
+    await f.sync();
+    const group = (await f.view()).goals[0];
+    assert.deepEqual(group.tasks.map((row) => row.role), ['analyst', 'worker', 'worker']);
+    const api = await f.started(group.tasks[1]);
+    assert.notEqual(api.sessionId, task.sessionId);
+    assert.deepEqual(group.tasks[2].dependencies, [api.id]);
+    assert.equal(group.tasks[2].status, 'parked');
+    await f.plan(api, 'src/api');
+    await f.finish(api);
+    const ui = await f.started(f.tasks.get(f.root, group.tasks[2].id));
+    await f.plan(ui, 'src/ui');
+    await f.finish(ui);
+    const review = await f.started((await f.view()).goals[0].tasks.at(-1));
+    assert.equal(review.role, 'acceptance');
+    assert.ok(![task, api, ui].some(t => t.sessionId === review.sessionId));
+    const prompt = f.calls.find(([kind, request]) => kind === 'prompt' && request.sessionId === review.sessionId)?.[1].content[0].text;
+    assert.doesNotMatch(prompt, /API before UI/);
+});
+test('Full rejects invalid analysis handoff without launching workers', async (t) => {
+    const f = await fullFixture(t);
+    const task = await analyze(f, '重构登录模块');
+    const report = (rows) => f.work(task, { action: 'report', verdict: 'PASS', evidence: 'plan', plan: JSON.stringify(rows) });
+    await assert.rejects(report(analysisRows), /task count/);
+    await assert.rejects(report([{ ...analysisRows[0], dependencies: ['api'] }]), /dependencies/);
+    await assert.rejects(report([{ ...analysisRows[0], requiredCapabilities: ['isolatedShell'] }]), /Unexpected/);
+    assert.equal((await f.view()).goals[0].tasks.length, 1);
+    await report(analysisRows.slice(0, 1));
+    f.stop(task);
+    await f.sync();
+    const group = (await f.view()).goals[0];
+    assert.equal(group.tasks.length, 2);
+    assert.equal(group.tasks[1].role, 'worker');
+});
+test('Full analyst dependencies follow revisions and retry without re-running analysis', async (t) => {
+    const f = await fullFixture(t);
+    const analyst = await analyze(f, '前后端联调');
+    await f.work(analyst, { action: 'report', verdict: 'PASS', evidence: 'ordered work', plan: JSON.stringify(analysisRows) });
+    f.stop(analyst);
+    await f.sync();
+    const group = (await f.view()).goals[0];
+    const api = await f.started(group.tasks[1]);
+    await f.control(group.id, { action: 'revise', taskIds: [api.id], prompt: 'Change API' });
+    const updated = (await f.view()).goals[0].tasks.filter((row) => row.revision === 2);
+    const revised = await f.started(updated[0]);
+    assert.deepEqual(updated[1].dependencies, [revised.id]);
+    assert.equal(updated[1].status, 'parked');
+    await f.work(revised, { action: 'report', verdict: 'BLOCKED', evidence: 'missing input' });
+    f.stop(revised);
+    await f.sync();
+    assert.equal((await f.tasks.get(f.root, updated[1].id)).status, 'failed');
+    await f.control(group.id, { action: 'retry', taskId: revised.id });
+    const retry = await f.started((await f.view()).goals[0].tasks.at(-1));
+    assert.equal((await f.tasks.get(f.root, updated[1].id)).status, 'parked');
+    await f.plan(retry, 'src/api');
+    await f.finish(retry);
+    const ui = await f.started(f.tasks.get(f.root, updated[1].id));
+    assert.equal(ui.status, 'running');
+});
+test('Full separates explicit parallel analysis from direct work and report-only requests', async (t) => {
+    const f = await fullFixture(t);
+    const analyst = await analyze(f, 'Implement dashboard', { analysis: 'parallel' });
+    const direct = await f.start('多模块换色', { analysis: 'direct' });
+    assert.equal(direct.role, 'worker');
+    const report = await f.start('多模块调研', { taskType: 'research', constraints: ['全程只读'] });
+    assert.equal(report.role, 'worker');
+    assert.equal(report.taskType, 'research');
+    await assert.rejects(f.dispatch('conflicting', { analysis: 'parallel', tasks: analysisRows }), /Omit tasks/);
+    await f.work(analyst, { action: 'report', verdict: 'PASS', evidence: 'independent', plan: JSON.stringify(analysisRows.map(row => ({ ...row, dependencies: [] }))) });
+    f.stop(analyst);
+    await f.sync();
+    const goal = (await f.view()).goals.find((g) => g.id === analyst.goalId);
+    const workers = await Promise.all(goal.tasks.slice(1).map((row) => f.started(row)));
+    assert.equal(workers.length, 2);
+    assert.ok(workers.every(w => w.status === 'running' && w.goalId === analyst.goalId));
+    assert.equal(new Set(workers.map(w => w.sessionId)).size, 2);
+});
