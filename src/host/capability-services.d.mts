@@ -1,8 +1,13 @@
+import type { ToolGroup } from '../shared/tool-idle.mjs'
 interface Entry { name: string; provider?: string; description?: string }
 export interface Tool extends Entry { parameters?: { properties?: Record<string, unknown> } }
 export interface Event {
   type: string
-  data: { turn?: number; step?: number; message?: { content?: { type: string; text?: string }[] } }
+  surfaceOp?: { op: string }
+  data: {
+    turn?: number; step?: number; callId?: string; name?: string
+    message?: { toolCallId?: string; source?: { callId?: string }; content?: { type: string; text?: string; name?: string }[] }
+  }
 }
 export interface Session {
   id: string
@@ -49,7 +54,11 @@ export interface State {
   agent: Agent
   current(): TaskView | undefined
   job: Job
-  needs: Set<string>
+  needs: Map<ToolGroup, number>
+  visible: Set<ToolGroup>
+  running: Map<string, ToolGroup>
+  expired: Set<ToolGroup>
+  lastStep?: { turn: number; step: number }
   known?: Set<string>
   fallback?: boolean
   expect?: boolean

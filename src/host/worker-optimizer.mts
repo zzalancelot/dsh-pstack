@@ -32,6 +32,7 @@ import { resolveCli } from './detect-models.mjs'
 import { routeEfforts } from './model-catalog.mjs'
 import { runReviewer } from './verification.mjs'
 import { reviewEnvironment } from './review-sandbox.mjs'
+import { pruneReads, type HistoryTask } from './worker-history.mjs'
 import { workerProtocol } from './workspace-goals.mjs'
 
 // A model selects omissions, never executable code, permissions, or new system
@@ -373,9 +374,11 @@ export function createWorkerOptimizer(ctx: WorkspaceContext, signal: AbortSignal
     if (result.contexts) filtered.contexts = result.contexts.filter(keep)
     return filtered
   }
-  async function preStep(payload: {agent: Agent, signal?: AbortSignal}, next: () => Promise<Decision>) {
+  async function preStep(payload: {agent: Agent, signal?: AbortSignal, turn: number, step: number},
+    next: () => Promise<Decision>, task?: HistoryTask) {
     const { agent } = payload
     const session = agent.session
+    pruneReads(ctx, session, task, payload.turn, payload.step, pool.takeExpired(session))
     const clean = async () => {
       const decision = await next()
       if (decision.kind !== 'enter') return decision
@@ -407,7 +410,7 @@ export function createWorkerOptimizer(ctx: WorkspaceContext, signal: AbortSignal
       summary: '子会话启动' }, content: [{ type: 'text', text }] })
     if (!fallback && !agent.inject) throw new Error('Worker injection unavailable')
     if (workers.get(session)?.native) {
-      const execute = 'Execute now. pstack_worker actions: capabilities (filesystem.read, filesystem.write or shell within preset), skills, page. Return final evidence to parent.'
+      const execute = 'Execute now. pstack_worker actions: capabilities (filesystem.read, filesystem.write or shell within preset), skills, page. Request idle tools again if needed. Return final evidence to parent.'
       if (!fallback) agent.inject?.(note(execute))
       return { ...decision, messages: [...decision.messages, note(fallback ? execute :
         'Reply only with JSON {"needs":["filesystem.read"]}. Include shell or filesystem.write only if required and allowed. No actions yet.')] }

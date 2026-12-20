@@ -101,6 +101,7 @@ export const SETTINGS_CSS = `
   .pstack-settings input::placeholder { color: var(--dsw-alias-label-secondary); opacity: 1; }
   .pstack-settings summary { cursor: pointer; font-weight: 500; padding: 10px 0; }
   .pstack-settings details[open] > summary { margin-bottom: 8px; }
+  .pstack-capability-field { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; min-width: 0; }
   .pstack-replace-row { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0,4fr) minmax(0,3fr) minmax(0,4fr) auto; gap: 8px 12px; align-items: center; }
   .pstack-role-row { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(12,minmax(0,1fr)); gap: 12px; align-items: center; }
   .pstack-pools { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 20px; }
@@ -115,6 +116,7 @@ export const SETTINGS_CSS = `
     .pstack-role-row > select:last-child { grid-column: 1 / -1 !important; }
     .pstack-pools { grid-template-columns: 1fr; gap: 20px; }
     .pstack-role-head { display: none !important; }
+    .pstack-capability-field { grid-column: 1 / -1 !important; }
     .pstack-settings-grid > input { grid-column: 1 / -1 !important; }
     .pstack-settings-grid > select { grid-column: 1 / -1 !important; }
     .pstack-settings-grid > .pstack-setting-label { grid-column: 1 / -1 !important; }

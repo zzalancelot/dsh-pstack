@@ -1,6 +1,8 @@
 import type { Session, SessionEvent, Task, Evidence } from './workspace-domain.mjs'
 import type { WorkspaceContext } from './workspace-services.mjs'
-type HistoryTask = Pick<Task, 'taskType' | 'sessionId' | 'eventStart' | 'eventEnd' | 'previousStageId'> & {native?: boolean}
+export type HistoryTask = Pick<Task, 'taskType' | 'sessionId' | 'eventStart' | 'eventEnd' | 'previousStageId'> & {native?: boolean}
+import type { ToolGroup } from '../shared/tool-idle.mjs'
+import { toolGroup } from './capability-pool.mjs'
 import { evidenceIndex } from './workspace-evidence.mjs'
 import { randomUUID } from 'node:crypto'
 
@@ -66,27 +68,80 @@ export function isolateHistory(ctx: WorkspaceContext, session: Session, task: Hi
   return changed
 }
 
-export function pruneReads(ctx: WorkspaceContext, session: Session, task: HistoryTask | undefined, turn: number, step: number) {
-  // Amortize prefix-cache invalidation across multiple requests.
-  if (!task || !Number.isInteger(step) || step < 5 || (step - 5) % 4) return
+// DSH retains old system updates after removing a declaration. Only replace
+// content explicitly owned by a retired tool, never host policy or unknown parts.
+function retireHints(view: NonNullable<ReturnType<typeof projection>>, session: Session, event: SessionEvent,
+  expired: ReadonlySet<ToolGroup>) {
+  const msg = session.deriveEventMessage?.(event)
+  const source = msg?.source
+  if (msg?.role !== 'system' || source?.kind !== 'system-prompt' || !source.sections?.length) return
+  const remove = new Set<number>()
+  const indices: number[] = []
+  for (const section of source.sections) {
+    const i = 'contentIndex' in section ? section.contentIndex : undefined
+    if (typeof i !== 'number' || !Number.isInteger(i) || !msg.content[i] || indices.includes(i)) return
+    indices.push(i)
+    if ('state' in section && section.state !== 'active') continue
+    const name = section.name
+    const group = name === 'tool:bridge-browser' ? 'browser'
+      : name.startsWith('tool:') ? toolGroup(name.slice(5)) : undefined
+    const part = msg.content[i]
+    if (part?.type !== 'text') continue
+    const fileHint = name === 'context:file-reference' &&
+      part.text?.startsWith('Resolve relative @paths from workspace root. Use ')
+    if ((group && expired.has(group)) || (fileHint && expired.has('filesystem.read'))) remove.add(i)
+  }
+  if (!remove.size) return
+  const content = msg.content.filter((_, i) => !remove.has(i))
+  if (!content.length) {
+    view.replace([event], 'user/message', { id: randomUUID(), role: 'user',
+      source: { kind: 'pstack-audit', form: 'notice', summary: '空闲工具已回收' },
+      content: [{ type: 'text', text: 'Idle tools hidden. Request capabilities again if needed.' }] })
+    return
+  }
+  const sections = source.sections.flatMap((section, n) => {
+    const index = indices[n]
+    if (index === undefined || remove.has(index)) return []
+    return [{ ...section, contentIndex: index - [...remove].filter(i => i < index).length }]
+  })
+  view.replace([event], 'system/message', { ...event.data,
+    message: { ...msg, id: randomUUID(), content, source: { ...source, sections } } })
+}
+
+export function pruneReads(ctx: WorkspaceContext, session: Session, task: HistoryTask | undefined,
+  turn: number, step: number, expired?: ReadonlySet<ToolGroup>) {
+  // Amortize prefix-cache invalidation. An eviction already changes the tool
+  // list, so fold the newly idle results into the same request.
+  const periodic = Number.isInteger(step) && step >= 5 && (step - 5) % 4 === 0
+  if (!task || (!periodic && !expired?.size)) return
   const view = projection(ctx, session)
   if (!view) return
-  // Keep a small complete source visible for exact-value reports (e.g.
-  // manifests). Bound the total across the turn, even on repeated prunes.
   let retained = task.taskType === 'research' && !task.native ? 8192 : 0
-  const reads = new Set<string>()
+  const calls = new Map<string, string>()
   const captured = task.native ? new Map<string, Evidence>() : new Map(evidenceIndex(session, task).map(row => [row.id, row]))
   for (const e of view.nodes) {
-    if (!e || e.seq < (task.eventStart ?? 0) || e.data.turn !== turn || (e.data.step ?? 0) > step - 4) continue
+    if (!e || session.isOwnSeq?.(e.seq) === false) continue
+    if (expired?.size && e.type === 'system/message') retireHints(view, session, e, expired)
+    if (e.seq < (task.eventStart ?? 0) || e.seq >= (task.eventEnd ?? Infinity) || e.surfaceOp?.op === 'replace') continue
     if (e.type === 'assistant/message') {
-      for (const p of e.data.message?.content ?? []) if (p.type === 'tool-call' && typeof p.id === 'string' && p.id && ['glob','read','grep'].includes(p.name ?? '')) reads.add(p.id)
+      for (const p of e.data.message?.content ?? []) {
+        if (p.type === 'tool-call' && typeof p.id === 'string' && p.id && p.name) calls.set(p.id, p.name)
+      }
     }
-    if (e.type !== 'tool/result' || !e.data.message?.toolCallId || !reads.has(e.data.message.toolCallId)) continue
+    if (e.type !== 'tool/result' || !e.data.message?.toolCallId) continue
+    const name = calls.get(e.data.message.toolCallId)
+    if (!name) continue
+    calls.delete(e.data.message.toolCallId)
+    const read = ['glob','read','grep'].includes(name)
+    const group = toolGroup(name)
+    const retiring = group && expired?.has(group)
+    if (!retiring && !(read && periodic && e.data.turn === turn && (e.data.step ?? 0) <= step - 4)) continue
+    if (!read && (!session.isOwnSeq?.(e.seq) || task.sessionId !== session.id)) continue
     const msg = session.deriveEventMessage?.(e)
     if (!msg || msg.isError || msg.content.length !== 1 || msg.content[0]?.type !== 'text') continue
     const text = msg.content[0].text
     if (!text || text.length < 1500) continue
-    const pageId = 'read-' + e.seq
+    const pageId = (read ? 'read-' : 'tool-') + e.seq
     const entry = captured.get('ev-' + e.seq)
     if (entry?.tool === 'read' && entry.from === 1 && text.length <= retained &&
         text.endsWith('(End of file - total ' + entry.to + ' lines)\n</content>')) {
@@ -94,7 +149,8 @@ export function pruneReads(ctx: WorkspaceContext, session: Session, task: Histor
       continue
     }
     const marker = entry?.from ? JSON.stringify([entry.id, entry.path?.slice(-180), entry.from, entry.to]) + ' ' : ''
-    const preview = marker + text.slice(0, marker ? 65 : 140) + '\n[… ' + text.length + ' chars. ' + (task.native ? 'pstack_worker ' : 'pstack_work ') +
+    const hint = retiring ? 'Request ' + group + ' again to replay. ' : ''
+    const preview = marker + text.slice(0, marker ? 65 : 140) + '\n[… ' + text.length + ' chars. ' + hint + (task.native ? 'pstack_worker ' : 'pstack_work ') +
       JSON.stringify({ action: 'page', pageId, offset: 0 }) + ']'
     view.replace([e], 'tool/result', { ...e.data, message: { ...msg, content: [{ type: 'text', text: preview }] } })
   }

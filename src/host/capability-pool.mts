@@ -1,3 +1,4 @@
+import { idleDefaults, isIdlePolicy, type IdlePolicy, type ToolGroup } from '../shared/tool-idle.mjs'
 import { isRecord } from '../shared/contracts.mjs'
 import type { Agent, CapabilityContext, Entry, Event, Job, Prompt, Session, State, TaskView, Tool } from './capability-services.mjs'
 import { createHash, randomUUID } from 'node:crypto'
@@ -27,7 +28,14 @@ const groups: [string, RegExp][] = [
   ['office', /office|sheet|slides|document|notion/i],
   ['automation', /schedule|workflow|job_|automation/i],
 ]
-function authorizedGroup(name: string) {
+// Shell and patch are only exposed by native presets. Mapping for accounting
+// must not add them to the Full worker's grantable groups.
+export function toolGroup(name: string): ToolGroup | undefined {
+  if (name === 'bash') return 'shell'
+  if (name === 'apply_patch') return 'filesystem.write'
+  return authorizedGroup(name)
+}
+function authorizedGroup(name: string): ToolGroup | undefined {
   if (readers.has(name)) return 'filesystem.read'
   if (writers.has(name)) return 'filesystem.write'
   if (observations.has(name)) return 'remote.read'
@@ -40,14 +48,17 @@ function classify(t: Tool) {
   if (core.has(t.name) || standard.has(t.name)) return 'protocol'
   return groups.find(([, re]) => re.test(t.name + ' ' + (t.description ?? '')))?.[0] ?? 'other'
 }
-const aliases: [string, RegExp][] = [
+const aliases: [ToolGroup, RegExp][] = [
   ['filesystem.read', /read|glob|grep|source.search|file.search|读取|搜索|查找|目录/i],
   ['filesystem.write', /write|edit|修改|编辑|写入/i],
   ['browser', /browser|playwright|浏览器/i], ['mobile', /mobile|android|artemis|手机|安卓/i],
   ['remote.read', /remote|远程主机/i],
 ]
+function selectableGroup(value: string): value is Exclude<ToolGroup, 'shell'> {
+  return selectable.includes(value)
+}
 function resolveNeed(value: string) {
-  if (selectable.includes(value)) return value
+  if (selectableGroup(value)) return value
   if (/^mcp[_:.]/i.test(value)) return undefined
   return authorizedGroup(value) ?? aliases.find(([, re]) => re.test(value))?.[0]
 }
@@ -71,7 +82,7 @@ export function capabilityNeeds(text: string): string[] | undefined {
 }
 
 const firstInstruction = 'Reply only with JSON {"needs":[]} listing required groups (' + selectable.join(', ') + '). No actions yet.'
-const continueInstruction = 'Execute now. Request more tools via pstack_work(action="capabilities", capability="group"). Register scopes before writes and acquire resources before device or browser use.'
+const continueInstruction = 'Execute now. Request missing or idle tools via pstack_work(action="capabilities", capability="group"). Register scopes before writes and acquire resources before device or browser use.'
 const featureWords = ['query','database','table','row','schema','repository','commit','issue','branch','pull',
   'spreadsheet','document','presentation','page','url','network','screen','window','click','schedule','job','timer']
 function features(tool: Tool) {
@@ -104,6 +115,8 @@ export function createCapabilityPool(ctx: CapabilityContext, dir: string, signal
     try { return JSON.parse(readFileSync(join(dir, file), 'utf8')) } catch { return null }
   }
   const overrides = load('capability-overrides.json')
+  let idle: IdlePolicy = isRecord(overrides) && isIdlePolicy(overrides.idle)
+    ? overrides.idle : { enabled: true, steps: { ...idleDefaults } }
   let rules: Record<string, Rule> = {}
   if (isRecord(overrides)) {
     for (const [key, value] of Object.entries(overrides)) if (validRule(key, value)) rules[key] = value
@@ -121,7 +134,8 @@ export function createCapabilityPool(ctx: CapabilityContext, dir: string, signal
     const prior = sessions.get(agent.session)
     if (prior && prior.id === job.taskId && prior.agent === agent) return
     release(agent.session)
-    sessions.set(agent.session, { id: job.taskId, agent, current, job, needs: new Set() })
+    sessions.set(agent.session, { id: job.taskId, agent, current, job, needs: new Map(),
+      visible: new Set(), running: new Map(), expired: new Set() })
   }
   function admits(state: State, name: string, view?: TaskView) {
     if (state.job.native) {
@@ -148,7 +162,7 @@ export function createCapabilityPool(ctx: CapabilityContext, dir: string, signal
     const state = sessions.get(agent.session)
     if (!state || state.agent !== agent || typeof value !== 'string' || !value.trim() || value.length > 160) return { status: 'unavailable' }
     if (state.job.native && value === 'shell' && mode('filesystem.read') !== 'disabled' && available(agent).some(t => t.name === 'bash')) {
-      state.needs.add('shell')
+      touch(state, 'shell')
       return { status: 'granted', category: 'shell', tools: ['bash'] }
     }
     const group = resolveNeed(value.trim())
@@ -157,7 +171,7 @@ export function createCapabilityPool(ctx: CapabilityContext, dir: string, signal
     if (!view?.task || view.task.id !== state.id) return { status: 'unavailable' }
     const names = available(agent).map(t => t.name).filter(n => authorizedGroup(n) === group)
     if (!names.length || (group === 'filesystem.write' && view.readOnly)) return { status: 'unavailable' }
-    state.needs.add(group)
+    touch(state, group)
     const tools = names.filter(n => admits(state, n, view))
     if (tools.length) return { status: 'granted', category: group, tools }
     return { status: 'pending', category: group, requires: group === 'filesystem.write' ? 'writeScopes' : 'resource lease' }
@@ -236,6 +250,10 @@ export function createCapabilityPool(ctx: CapabilityContext, dir: string, signal
     const leaked = declarations.map(t => t.name).filter(name =>
       first || !state || (state.fallback ? name !== (state.job.native ? 'pstack_worker' : 'pstack_work') : !admits(state, name, view)))
     if (leaked.length) throw isolationError(agent, leaked)
+    if (state && !first) {
+      const offered = new Set(declarations.map(tool => toolGroup(tool.name)))
+      for (const group of state.visible) if (!offered.has(group)) state.visible.delete(group)
+    }
   }
   function release(session: Session) {
     const dispose = masks.get(session)
@@ -253,13 +271,86 @@ export function createCapabilityPool(ctx: CapabilityContext, dir: string, signal
     const allowed = new Set([...state.known].filter(n =>
       state.fallback ? n === (state.job.native ? 'pstack_worker' : 'pstack_work') : admits(state, n, view)))
     masks.set(session, mask(agent, allowed))
+    state.visible.clear()
+    for (const name of allowed) {
+      const group = toolGroup(name)
+      if (group && state.needs.has(group)) state.visible.add(group)
+    }
+  }
+  // Charge only groups offered on this step. Requesting/using a group
+  // removes it from this step's idle candidates until the next capture.
+  function touch(state: State, group: ToolGroup) {
+    state.needs.set(group, 0)
+    state.visible.delete(group)
+    state.expired.delete(group)
+  }
+  function used(state: State, group?: ToolGroup) {
+    if (group && state.needs.has(group)) touch(state, group)
+  }
+  // Page and inventory calls go through a permanent protocol tool. They may
+  // refresh an existing selection, but never grant a missing capability.
+  function noteUse(agent: Agent, name: string) {
+    const state = sessions.get(agent.session)
+    if (state?.agent === agent) used(state, toolGroup(name))
+  }
+  function finishStep(state: State) {
+    const task = state.current()?.task
+    if (!task || task.id !== state.id || task.paused || task.park) return
+    const running = new Set(state.running.values())
+    for (const group of state.visible) {
+      if (!idle.enabled || mode(group) !== 'on-demand' || running.has(group)) {
+        state.needs.set(group, 0)
+        continue
+      }
+      const count = (state.needs.get(group) ?? 0) + 1
+      if (count < idle.steps[group]) state.needs.set(group, count)
+      else {
+        state.needs.delete(group)
+        state.expired.add(group)
+      }
+    }
+  }
+  function takeExpired(session: Session) {
+    const state = sessions.get(session)
+    if (!state?.expired.size) return
+    const groups = state.expired
+    state.expired = new Set()
+    return groups
   }
   function event(session: Session, e: Event) {
     const state = sessions.get(session)
     if (!state) return
+    if (e.surfaceOp?.op === 'replace') return
+    if (e.type === 'tool/call' && e.data?.name) {
+      const group = toolGroup(e.data.name)
+      if (group && e.data.callId) state.running.set(e.data.callId, group)
+      used(state, group)
+    }
+    if (e.type === 'tool/result') {
+      const id = e.data?.message?.toolCallId ?? e.data?.message?.source?.callId ?? e.data?.callId
+      if (id) {
+        used(state, state.running.get(id))
+        state.running.delete(id)
+      }
+    }
+    if (e.type === 'assistant/message') {
+      for (const part of e.data.message?.content ?? []) {
+        if (part.type === 'tool-call' && part.name) used(state, toolGroup(part.name))
+      }
+    }
     if (e.type === 'turn/end') {
+      state.running.clear()
+      state.visible.clear()
       release(session)
       state.starting = state.expect = false
+    }
+    if (e.type === 'step/end') {
+      const { turn, step } = e.data ?? {}
+      if (turn !== undefined && step !== undefined) {
+        if (state.lastStep && (turn < state.lastStep.turn || (turn === state.lastStep.turn && step <= state.lastStep.step))) return
+        state.lastStep = { turn, step }
+      }
+      finishStep(state)
     }
     // Some hosts publish the completed assistant message only in history.
     // Resolve the request before freezing the very next tool view.
@@ -273,7 +364,7 @@ export function createCapabilityPool(ctx: CapabilityContext, dir: string, signal
       state.expect = false
       const text = e.data.message?.content?.filter(p => p.type === 'text').map(p => p.text).join('') ?? ''
       const needs = capabilityNeeds(text) ?? []
-      for (const need of needs) if (selectable.includes(need) || (state.job.native && need === 'shell')) state.needs.add(need)
+      for (const need of needs) if (selectableGroup(need) || (state.job.native && need === 'shell')) touch(state, need)
     }
   }
   // ToolStep is fixed before pre-step. Unmask for internal operations such
@@ -298,17 +389,23 @@ export function createCapabilityPool(ctx: CapabilityContext, dir: string, signal
     if (first) preview = result.sections.map(s => ({ name: s.name, chars: s.text?.length ?? 0 }))
   }
   let chain: Promise<unknown> = Promise.resolve()
-  function scan(input: { category?: unknown; mode?: unknown; candidates?: boolean } = {}, agent?: Agent) {
+  function scan(input: { category?: unknown; mode?: unknown; idle?: unknown; candidates?: boolean } = {}, agent?: Agent) {
     const run = async () => {
       signal.throwIfAborted()
       if (!agent || sessions.has(agent.session)) {
         agent = ctx.get('agents')?.list?.().find(a => a.session && !sessions.has(a.session) && !a.session.header?.parentSession)
       }
-      if (input.category !== undefined || input.mode !== undefined) {
-        if (typeof input.category !== 'string' || !validRule(input.category, input.mode)) throw new Error('无效的能力策略')
-        const next = { ...rules, [input.category]: input.mode }
-        await save(dir, 'capability-overrides.json', next)
+      if (input.category !== undefined || input.mode !== undefined || input.idle !== undefined) {
+        const next = { ...rules }
+        if (input.category !== undefined || input.mode !== undefined) {
+          if (typeof input.category !== 'string' || !validRule(input.category, input.mode)) throw new Error('无效的能力策略')
+          next[input.category] = input.mode
+        }
+        const policy = input.idle === undefined ? idle : input.idle
+        if (!isIdlePolicy(policy)) throw new Error('无效的回收策略')
+        await save(dir, 'capability-overrides.json', { ...next, idle: policy })
         rules = next
+        idle = policy
       }
       const previous = new Map((cached?.rows ?? []).filter(r => r?.key).map(r => [r.key,r]))
       const rows: InventoryRow[] = [], warnings: string[] = []
@@ -356,7 +453,7 @@ export function createCapabilityPool(ctx: CapabilityContext, dir: string, signal
       return { fingerprint, changed, removed, warnings, rows: rows.map(r => ({
         kind: r.kind, name: r.name, provider: r.provider, chars: r.chars,
         category: r.kind === 'prompt' && r.name.startsWith('tool:') ? categories.get(r.name.slice(5)) ?? r.category : categoryOf(r),
-      })), policies: Object.fromEntries(selectable.map(g => [g,mode(g)])),
+      })), idle, policies: Object.fromEntries(selectable.map(g => [g,mode(g)])),
         firstInstruction, continueInstruction, preview,
         isolation: diagnostic && { status: diagnostic.status, tools: diagnostic.tools } }
     }
@@ -384,5 +481,5 @@ export function createCapabilityPool(ctx: CapabilityContext, dir: string, signal
     return state?.agent === agent && available(agent).some(t =>
       ['glob','list_directory','ls'].includes(t.name) && admits(state, t.name, state.current()))
   }
-  return { canReplay, canRead, mask, verify, scan, scheduleScan, bind, request, capture, release, event, start, entered, known, observe, firstInstruction, continueInstruction }
+  return { canReplay, canRead, noteUse, takeExpired, mask, verify, scan, scheduleScan, bind, request, capture, release, event, start, entered, known, observe, firstInstruction, continueInstruction }
 }

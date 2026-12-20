@@ -182,8 +182,9 @@ test('installed DSH loop admits a tool-free worker request and continues automat
   const f = await fixture(t)
   const opt = createWorkerOptimizer(ctx, f.abort.signal, f.home)
   let native: Fixture
+  ctx.provide('tokenMeter', { estimateMessage: () => 100 })
   ctx.on('agent/pre-step', (payload: Fixture, next: () => Promise<Fixture>) => native?.get(payload.agent.session)
-    ? native.step(payload, next) : opt.preStep(payload, next), { prepend: true })
+    ? native.step(payload, next) : opt.preStep(payload, next, { sessionId: payload.agent.session.id }), { prepend: true })
   ctx.on('system-prompt/assemble', async (_: unknown, _context: Fixture, next: () => Promise<Fixture>) => {
     const assembly = await next()
     return { ...assembly, sections: [...assembly.sections,
@@ -212,6 +213,8 @@ test('installed DSH loop admits a tool-free worker request and continues automat
   const peer = {}
   const peerTools = tools.getAll(peer)
   ctx.on('session/event', (session: Fixture, event: Fixture) => opt.pool.event(session, event))
+  const idle = inventory(await opt.pool.scan()).idle
+  await opt.pool.scan({ idle: { ...idle, steps: { ...idle.steps, 'filesystem.read': 1 } } })
   const restoreDispatch = opt.pool.mask(agent, new Set(['read']), false, true)
   assert.deepEqual(tools.getAll(agent).map((t: Fixture) => t.name), ['read'])
   assert.deepEqual(tools.getAll(peer), peerTools)
@@ -247,6 +250,8 @@ test('installed DSH loop admits a tool-free worker request and continues automat
   await agent.whenIdle()
   assert.equal(requests.length, 3)
   assert.match(JSON.stringify(requests[2].messages), /Next assignment/)
+  assert.equal(requests[2].tools?.length ?? 0, 0)
+  assert.doesNotMatch(JSON.stringify(requests[2]), /read for files|unrelated instruction tool:read/)
   assert.doesNotMatch(JSON.stringify(requests[2].messages), /worker-input|Inspect/)
   assert.match(JSON.stringify(requests[2].messages), /KEEP SANDBOX/)
   const { standardWorkers } = await import('../lib/standard-workers.mjs')
@@ -275,6 +280,8 @@ test('installed DSH loop admits a tool-free worker request and continues automat
   await child.agent.whenIdle()
   assert.deepEqual(switches, ['fixture/backup', undefined])
   assert.equal(requests.length, 8)
+  assert.deepEqual(requests[5].tools.map((t: Fixture) => t.name), ['pstack_worker'])
+  assert.equal(opt.pool.request(agent, 'filesystem.read').status, 'granted')
   // Simulate shutdown between capture and pre-step.
   opt.pool.capture(agent.session)
   assert.deepEqual(tools.getAll(agent).map((t: Fixture) => t.name), ['read'])
@@ -499,4 +506,58 @@ test('research compaction retains complete small files within one shared charact
     append: (batch: [string, Fixture][]) => { for (const [type, data] of batch) if (type === 'compaction/prune') replaced.push(...data.shadowedSeqs) } }
   pruneReads({ get: () => ({ estimateMessage: () => 1000 }) }, session, { sessionId: 'worker', taskType: 'research' }, 1, 5)
   assert.deepEqual(replaced, [5])
+})
+
+test('idle tool results shrink only on the worker surface and replay requires the original tool', async () => {
+  const { pruneReads } = await import('../lib/worker-history.mjs')
+  const { readPage } = await import('../lib/worker-results.mjs')
+  const task = { sessionId: 'worker', eventStart: 1 }
+  const text = 'Page '.repeat(1250)
+  const events: Fixture[] = [{}, { seq: 1, type: 'assistant/message', data: { turn: 1, step: 1,
+    message: { role: 'assistant', content: [{ type: 'tool-call', id: 'x', name: 'browser_snapshot' }] } } },
+  { seq: 2, type: 'tool/result', data: { turn: 1, step: 1,
+    message: { role: 'tool', toolCallId: 'x', content: [{ type: 'text', text }] } } }]
+  const session = { id: 'worker', surface: { nodes: [1, 2] }, eventAt: (seq: number) => events[seq], isOwnSeq: () => true,
+    snapshotEvents: () => events.slice(1), deriveEventMessage: (e: Fixture) => e.data.message,
+    append(batch: [string, Fixture, Fixture][]) {
+      for (const [type, data, meta] of batch) if (type === 'tool/result') {
+        this.surface.nodes[1] = events.length
+        events.push({ seq: events.length, type, data, ...meta })
+      }
+    } }
+  const ctx = { get: () => ({ estimateMessage: () => 1000 }) }
+  pruneReads(ctx, session, task, 2, 1, new Set(['mobile']))
+  assert.equal(events.length, 3)
+  pruneReads(ctx, session, task, 2, 1, new Set(['browser']))
+  assert.equal(events.length, 4)
+  assert.equal(events[2].data.message.content[0].text, text)
+  const preview = events[3].data.message.content[0].text
+  assert.match(preview, /browser.*tool-2/)
+  assert.ok(preview.length < 400)
+  assert.throws(() => readPage(task, 'tool-2', 0, session, () => false), /authorization/)
+  assert.throws(() => readPage({ ...task, eventStart: 3 }, 'tool-2', 0, session, () => true), /unavailable/)
+  const allowed = (name: string) => name === 'browser_snapshot'
+  assert.ok(readPage(task, 'tool-2', 0, session, allowed).text.startsWith(text.slice(0, 4096)))
+  assert.ok(readPage(task, 'tool-2', 4096, session, allowed).text.startsWith(text.slice(4096)))
+  events[2].data.message.content[0].text = 'redacted'
+  assert.equal(readPage(task, 'tool-2', 0, session, allowed).text, 'redacted\n[end]')
+})
+
+test('idle projection removes only named tool hints from a mixed system update', async () => {
+  const { pruneReads } = await import('../lib/worker-history.mjs')
+  const message = { role: 'system', source: { kind: 'system-prompt',
+    sections: ['sandbox:policy', 'tool:browser_click', 'approval:policy', 'tool:read']
+      .map((name, contentIndex) => ({ name, contentIndex })) },
+    content: ['sandbox', 'browser hints', 'approval', 'read hints'].map(text => ({ type: 'text', text })) }
+  const event = { type: 'system/message', seq: 1, data: { message } }
+  const changes: Fixture[] = []
+  const session = { id: 'worker', surface: { nodes: [1] }, eventAt: () => event, snapshotEvents: () => [event],
+    deriveEventMessage: () => message, append(batch: Fixture[]) { changes.push(...batch) } }
+  const ctx = { get: () => ({ estimateMessage: () => 100 }) }
+  pruneReads(ctx, session, { sessionId: 'worker', native: true }, 2, 1, new Set(['browser']))
+  assert.equal(changes[1][0], 'system/message')
+  const update = changes[1][1].message
+  assert.deepEqual(update.content.map((part: Fixture) => part.text), ['sandbox', 'approval', 'read hints'])
+  assert.deepEqual(update.source.sections.map((s: Fixture) => s.contentIndex), [0, 1, 2])
+  assert.equal(message.content.length, 4)
 })

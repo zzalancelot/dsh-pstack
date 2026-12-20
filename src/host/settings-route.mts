@@ -391,9 +391,9 @@ export function registerConfigRoute(ctx: SettingsContext, settings: Settings, co
         }
         const options: unknown = JSON.parse(body || '{}')
         if (!isRecord(options)) throw new Error('Invalid capability request')
-        const { sessionId, category, mode } = options
+        const { sessionId, category, mode, idle } = options
         const agent = typeof sessionId === 'string' && sessionId ? ctx.get('agents')?.get?.(sessionId) : undefined
-        const result = await tasks.scanCapabilities({ category, mode }, agent)
+        const result = await tasks.scanCapabilities({ category, mode, idle }, agent)
         if (!isRecord(result)) throw new Error("Invalid capabilities")
         return send(200, { ok: true, ...result })
       } catch { return send(400, { ok: false, reason: '无法读取本机能力或保存策略，请检查宿主和配置目录' }) }

@@ -13,7 +13,7 @@ function isGoalTask(task: Task): task is GoalTask {
 }
 import { numbered, normalizeCoverage, stageSources } from './report-coverage.mjs'
 import { missingCitations, readDirectory, partialOutput, citationIndex, evidenceIndex, replayEvidence } from './workspace-evidence.mjs'
-import { inventory, inventoryQuery, pageText, readPage } from './worker-results.mjs'
+import { inventory, inventoryQuery, pageText, workerPage } from './worker-results.mjs'
 import { selectable, readers, writers, observations, leasedTool } from './capability-pool.mjs'
 import { purgeRequested } from './worker-optimizer.mjs'
 import { collectConversationUsage, foldSessionUsage, totalsOfBuckets } from './session-usage.mjs'
@@ -547,12 +547,12 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
       const data = await inventoryQuery(tree.cwd, task, args, exec.signal)
       if (active(tree) !== task || assignment(exec.agent.session)?.taskId !== task.id || !pool.canRead(exec.agent))
         throw new Error('Stale inventory request')
+      pool.noteUse(exec.agent, 'read')
       return data
     }
     if (args.action === 'page') {
       const task = active(await open(id))
-      if (!pool.canRead(exec.agent)) throw new Error('Request filesystem.read first')
-      return readPage(task, args.pageId, args.offset, exec.agent.session)
+      return workerPage(pool, exec.agent, task, args)
     }
     if (args.action === 'capabilities' || (args.action === 'skills' && selectable.includes(args.capability ?? ''))) {
       const task = active(await open(id))
@@ -618,6 +618,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
       if (listing) {
         if (!pool.canRead(exec.agent))
           throw new Error('Inventory requires filesystem.read and accepts no script')
+        pool.noteUse(exec.agent, 'read')
       } else checkScript(suite, args.script)
       const tree = await open(id)
       if (!listing) {

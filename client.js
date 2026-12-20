@@ -376,6 +376,7 @@ var pstack = (() => {
   .pstack-settings input::placeholder { color: var(--dsw-alias-label-secondary); opacity: 1; }
   .pstack-settings summary { cursor: pointer; font-weight: 500; padding: 10px 0; }
   .pstack-settings details[open] > summary { margin-bottom: 8px; }
+  .pstack-capability-field { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; min-width: 0; }
   .pstack-replace-row { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0,4fr) minmax(0,3fr) minmax(0,4fr) auto; gap: 8px 12px; align-items: center; }
   .pstack-role-row { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(12,minmax(0,1fr)); gap: 12px; align-items: center; }
   .pstack-pools { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 20px; }
@@ -390,6 +391,7 @@ var pstack = (() => {
     .pstack-role-row > select:last-child { grid-column: 1 / -1 !important; }
     .pstack-pools { grid-template-columns: 1fr; gap: 20px; }
     .pstack-role-head { display: none !important; }
+    .pstack-capability-field { grid-column: 1 / -1 !important; }
     .pstack-settings-grid > input { grid-column: 1 / -1 !important; }
     .pstack-settings-grid > select { grid-column: 1 / -1 !important; }
     .pstack-settings-grid > .pstack-setting-label { grid-column: 1 / -1 !important; }
@@ -701,21 +703,38 @@ var pstack = (() => {
     );
   }
 
+  // src/shared/tool-idle.mts
+  var idleDefaults = {
+    "filesystem.read": 8,
+    "filesystem.write": 5,
+    shell: 5,
+    browser: 3,
+    mobile: 3,
+    "remote.read": 3
+  };
+  var maxIdleSteps = 100;
+  function isIdlePolicy(value) {
+    if (!isRecord(value) || typeof value.enabled !== "boolean" || !isRecord(value.steps)) return false;
+    const steps = value.steps;
+    return Object.keys(value).length === 2 && Object.keys(steps).length === Object.keys(idleDefaults).length && Object.keys(idleDefaults).every((key) => {
+      const n = steps[key];
+      return typeof n === "number" && Number.isInteger(n) && n >= 1 && n <= maxIdleSteps;
+    });
+  }
+
   // src/client/capabilities.tsx
   function isInventory(value) {
     return isRecord(value) && Array.isArray(value.rows) && value.rows.every(
       (row) => isRecord(row) && ["tool", "skill", "prompt"].includes(String(row.kind)) && typeof row.name === "string" && typeof row.category === "string" && typeof row.chars === "number" && (row.provider === void 0 || typeof row.provider === "string")
-    ) && typeof value.changed === "number" && typeof value.removed === "number" && strings(value.warnings) && isRecord(value.policies) && strings(Object.values(value.policies)) && typeof value.firstInstruction === "string" && typeof value.continueInstruction === "string" && (value.isolation == null || isRecord(value.isolation) && strings(value.isolation.tools) && typeof value.isolation.status === "string") && (value.preview === void 0 || Array.isArray(value.preview) && value.preview.every(
-      (row) => isRecord(row) && typeof row.name === "string" && typeof row.chars === "number"
-    ));
+    ) && typeof value.changed === "number" && typeof value.removed === "number" && strings(value.warnings) && isRecord(value.policies) && (value.idle === void 0 || isIdlePolicy(value.idle)) && strings(Object.values(value.policies)) && (value.isolation == null || isRecord(value.isolation) && strings(value.isolation.tools) && typeof value.isolation.status === "string");
   }
   function CapabilityPanel({ generation }) {
     const [inventory, setInventory] = React.useState(null);
     const [busy, setBusy] = React.useState(false);
     const [error, setError] = React.useState("");
     const [open, setOpen] = React.useState(false);
+    const [idleOpen, setIdleOpen] = React.useState(false);
     const [query, setQuery] = React.useState("");
-    const [preview, setPreview] = React.useState(false);
     async function inspect(change = {}) {
       if (busy) return;
       setBusy(true);
@@ -731,6 +750,7 @@ var pstack = (() => {
         const data = await responseBody(response);
         if (!response.ok || data.ok !== true || !isInventory(data))
           throw new Error(data?.reason || "无法读取能力池，请检查 DSH 插件版本");
+        if (!data.idle?.enabled) setIdleOpen(false);
         setInventory(data);
       } catch (e) {
         setError(errorMessage(e));
@@ -748,39 +768,113 @@ var pstack = (() => {
       mobile: "移动设备",
       "remote.read": "远程只读"
     };
+    const idle = inventory?.idle;
+    const expanded = !!idle?.enabled && idleOpen;
+    function idleField(category, label) {
+      if (!idle?.enabled || category !== "shell" && inventory?.policies[category] !== "on-demand") return null;
+      const steps = idle.steps;
+      const count = steps[category];
+      if (!count) return null;
+      return /* @__PURE__ */ React.createElement("label", { style: { ...S.muted, display: "flex", alignItems: "center", gap: 6, whiteSpace: "nowrap" } }, "空闲", /* @__PURE__ */ React.createElement(
+        "input",
+        {
+          type: "number",
+          key: count,
+          min: 1,
+          max: maxIdleSteps,
+          step: 1,
+          disabled: busy,
+          "aria-label": label + "空闲回收轮数",
+          defaultValue: count,
+          style: { ...S.field, width: 76 },
+          onKeyDown: (event) => {
+            if (event.key === "Enter") event.currentTarget.blur();
+          },
+          onBlur: async (event) => {
+            const field = event.currentTarget;
+            const value = field.valueAsNumber;
+            field.value = String(count);
+            if (!Number.isInteger(value) || value < 1 || value > maxIdleSteps) {
+              setError("空闲轮数须为 1 至 " + maxIdleSteps + " 的整数");
+            } else if (value !== count) {
+              await inspect({ idle: { enabled: true, steps: { ...idle.steps, [category]: value } } });
+            }
+          }
+        }
+      ), "轮回收");
+    }
     const rows2 = inventory?.rows || [];
     const counts = (kind) => rows2.filter((r) => r.kind === kind).length;
     const full = { gridColumn: "1 / -1", minWidth: 0 };
     const note = { ...full, ...S.muted, overflowWrap: "anywhere" };
-    return /* @__PURE__ */ React.createElement("details", { style: full, onToggle: (e) => setOpen(e.currentTarget.open) }, /* @__PURE__ */ React.createElement("summary", null, "子会话能力管理"), /* @__PURE__ */ React.createElement("div", { className: "pstack-settings-grid", style: S.grid }, /* @__PURE__ */ React.createElement("div", { style: S.intro }, "本机扫描不调用模型。策略只控制工具展示，不能授予权限。未接入 Full 执行规则的工具仅列入清单。"), /* @__PURE__ */ React.createElement("div", { style: { ...full, display: "flex", alignItems: "center", flexWrap: "wrap", gap: 8 } }, /* @__PURE__ */ React.createElement("span", { role: "status", style: { ...S.muted, marginRight: "auto" } }, inventory && `工具 ${counts("tool")} · 技能 ${counts("skill")} · 提示段 ${counts("prompt")} · 新增或变化 ${inventory.changed} · 移除 ${inventory.removed}`), /* @__PURE__ */ React.createElement("button", { type: "button", style: S.ghost, disabled: busy, onClick: () => inspect() }, busy ? "扫描中…" : "重新扫描")), error && /* @__PURE__ */ React.createElement("div", { role: "alert", style: { ...note, color: "var(--dsw-alias-state-error-primary)" } }, error), inventory && /* @__PURE__ */ React.createElement(React.Fragment, null, inventory.isolation && /* @__PURE__ */ React.createElement("div", { role: "status", style: note }, inventory.isolation.status === "filtered" ? "最近一次额外过滤的工具 · " : "最近一次隔离失败的工具 · ", inventory.isolation.tools.join("、")), inventory.warnings.map((warning) => /* @__PURE__ */ React.createElement("div", { key: warning, style: { ...full, overflowWrap: "anywhere" } }, warning)), Object.entries(inventory.policies).map(([category, mode]) => /* @__PURE__ */ React.createElement("label", { key: category, className: "pstack-settings-grid", style: { ...S.grid, ...full } }, /* @__PURE__ */ React.createElement("span", { className: "pstack-setting-label", style: S.name }, labels[category] ?? category, /* @__PURE__ */ React.createElement("span", { style: S.muted }, " · ", rows2.filter((r) => r.kind === "tool" && r.category === category).length)), /* @__PURE__ */ React.createElement(
-      "select",
+    return /* @__PURE__ */ React.createElement(
+      "details",
       {
-        style: { ...S.field, ...S.wide },
-        value: mode,
-        disabled: busy,
-        onChange: (e) => inspect({ category, mode: e.target.value })
+        style: full,
+        onToggle: (e) => {
+          setOpen(e.currentTarget.open);
+          if (!e.currentTarget.open) setIdleOpen(false);
+        }
       },
-      /* @__PURE__ */ React.createElement("option", { value: "on-demand" }, "按需申请"),
-      /* @__PURE__ */ React.createElement("option", { value: "automatic" }, "授权后自动加载"),
-      /* @__PURE__ */ React.createElement("option", { value: "disabled" }, "不加载")
-    ))), /* @__PURE__ */ React.createElement("div", { style: note }, "选择后自动保存，从下一次工具捕获开始生效。"), /* @__PURE__ */ React.createElement("div", { style: full }, /* @__PURE__ */ React.createElement("button", { type: "button", style: S.ghost, "aria-expanded": preview, onClick: () => setPreview(!preview) }, preview ? "收起启动提示词" : "查看启动提示词")), preview && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("pre", { style: { ...full, whiteSpace: "pre-wrap", overflowWrap: "anywhere", margin: 0 } }, inventory.firstInstruction + "\n\n" + inventory.continueInstruction), /* @__PURE__ */ React.createElement("div", { style: note }, inventory.preview ? "最近首轮系统提示段（不含任务正文） " + (inventory.preview.map((s) => s.name + " (" + s.chars + ")").join("、") || "无") : "尚无本次运行的启动记录")), /* @__PURE__ */ React.createElement(
-      "input",
-      {
-        type: "search",
-        value: query,
-        placeholder: "搜索名称、提供方、分类",
-        "aria-label": "搜索能力",
-        onChange: (e) => setQuery(e.target.value),
-        style: { ...S.field, ...full }
-      }
-    ), /* @__PURE__ */ React.createElement("div", { style: { ...full, maxHeight: 260, overflow: "auto", overflowWrap: "anywhere" } }, rows2.filter(
-      (r) => [r.name, r.category, r.provider].join(" ").toLowerCase().includes(query.toLowerCase())
-    ).map((r, i) => /* @__PURE__ */ React.createElement("div", { key: i, style: { padding: "4px 0" } }, r.name, /* @__PURE__ */ React.createElement("div", { style: S.muted }, [
-      { tool: "工具", skill: "技能", prompt: "提示段" }[r.kind],
-      r.provider,
-      r.category,
-      r.chars + " 字符"
-    ].filter(Boolean).join(" · "))))))));
+      /* @__PURE__ */ React.createElement("summary", null, "子会话能力管理"),
+      /* @__PURE__ */ React.createElement("div", { className: "pstack-settings-grid", style: S.grid }, /* @__PURE__ */ React.createElement("div", { style: S.intro }, "本机扫描不调用模型。策略只控制工具展示，不能授予权限。未接入 Full 执行规则的工具仅列入清单。"), /* @__PURE__ */ React.createElement("div", { style: { ...full, display: "flex", alignItems: "center", flexWrap: "wrap", gap: 8 } }, /* @__PURE__ */ React.createElement("span", { role: "status", style: { ...S.muted, marginRight: "auto" } }, inventory && `工具 ${counts("tool")} · 技能 ${counts("skill")} · 提示段 ${counts("prompt")} · 新增或变化 ${inventory.changed} · 移除 ${inventory.removed}`), /* @__PURE__ */ React.createElement("button", { type: "button", style: S.ghost, disabled: busy, onClick: () => inspect() }, busy ? "扫描中…" : "重新扫描")), error && /* @__PURE__ */ React.createElement("div", { role: "alert", style: { ...note, color: "var(--dsw-alias-state-error-primary)" } }, error), inventory && /* @__PURE__ */ React.createElement(React.Fragment, null, inventory.isolation && /* @__PURE__ */ React.createElement("div", { role: "status", style: note }, inventory.isolation.status === "filtered" ? "最近一次额外过滤的工具 · " : "最近一次隔离失败的工具 · ", inventory.isolation.tools.join("、")), inventory.warnings.map((warning) => /* @__PURE__ */ React.createElement("div", { key: warning, style: { ...full, overflowWrap: "anywhere" } }, warning)), idle && /* @__PURE__ */ React.createElement("div", { style: { ...full, display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" } }, /* @__PURE__ */ React.createElement("label", { style: { display: "flex", alignItems: "center", gap: 8 } }, /* @__PURE__ */ React.createElement(
+        "input",
+        {
+          type: "checkbox",
+          "aria-label": "自动回收空闲工具",
+          checked: idle.enabled,
+          disabled: busy,
+          onChange: (e) => {
+            if (!e.target.checked) setIdleOpen(false);
+            return inspect({ idle: { ...idle, enabled: e.target.checked } });
+          }
+        }
+      ), "自动回收空闲工具"), /* @__PURE__ */ React.createElement(
+        "button",
+        {
+          type: "button",
+          "aria-label": "工具加载与回收设置",
+          "aria-expanded": expanded,
+          disabled: !idle.enabled || busy,
+          onClick: () => setIdleOpen(!expanded),
+          style: { ...S.ghost, display: "flex", alignItems: "center", gap: 4, marginLeft: "auto" }
+        },
+        expanded ? "收起设置" : "展开设置",
+        /* @__PURE__ */ React.createElement("svg", { width: "14", height: "14", viewBox: "0 0 16 16", fill: "none", "aria-hidden": "true" }, /* @__PURE__ */ React.createElement("path", { d: expanded ? "M4 10L8 6L12 10" : "M4 6L8 10L12 6", stroke: "currentColor", strokeWidth: "1.5" }))
+      )), (!idle || expanded) && /* @__PURE__ */ React.createElement("div", { className: "pstack-settings-grid", style: { ...S.grid, ...full } }, idle && /* @__PURE__ */ React.createElement("div", { style: note }, "每次模型请求计一轮。按需加载的工具组连续未使用时隐藏，再次需要可重新申请。自动加载的工具不回收。"), Object.entries(inventory.policies).map(([category, mode]) => {
+        const label = labels[category] ?? category;
+        return /* @__PURE__ */ React.createElement("div", { key: category, className: "pstack-settings-grid", style: { ...S.grid, ...full } }, /* @__PURE__ */ React.createElement("span", { className: "pstack-setting-label", style: S.name }, label, /* @__PURE__ */ React.createElement("span", { style: S.muted }, " · ", rows2.filter((r) => r.kind === "tool" && r.category === category).length)), /* @__PURE__ */ React.createElement("div", { className: "pstack-capability-field", style: S.wide }, /* @__PURE__ */ React.createElement(
+          "select",
+          {
+            "aria-label": label + "加载策略",
+            style: { ...S.field, flex: "1 1 156px" },
+            value: mode,
+            disabled: busy,
+            onChange: (e) => inspect({ category, mode: e.target.value })
+          },
+          /* @__PURE__ */ React.createElement("option", { value: "on-demand" }, "按需申请"),
+          /* @__PURE__ */ React.createElement("option", { value: "automatic" }, "授权后自动加载"),
+          /* @__PURE__ */ React.createElement("option", { value: "disabled" }, "不加载")
+        ), idleField(category, label)));
+      }), idle?.enabled && /* @__PURE__ */ React.createElement("div", { className: "pstack-settings-grid", style: { ...S.grid, ...full } }, /* @__PURE__ */ React.createElement("span", { className: "pstack-setting-label", style: S.name }, "Shell"), /* @__PURE__ */ React.createElement("div", { className: "pstack-capability-field", style: S.wide }, /* @__PURE__ */ React.createElement("span", { style: { ...S.muted, flex: "1 1 156px" } }, "仅适用于原生子会话的 Bash"), idleField("shell", "Shell"))), /* @__PURE__ */ React.createElement("div", { style: note }, idle ? "策略选择后自动保存，轮数按回车或移开焦点保存。" : "策略选择后自动保存。")), /* @__PURE__ */ React.createElement(
+        "input",
+        {
+          type: "search",
+          value: query,
+          placeholder: "搜索名称、提供方、分类",
+          "aria-label": "搜索能力",
+          onChange: (e) => setQuery(e.target.value),
+          style: { ...S.field, ...full }
+        }
+      ), /* @__PURE__ */ React.createElement("div", { style: { ...full, maxHeight: 260, overflow: "auto", overflowWrap: "anywhere" } }, rows2.filter(
+        (r) => [r.name, r.category, r.provider].join(" ").toLowerCase().includes(query.toLowerCase())
+      ).map((r, i) => /* @__PURE__ */ React.createElement("div", { key: i, style: { padding: "4px 0" } }, r.name, /* @__PURE__ */ React.createElement("div", { style: S.muted }, [
+        { tool: "工具", skill: "技能", prompt: "提示段" }[r.kind],
+        r.provider,
+        r.category,
+        r.chars + " 字符"
+      ].filter(Boolean).join(" · ")))))))
+    );
   }
 
   // src/shared/models.mts

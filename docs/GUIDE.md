@@ -94,7 +94,11 @@ Workers automatically omit generic identities, desktop instructions and guidance
 
 ### Worker capabilities
 
-Open “子会话能力管理” in settings to rescan and search local tools, MCP entries, skills and prompt sections. The startup preview shows generic instructions and section lengths from the last worker launch. Discovery runs locally on startup and tool changes. Results reflect the available host scope. A listed tool may be unavailable to a worker.
+Open “子会话能力管理” in settings to rescan and search local tools, MCP entries, skills and prompt sections. Discovery runs locally on startup and tool changes. Results reflect the available host scope. A listed tool may be unavailable to a worker.
+
+Idle tool removal is enabled by default under “自动回收空闲工具”. The submenu starts collapsed. Select “展开设置” to edit loading policies and idle limits. Clearing the checkbox collapses and disables the submenu while preserving saved values. Each on-demand group has its own limit, measured in model requests. File reads default to 8, file changes and native Bash to 5, and browser, mobile and remote reads to 3. Enter 1–100 and press Enter or leave the field to save. A call or renewed request resets the group. Paused tasks, tools awaiting authorization and calls in progress do not accrue idle steps. Core protocol tools, automatic groups and built-in Full checks stay available under their existing rules.
+
+The next request omits expired declarations and their guidance. Request them again with the `capabilities` action on `pstack_work` or native `pstack_worker`. This never changes permissions, resource leases or global registrations. On hosts supporting history pruning, eligible long text results become previews with a task-scoped `page` reference. Replay checks access again. Short results, errors, media and original audit events remain intact. Disabling idle removal keeps the existing periodic pruning of reads and does not restore tools already removed.
 
 Each step filters both inherited and agent-local tools such as `cua_run_code`. The extra filter applies only during tool capture. Global registrations and execution guards remain intact. If isolation fails, pstack blocks the request and reports the remaining tool names. Rescan in “子会话能力管理” to see the latest additional filtering or failure for this plugin run.
 

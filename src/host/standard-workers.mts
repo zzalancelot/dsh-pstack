@@ -17,8 +17,8 @@ import { randomUUID } from 'node:crypto'
 import { pendingDelegate, READONLY_PRESET } from './delegation.mjs'
 import { coordinatorOptIn } from './worker-optimizer.mjs'
 import { coordinatorSkills } from './worker-skills.mjs'
-import { readPage } from './worker-results.mjs'
-import { isolateHistory, pruneReads } from './worker-history.mjs'
+import { workerPage } from './worker-results.mjs'
+import { isolateHistory } from './worker-history.mjs'
 
 // Native agents keep their own preset, approval pipeline and completion channel.
 // Expose only worker-scoped operations, never the Full task manager.
@@ -37,7 +37,7 @@ export function standardWorkers(ctx: WorkspaceContext, runtime: WorkspaceRuntime
       const entry = live.get(exec.agent.session)
       if (!entry || entry.agent !== exec.agent || signal.aborted) throw new Error('Inactive native worker')
       if (args.action === 'capabilities' || (args.action === 'skills' && selectable.includes(args.capability ?? ''))) return optimizer.pool.request(exec.agent, args.capability)
-      if (args.action === 'page') return readPage(entry.task, args.pageId, args.offset, exec.agent.session)
+      if (args.action === 'page') return workerPage(optimizer.pool, exec.agent, entry.task, args)
       if (args.action !== 'skills') throw new Error('Unknown worker action')
       return skills.request({ session: entry.parent, cwd: entry.parent.header?.cwd }, exec, args.capability,
         () => live.get(exec.agent.session) === entry)
@@ -124,8 +124,7 @@ export function standardWorkers(ctx: WorkspaceContext, runtime: WorkspaceRuntime
         isolateHistory(ctx, session, { ...task, previousStageId: task.id })
       }
     }
-    pruneReads(ctx, session, task, payload.turn, payload.step)
-    return optimizer.preStep(payload, async () => skills.filter(agent, await next()))
+    return optimizer.preStep(payload, async () => skills.filter(agent, await next()), task)
   }
   return { attach, step, get: (session: Session) => live.get(session), dispose: (session: Session) => live.delete(session) }
 }

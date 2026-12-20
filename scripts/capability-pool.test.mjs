@@ -86,15 +86,18 @@ test('capability settings validate origin, persist across reload and never enabl
     let handler;
     services.webServer = { register(mount) { handler = mount.handler; return () => { }; } };
     registerConfigRoute(ctx, {}, null, null, { scanCapabilities: pool.scan });
-    const post = async (category, mode, site = 'same-origin') => {
+    const post = async (category, mode, site = 'same-origin', idle) => {
         let status, result = {};
         await handler({ method: 'POST', url: '/api/dsh-pstack/capabilities',
             headers: { 'x-pstack-action': 'capabilities', 'sec-fetch-site': site },
-            async *[Symbol.asyncIterator]() { yield JSON.stringify({ category, mode }); } }, { writeHead(code) { status = code; }, end(raw) { result = JSON.parse(raw); } });
+            async *[Symbol.asyncIterator]() { yield JSON.stringify({ category, mode, idle }); } }, { writeHead(code) { status = code; }, end(raw) { result = JSON.parse(raw); } });
         return { status, result };
     };
     assert.equal((await post('browser', 'automatic', 'cross-site')).status, 403);
     assert.equal((await post('other', 'automatic')).status, 400);
+    assert.equal((await post('browser', 'automatic', 'same-origin', { enabled: false })).status, 400);
+    const idle = { ...inventory(await pool.scan()).idle, enabled: false };
+    assert.deepEqual((await post('browser', 'on-demand', 'same-origin', idle)).result.idle, idle);
     assert.equal((await post('filesystem.read', 'automatic')).status, 200);
     assert.equal((inventory(await make().scan())).policies['filesystem.read'], 'automatic');
     pool.capture(agent.session);
@@ -102,4 +105,122 @@ test('capability settings validate origin, persist across reload and never enabl
     pool.entered(agent.session);
     assert.equal((await post('filesystem.read', 'disabled')).status, 200);
     assert.equal(pool.request(agent, 'read').status, 'unavailable');
+});
+test('idle windows count only exposed steps, renew on use, and expire before the next capture', async (t) => {
+    const { pool, task, agent, names, event } = await setup(t);
+    const step = (step) => {
+        event('step/end', { turn: 1, step });
+        const exposed = names();
+        pool.entered(agent.session);
+        return exposed;
+    };
+    const ask = (group) => pool.request(agent, group).status;
+    assert.equal(ask('browser'), 'pending');
+    assert.equal(ask('filesystem.read'), 'granted');
+    for (let n = 1; n <= 4; n++)
+        assert.ok(!step(n).includes('browser_click'));
+    task.granted = true;
+    task.resourceLease = { resources: [{ name: 'browser' }] };
+    assert.ok(step(5).includes('browser_click'));
+    assert.ok(step(6).includes('browser_click'));
+    assert.ok(step(7).includes('browser_click'));
+    event('tool/call', { name: 'browser_click', callId: 'click' });
+    for (let n = 8; n <= 11; n++) {
+        const exposed = step(n);
+        assert.ok(exposed.includes('browser_click'));
+        assert.equal(exposed.includes('read'), n < 9);
+    }
+    assert.deepEqual([...required(pool.takeExpired(agent.session))], ['filesystem.read']);
+    event('tool/result', { message: { toolCallId: 'click' } });
+    for (let n = 12; n <= 14; n++)
+        assert.ok(step(n).includes('browser_click'));
+    assert.deepEqual(step(15), ['pstack_work', 'pstack_check']);
+    assert.deepEqual([...required(pool.takeExpired(agent.session))], ['browser']);
+    assert.equal(pool.takeExpired(agent.session), undefined);
+    assert.equal(task.resourceLease.resources[0].name, 'browser');
+    assert.equal(ask('browser'), 'granted');
+    assert.ok(step(16).includes('browser_click'));
+    task.resourceLease = undefined;
+    assert.equal(ask('browser'), 'pending');
+    assert.ok(!step(17).includes('browser_click'));
+});
+test('idle policy survives reload, validates before saving and respects automatic, off and paused modes', async (t) => {
+    const { pool, make, agent, task, names, event } = await setup(t);
+    const defaults = inventory(await pool.scan()).idle;
+    assert.deepEqual(defaults, { enabled: true, steps: {
+            'filesystem.read': 8, 'filesystem.write': 5, shell: 5, browser: 3, mobile: 3, 'remote.read': 3,
+        } });
+    const idle = { enabled: true, steps: { ...defaults.steps, 'filesystem.read': 1 } };
+    await pool.scan({ category: 'filesystem.read', mode: 'automatic', idle });
+    for (const invalid of [null, { enabled: 1, steps: idle.steps }, { enabled: true, steps: {} },
+        ...[0, -1, 1.2, 101, '1'].map(shell => ({ ...idle, steps: { ...idle.steps, shell } }))]) {
+        await assert.rejects(pool.scan({ category: 'filesystem.read', mode: 'disabled', idle: invalid }), /回收/);
+    }
+    const saved = inventory(await make().scan());
+    assert.deepEqual(saved.idle, idle);
+    assert.equal(saved.policies['filesystem.read'], 'automatic');
+    const step = (n) => {
+        event('step/end', { turn: 1, step: n });
+        const read = names().includes('read');
+        pool.entered(agent.session);
+        return read;
+    };
+    assert.ok(step(1) && step(2));
+    assert.equal(pool.request(agent, 'read').status, 'granted');
+    assert.ok(step(3) && step(4));
+    await pool.scan({ category: 'filesystem.read', mode: 'on-demand', idle: { ...idle, enabled: false } });
+    assert.ok(step(5) && step(6));
+    task.paused = true;
+    await pool.scan({ idle });
+    assert.ok(step(7));
+    task.paused = false;
+    event('assistant/message', { message: { content: [{ type: 'tool-call', name: 'read' }] } });
+    assert.ok(step(8));
+    event('step/end', { turn: 1, step: 8 });
+    assert.equal(step(9), false);
+    assert.equal(pool.request(agent, 'read').status, 'granted');
+    assert.ok(step(10));
+    pool.bind(agent, { taskId: 'next' }, () => ({ task: { id: 'next' } }));
+    assert.equal(step(11), false);
+});
+test('native Bash expires independently of file reads and never admits Bash into Full', async (t) => {
+    const { pool, agent, task, names, event } = await setup(t);
+    assert.equal(pool.request(agent, 'shell').status, 'unavailable');
+    task.id = 'native';
+    pool.bind(agent, { taskId: task.id, native: true }, () => ({ task }));
+    assert.equal(pool.request(agent, 'shell').status, 'granted');
+    assert.equal(pool.request(agent, 'read').status, 'granted');
+    for (let i = 0; i <= 5; i++) {
+        event('step/end', { turn: i + 1, step: 1 });
+        assert.equal(names().includes('bash'), i < 5);
+        assert.ok(names().includes('read'));
+        pool.entered(agent.session);
+        event('turn/end');
+        event('turn/start');
+        pool.entered(agent.session);
+    }
+    assert.equal(pool.request(agent, 'shell').status, 'granted');
+    event('step/end', { turn: 7, step: 1 });
+    assert.ok(names().includes('bash'));
+});
+test('successful page reads refresh the selection without granting new tools', async (t) => {
+    const { pool, agent, task, names, event, definitions } = await setup(t);
+    const { workerPage, pageText } = await import('../lib/worker-results.mjs');
+    definitions.push({ name: 'glob' });
+    const policy = inventory(await pool.scan()).idle;
+    await pool.scan({ idle: { enabled: true, steps: { ...policy.steps, 'filesystem.read': 1 } } });
+    const pageId = required(pageText(task, 'x'.repeat(9000)).match(/"pageId":"([^"]+)"/))[1];
+    const next = () => workerPage(pool, agent, task, { pageId, offset: 4096 });
+    assert.throws(next, /filesystem.read/);
+    assert.equal(pool.request(agent, 'filesystem.read').status, 'granted');
+    pool.capture(agent.session);
+    pool.entered(agent.session);
+    assert.ok(next().text.startsWith('xxx'));
+    event('step/end');
+    assert.ok(names().includes('read'));
+    pool.entered(agent.session);
+    event('step/end');
+    assert.ok(!names().includes('read'));
+    pool.entered(agent.session);
+    assert.throws(next, /filesystem.read/);
 });

@@ -27,7 +27,7 @@ import { evidenceIndex, partialOutput } from './workspace-evidence.mjs'
 import { rejectedText } from './report-coverage.mjs'
 import { stageUsage, stopReason } from './stage-limits.mjs'
 import { standardWorkers } from './standard-workers.mjs'
-import { isolateHistory, pruneReads } from './worker-history.mjs'
+import { isolateHistory } from './worker-history.mjs'
 import { createWorkerOptimizer } from './worker-optimizer.mjs'
 import { requiredSuites } from './workspace-checks.mjs'
 import { goalSessionId, workerPolicy, workerProtocol, lookup } from './workspace-goals.mjs'
@@ -1085,7 +1085,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
               await save(tree)
             })
             if (!task.finalAttempt) return { kind: 'reject' }
-            const decision = await optimizer.preStep(payload, async () => full.filterSkills(payload.agent, await next()))
+            const decision = await optimizer.preStep(payload, async () => full.filterSkills(payload.agent, await next()), task)
             if (decision.kind !== 'enter') return decision
             return { ...decision, messages: [...decision.messages, { id: randomUUID(), role: 'user',
               source: { kind: 'pstack-audit', form: 'notice', summary: '仅提交已有证据' },
@@ -1104,8 +1104,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
           return { kind: 'reject' }
         }
       }
-      if (payload.step >= 5) pruneReads(ctx, payload.agent.session, full.promptContext(payload.agent.session)?.task, payload.turn, payload.step)
-      const decision = await optimizer.preStep(payload, async () => full.filterSkills(payload.agent, await next()))
+      const decision = await optimizer.preStep(payload, async () => full.filterSkills(payload.agent, await next()), task)
       const limit = settings.stageLimits?.acceptanceRounds ?? 20
       if (decision.kind === 'enter' && task?.role === 'acceptance' && limit) {
         const remaining = limit - (task.priorRounds ?? 0) - (task.stageUsage?.rounds ?? 0)

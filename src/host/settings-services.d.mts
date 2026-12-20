@@ -62,6 +62,6 @@ export interface Tasks {
   taskSwitchLock?(session: string): Promise<{ code?: string; locked: boolean; reason: string }>
   unavailableReason?(): string | null
   isWorker?(session: string): boolean
-  scanCapabilities?(input: { category: unknown; mode: unknown }, agent?: ScopedAgent): Promise<unknown>
+  scanCapabilities?(input: { category: unknown; mode: unknown; idle?: unknown }, agent?: ScopedAgent): Promise<unknown>
   optimizeWorkers?(settings: Settings): Promise<object>
 }

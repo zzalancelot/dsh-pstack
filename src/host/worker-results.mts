@@ -1,4 +1,6 @@
 import type { Session, Task } from './workspace-domain.mjs'
+import type { Agent } from './capability-services.mjs'
+import type { createCapabilityPool } from './capability-pool.mjs'
 import type { WorkerInput } from './workspace-services.mjs'
 import { isRecord } from '../shared/contracts.mjs'
 
@@ -58,7 +60,21 @@ function slice(text: string, id: string, offset: number, length = text.length, t
   const hint = next < text.length ? (taskNative ? 'pstack_worker ' : 'pstack_work ') + JSON.stringify({ action: 'page', pageId: id, offset: next }) : 'end'
   return text.slice(offset, next) + '\n[' + hint + (length > text.length ? '; capped, narrow query' : '') + ']'
 }
-export function readPage(task: PageTask, id: string | undefined, offset: number | undefined, session: Session): {text: string} {
+export function workerPage(pool: ReturnType<typeof createCapabilityPool>, agent: Agent & {session: Session},
+  task: PageTask, args: Pick<WorkerInput, 'pageId' | 'offset'>) {
+  const toolPage = typeof args.pageId === 'string' && /^tool-\d+$/.test(args.pageId)
+  if (!toolPage && !task.native && !pool.canRead(agent)) throw new Error('Request filesystem.read first')
+  let tool = 'read'
+  const page = readPage(task, args.pageId, args.offset, agent.session, name => {
+    tool = name
+    return pool.canReplay(agent, name)
+  })
+  pool.noteUse(agent, tool)
+  return page
+}
+
+export function readPage(task: PageTask, id: string | undefined, offset: number | undefined, session: Session,
+  canReplay?: (name: string) => boolean): {text: string} {
   if (typeof id !== 'string' || typeof offset !== 'number') throw new Error('Page unavailable. Narrow the original query.')
   let text = pages.get(task)?.get(id)
   if (!text) {
@@ -67,7 +83,7 @@ export function readPage(task: PageTask, id: string | undefined, offset: number 
   }
   // Only a visible pstack reduction in the same assignment may reference a
   // logged result. Re-derive the source so later host redactions still apply.
-  if (typeof id === 'string' && /^read-\d+$/.test(id) && session?.id === task.sessionId) {
+  if (/^(?:read|tool)-\d+$/.test(id) && session?.id === task.sessionId) {
     const seq = Number(id.slice(5))
     if (Number.isSafeInteger(seq) && seq >= (task.eventStart ?? 0) && seq < (task.eventEnd ?? Infinity) && session.isOwnSeq?.(seq)) {
       const marker = session.surface?.nodes?.map(i => session.eventAt?.(i)).find(e =>
@@ -76,8 +92,16 @@ export function readPage(task: PageTask, id: string | undefined, offset: number 
         session.deriveEventMessage?.(e)?.content?.[0]?.text?.endsWith(JSON.stringify({ action: 'page', pageId: id, offset: 0 }) + ']'))
       const original = session.eventAt?.(seq)
       const callId = marker?.data.message?.toolCallId
-      if (typeof callId === 'string' && callId && original?.type === 'tool/result' && callId === original.data.message?.toolCallId)
+      if (typeof callId === 'string' && callId && original?.type === 'tool/result' && callId === original.data.message?.toolCallId) {
+        if (id.startsWith('tool-')) {
+          const call = session.snapshotEvents().findLast(e => e.seq < seq && e.seq >= (task.eventStart ?? 0) &&
+            e.type === 'assistant/message' && session.isOwnSeq?.(e.seq) &&
+            e.data.message?.content.some(p => p.type === 'tool-call' && p.id === callId))
+          const name = call?.data.message?.content.find(p => p.type === 'tool-call' && p.id === callId)?.name
+          if (!name || !canReplay?.(name)) throw new Error('Request the original capability and authorization before replay.')
+        }
         text = session.deriveEventMessage?.(original)?.content?.[0]?.text
+      }
     }
   }
   if (!text || !Number.isSafeInteger(offset) || offset < 0 || offset >= text.length)
