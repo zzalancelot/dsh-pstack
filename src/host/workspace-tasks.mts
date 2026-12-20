@@ -374,6 +374,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
   const warn = (text: string) => ctx.logger?.warn?.(text)
   const resources = createResourceScheduler(save, shutdown.signal, locked, trees, withCwdLock, warn)
   const lifecycle = createTaskLifecycle({ controller, sessions, runtime, shutdown, bounded, stateOf, isEnabledNow,
+    workspaceRegistry: () => ctx.get('workspaceRegistry'),
     prepareWorker, locked, save, resources, trees, load, excluded, warn })
   const { abortRequested, cancelTreeOnAbort, cancelTask, observeAll, writing, pinWrite } = lifecycle
   const { schedule, refresh, wake, wakePeers: schedulerWakePeers } = createTaskScheduler({ concurrency, lifecycle, save, locked, trees, visible,

@@ -107,7 +107,7 @@ Each step filters both inherited and agent-local tools such as `cua_run_code`. T
 
 Read-only restrictions apply to task actions. DSH and pstack still persist session logs and task state. Report observed tool actions without promising zero disk writes.
 
-The sidebar lists pstack workers under their parent session, collapsed by default. Use the arrow beside the parent to toggle the list and select a child title to open it. Existing sessions use the saved project assignments. Workers keep their original entry when the parent is missing or archived, or the assignment is unavailable.
+The sidebar lists pstack workers under their parent session, collapsed by default. Use the arrow beside the parent to toggle the list and select a child title to open it. New workers in the same directory join the parent's DSH workspace, so uninstalling the plugin leaves them alongside the parent in that folder. Existing sessions use the saved project assignments and keep their original workspace membership. Workers keep their original entry when the parent is missing or archived, or the assignment is unavailable.
 
 Full coordinators dispatch explicit worker requests directly. Once all work on a new goal ends in verification or failure, the plugin queues a summary when the parent is idle. This can use an additional model call. Verified L1 reports fit in one notification when the serialized result is within 12,288 characters. For truncated evidence, continue from `nextOffset` with `pstack_task_output`. Revising or retrying a legacy goal enables notifications. Dormant goals stay silent. A rejected Lite PASS ends the turn with a recorded reason.
 

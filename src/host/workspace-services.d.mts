@@ -29,6 +29,9 @@ interface HostEvents {
 
 export interface WorkspaceServices {
   sessionController: Controller
+  workspaceRegistry?: {
+    list(): readonly { path: string, sessionIds: readonly string[], attachSession(id: string): Promise<void> }[]
+  }
   sessions?: {
     get?(id: string): Session | undefined
     flush?(session: Session): Promise<void>

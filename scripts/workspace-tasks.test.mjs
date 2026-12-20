@@ -186,6 +186,30 @@ test('HTTP task mode reports the missing controller prerequisite with 503', asyn
     assert.match(required(value.reason), /session controller unavailable/);
     assert.equal(await f.tasks.isEnabled('root'), false);
 });
+test('new workers join the parent native workspace before their first prompt', async (t) => {
+    const f = await fixture(t);
+    await f.tasks.setEnabled('root', true);
+    const attached = [];
+    const workspace = { path: f.cwd, sessionIds: ['root'], async attachSession(id) {
+            assert.equal(f.calls.some(([method]) => method === 'prompt'), false);
+            attached.push(id);
+        } };
+    f.services.workspaceRegistry = { list: () => [workspace] };
+    const task = await f.start(taskArgs);
+    assert.equal(task.status, 'running');
+    assert.deepEqual(attached, [task.sessionId]);
+});
+test('workers do not join a workspace by path alone or switch out of a worktree', async (t) => {
+    const f = await fixture(t);
+    await f.tasks.setEnabled('root', true);
+    const attachSession = async () => assert.fail('unexpected workspace change');
+    f.services.workspaceRegistry = { list: () => [
+            { path: f.cwd, sessionIds: ['other'], attachSession },
+            { path: join(f.cwd, 'main'), sessionIds: ['root'], attachSession },
+        ] };
+    assert.equal((await f.start(taskArgs)).status, 'running');
+    assert.deepEqual(f.calls[0], ['create', { cwd: f.cwd, agentPreset: 'fixture' }]);
+});
 test('concurrency, base resolution, marker, brief, completion and queue scheduling', async (t) => {
     const f = await fixture(t);
     await f.tasks.setEnabled('root', true);

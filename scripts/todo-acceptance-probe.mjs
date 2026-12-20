@@ -4,6 +4,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { intake, requestDecision } from '../lib/workspace-goals.mjs';
 import { readTodos } from '../lib/todo-lifecycle.mjs';
+import { attachWorkerSession } from '../lib/session-links.mjs';
 export const name = 'pstack-todo-acceptance-probe';
 export const inject = ['agents', 'agentPresets', 'tools', 'webServer', 'workspaceRegistry'];
 export function apply(ctx) {
@@ -68,6 +69,9 @@ export function apply(ctx) {
                     const workspace = await ctx.workspaceRegistry.create(cwd, 'PSTACK sidebar');
                     await workspace.attachSession(parent);
                     const child = await create('PSTACK sidebar worker');
+                    await attachWorkerSession(ctx.get('workspaceRegistry'), parent, child, cwd);
+                    if (!workspace.sessionIds.includes(child))
+                        throw new Error('Worker missing from native parent workspace');
                     await writeFile(join(dir, child + '.json'), JSON.stringify({
                         sessionId: child, coordinatorSessionId: parent, taskId: 'task-1', cwd, writeScopes: []
                     }));

@@ -1,4 +1,6 @@
 import { stageUsage } from './stage-limits.mjs'
+import { attachWorkerSession } from './session-links.mjs'
+import type { WorkspaceServices } from './workspace-services.mjs'
 import { hasReportEvidence, validatePartial } from './workspace-checks.mjs'
 import { reportOnly, goalBrief } from './workspace-goals.mjs'
 import { projectFingerprint } from './project-checks.mjs'
@@ -17,6 +19,7 @@ const workerInstructions = fileURLToPath(new URL('../assets/worker.md', import.m
 
 interface LifecycleOptions {
   controller(): Controller
+  workspaceRegistry(): WorkspaceServices['workspaceRegistry']
   sessions(): { get?(id: string): Session | undefined } | undefined
   runtime: {
     taskId?(session: Session): string | undefined
@@ -108,7 +111,7 @@ Allowed module paths: ${JSON.stringify(task.writeScopes)}. Inspect existing work
 Test the module, reconcile todo_write, log decisions in ${task.auditLog}. Run configured pstack_verify then pstack_closeout last. Follow delivery recovery limits. First line PASS only for VERIFIED or VERIFIED_WITH_DEGRADATION, otherwise ISSUES or BLOCKED. Include evidence.`
 }
 
-export function createTaskLifecycle({ controller, sessions, runtime, shutdown, bounded, stateOf, isEnabledNow,
+export function createTaskLifecycle({ controller, workspaceRegistry, sessions, runtime, shutdown, bounded, stateOf, isEnabledNow,
   prepareWorker, locked, save, resources, trees, load, excluded, warn }: LifecycleOptions) {
   // Roots whose turn was aborted are marked synchronously, before the cascade
   // waits for the coordinator lock, so an in-flight refresh can never dispatch
@@ -320,6 +323,7 @@ export function createTaskLifecycle({ controller, sessions, runtime, shutdown, b
           if (stopped()) return cancelTask(tree, task, true)
           await save(tree)
         })
+        await attachWorkerSession(workspaceRegistry(), id, created.sessionId, tree.cwd)
       }
       if (stopped()) return
       const environment = await prepareWorker(tree, task, stopped)

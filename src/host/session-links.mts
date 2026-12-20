@@ -1,7 +1,17 @@
-import { lstat, open, readdir } from 'node:fs/promises'
+import { lstat, open, readdir, realpath } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { isRecord, isSessionId } from '../shared/contracts.mjs'
+import type { WorkspaceServices } from './workspace-services.mjs'
+
+// Keep the worker's exact cwd for task markers, even when the native
+// workspace stores a canonical path. A different worktree cannot join it.
+export async function attachWorkerSession(registry: WorkspaceServices['workspaceRegistry'],
+  parentId: string, childId: string, cwd: string) {
+  const workspace = registry?.list().find(item => item.sessionIds.includes(parentId))
+  if (!workspace || (workspace.path !== cwd && workspace.path !== await realpath(cwd))) return
+  await workspace.attachSession(childId)
+}
 
 // Use the host catalog, including unloaded sessions. Never accept a path
 // from the browser or load a conversation just to resolve its parent.

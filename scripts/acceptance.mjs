@@ -413,7 +413,7 @@ try {
     const childRow = `[data-row-key="session:${branch.child}"]`;
     const arrow = `document.querySelector('${parentRow} .pstack-branch')`;
     await until(() => evaluate(`${arrow}?.getAttribute('aria-expanded') === 'false'`));
-    assert.equal(await evaluate(`document.querySelector('${childRow}')?.getBoundingClientRect().height ?? 0`), 0);
+    await until(() => evaluate(`document.querySelector('${childRow}[data-pstack-nested]')?.getBoundingClientRect().height === 0`));
     await evaluate(`${arrow}.click()`);
     const nested = `document.querySelector('${parentRow} + .pstack-children .pstack-child')`;
     await until(() => evaluate(`${nested}?.innerText === 'PSTACK sidebar worker'`));

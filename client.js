@@ -107,12 +107,12 @@ var pstack = (() => {
   background:none; border:0; color:inherit; cursor:pointer; font:inherit; padding:0;
   display:flex; align-items:center; border-radius:var(--dsw-radius-md, 6px);
 }
-[data-row-key^="session:"]:has(> .pstack-branch) > span:first-child:empty { width:0 }
+[data-row-key^="session:"]:has(> .pstack-branch) > span:first-child:is(:empty, :has(> [data-slot="sidebar.session.row.leading"])):not(:has([data-slot-item]:not(:empty))) { width:0 }
 .pstack-branch { order:-1; flex:none; justify-content:center; width:20px; height:24px; margin-inline-start:-4px }
 .pstack-branch:hover, .pstack-child:hover { background:var(--dsw-alias-fill-tertiary, #8882) }
 .pstack-branch[aria-expanded=true] svg { transform:rotate(90deg) }
-.pstack-children { margin:2px 6px 4px calc(var(--dsh-workspace-indent, 0px) + 50px); border-inline-start:1px solid var(--dsw-alias-border-l1, #8884); padding-inline-start:6px }
-.pstack-child { width:100%; height:30px; font-size:13px; padding:0 8px; gap:7px; color:var(--dsw-alias-label-secondary, inherit) }
+.pstack-children { margin:0 6px 2px calc(var(--dsh-workspace-indent, 0px) + 34px); border-inline-start:1px solid var(--dsw-alias-border-l1, #8884); padding-inline-start:6px }
+.pstack-child { width:100%; height:26px; font-size:13px; padding:0 8px; gap:7px; color:var(--dsw-alias-label-secondary, inherit) }
 .pstack-child[aria-current=true] { background:var(--dsw-alias-fill-secondary, #8883); color:var(--dsw-alias-label-primary, inherit) }
 .pstack-child span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
 .pstack-child i { flex:none; width:6px; height:6px; background:var(--dsw-alias-accent-primary, #548de5); border-radius:50% }
