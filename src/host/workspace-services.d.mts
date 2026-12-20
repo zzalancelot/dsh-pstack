@@ -84,6 +84,7 @@ export interface WorkspaceRuntime {
   attachWorkspaceTasks?(service: import("./runtime-services.mjs").Work): void
 }
 export interface WorkspaceSettings {
+  aliases?: readonly string[]
   taskConcurrency: number
   defaultTaskMode: string
   workerPermissions?: string

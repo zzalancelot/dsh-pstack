@@ -4199,6 +4199,33 @@ test('Full command failures survive set +e, prefixed statuses and successful log
   assert.deepEqual(check.failures.map((c: Fixture) => c.exitCode), [1, 1, 255])
 })
 
+test('Full blocked acceptance keeps passing checks and can identify the reviewed worker evidence without borrowing its proof', async t => {
+  const f = await fullFixture(t)
+  const task = await f.start('research', { taskType: 'research', criteria: ['project', 'proposals'] })
+  const session = f.agents.get(task.sessionId).session
+  const seq = session.events.length
+  session.events.push({ type: 'tool/call', seq, data: { name: 'read', callId: 'read', arguments: '{"path":"package.json"}' } },
+    { type: 'tool/result', seq: seq + 1, data: { message: { toolCallId: 'read', content: [{ type: 'text', text: '1: package' }] } } })
+  await f.finish(task)
+  const review = await f.started((await f.view()).goals[0].tasks.at(-1))
+  const check = await f.check(review)
+  const report = { action: 'report', verdict: 'BLOCKED', evidence: 'missing proposals',
+    coverage: { C1: 'worker ev-' + (seq + 1), C2: 'missing text' } }
+  await assert.rejects(f.work(review, { ...report, verdict: 'PASS' }), /unknown evidence ev-/)
+  await assert.rejects(f.work(review, { ...report, coverage: { ...report.coverage, C1: 'ev-999' } }), /unknown evidence ev-999/)
+  await f.work(review, { ...report, stages: [
+    { name: 'project', verdict: 'PASS', evidence: 'checked', checkId: check.id },
+    { name: 'proposals', verdict: 'BLOCKED', evidence: 'missing text' },
+  ] })
+  f.stop(review); await f.sync()
+  const stored = JSON.parse(await readFile(join(f.cwd, '.pstack/workspace-tasks/root.json'), 'utf8'))
+  const result = stored.tasks.at(-1)
+  assert.equal(result.report.verdict, 'BLOCKED')
+  assert.equal(result.report.coverageById.C1, report.coverage.C1)
+  assert.equal(result.report.stages[0].verdict, 'PASS')
+  assert.equal(stored.goals[0].status, 'failed')
+})
+
 test('Full blocked acceptance retries in place and respects a later host restriction on repair', async t => {
   const f = await fullFixture(t), task = await f.start('retry review')
   const session = f.agents.get(task.sessionId).session
@@ -4948,6 +4975,72 @@ test('Full L1 stops after the configured remap allowance and never promotes the 
   assert.equal(goal.tasks[0].report, undefined)
   assert.equal(goal.tasks[0].rejectedReports.length, 2)
   assert.equal((await f.tasks.output(f.root, { taskId: task.id })).verified, false)
+})
+
+test('Full clarifies bare product ideas and keeps an answered plan request in the parent', async t => {
+  const f = await fullFixture(t)
+  const { session } = f.root
+  const full = f.tasks.full
+  const message = { source: { kind: 'user' }, content: [{ type: 'text', text: '/pstack 我想做一个APP' }] }
+  const listed = () => f.definitions.get('pstack_task_create').options.when({ agent: f.root })
+  let allowed: string[] = []
+  f.root.ctx = { get: () => ({ restrict({ allow }: Fixture) { allowed = allow; return () => { allowed = [] } } }) }
+  session.active = false
+  f.ctx.hooks.get('agent/inbox/claimed')({ agent: f.root, message })
+  assert.ok(allowed.includes('ask_user_question'))
+  assert.ok(!allowed.includes('bash') && !allowed.includes('read'))
+  assert.match(required(full.notice(f.root, [message])), /ask_user_question/)
+  assert.equal(listed(), false)
+  session.active = true
+  assert.equal(full.denial({ agent: f.root, name: 'ask_user_question' }, session), undefined)
+  await assert.rejects(f.dispatch('inspect repository'), /unavailable during this phase/)
+  full.observeIntake(session, { type: 'tool/call', data: { name: 'ask_user_question', callId: 'q' } })
+  const answers = [{ id: 'app_type', selected: ['还没定，帮我推荐'] },
+    { id: 'platform', selected: ['双端（Flutter / React Native）'] }, { id: 'deliverable', custom: '计划单' }]
+  full.observeIntake(session, { type: 'tool/result', data: { message: {
+    toolCallId: 'q', content: [{ type: 'text', text: JSON.stringify({ answers }) }] } } })
+  assert.match(required(full.notice(f.root, [])), /plan directly in chat/)
+  assert.equal(listed(), false)
+  assert.equal((await f.view()).goals.length, 0)
+  full.observeIntake(session, { type: 'turn/end' })
+  assert.deepEqual(allowed, [])
+  assert.equal(listed(), true)
+})
+
+test('Full previews implementation tools for a configured entry and unlocks them after clarification', async t => {
+  const f = await fullFixture(t)
+  f.settings.aliases = ['work']
+  const tasks = f.make()
+  const { session } = f.root
+  const listed = () => f.definitions.get('pstack_task_create').options.when({ agent: f.root })
+  const claim = (text: string) => f.ctx.hooks.get('agent/inbox/claimed')({ agent: f.root,
+    message: { source: { kind: 'user' }, content: [{ type: 'text', text }] } })
+  session.active = false
+  claim('/work 修复登录按钮的崩溃并运行测试')
+  assert.equal(listed(), true)
+  await assert.rejects(f.dispatch('before activation'), /Task tools require/)
+  claim('/pstack-off')
+  assert.equal(listed(), false)
+  claim('/pstack 我想做一个 APP')
+  session.active = true
+  const reply = (toolCallId: string, isError = false) => tasks.full.observeIntake(session, { type: 'tool/result',
+    data: { message: { toolCallId, isError, content: [{ type: 'text', text: '{"answers":[{"selected":["实现离线记账"]}]}' }] } } })
+  tasks.full.observeIntake(session, { type: 'tool/call', data: { name: 'ask_user_question', callId: 'q' } })
+  reply('other')
+  assert.equal(listed(), false)
+  reply('q', true)
+  assert.equal(listed(), false)
+  tasks.full.observeIntake(session, { type: 'tool/call', data: { name: 'ask_user_question', callId: 'q2' } })
+  reply('q2')
+  assert.equal(listed(), true)
+  claim('请给我一份开发计划')
+  assert.equal(listed(), false)
+  claim('我想做一个APP，给我一份计划单')
+  assert.equal(listed(), false)
+  claim('不要创建子任务，先和我讨论产品方向')
+  assert.equal(listed(), false)
+  claim('先制定计划，再实现离线记账')
+  assert.equal(listed(), true)
 })
 
 test('Full direct /pstack dispatch masks tools before activation without granting execution rights', async t => {

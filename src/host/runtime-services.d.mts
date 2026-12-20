@@ -38,6 +38,7 @@ export interface Work extends CloseoutWorkspace {
   assignment(session: Session): Job | null
   visible(agent: Agent, listing?: boolean): boolean
   full?: {
+    preview?(session: Session): boolean
     summaryTaskId?(sessionId: string, rpcId: string): string | undefined
     notice(agent: Agent, messages: Message[]): string | undefined
     denial(exec: Execution, owner?: Session): string | undefined

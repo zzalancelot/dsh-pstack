@@ -410,8 +410,8 @@ export function registerSessionRuntime(ctx: RuntimeContext, settings: Settings, 
       const sources = decision.messages.map(message => message.source)
       const entering = sources.some(source => source?.kind === 'skill-invocation' && ['pstack', ...settings.aliases].includes(source.name))
       const exiting = sources.some(source => source?.kind === 'skill-invocation' && source.name === 'pstack-off')
-      if (exiting || (!entering && !active(payload.agent))) return decision
       const session = payload.agent.session
+      if (exiting || (!entering && !active(payload.agent) && !workspaceTasks?.full?.preview?.(session))) return decision
       if (!entering && !sources.some(source => source?.kind === 'user')) return decision
       await archive(payload)
       const intake = workspaceTasks?.full?.notice(payload.agent, decision.messages)
