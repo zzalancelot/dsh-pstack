@@ -86,6 +86,7 @@ interface TitleSnapshot {
 }
 export interface ReadOptions {
   sessionQuery: {
+    listSessions?(): Promise<readonly unknown[]>
     traceSession(id: string, signal?: AbortSignal): Promise<Trace>
     readTitleSnapshot?(id: string, signal?: AbortSignal): Promise<TitleSnapshot>
     observeSession(

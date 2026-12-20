@@ -263,11 +263,11 @@ try {
   assert.equal(ended.todos.filter((item: Fixture) => item.status === 'pending').length, 8)
   // The sidebar may paint an empty tree before its groups. Wait for the
   // requested row or its group, without collapsing an already visible row.
-  const openFixture = async (title: string) => {
+  const openFixture = async (title: string, groupTitle = '未分组') => {
     const previous = await evaluate('performance.timeOrigin')
     await targetPage.call('Page.reload')
     const leaf = (text: string) => `[...document.querySelectorAll('*')].find(e=>!e.children.length && e.textContent===${JSON.stringify(text)})`
-    const row = leaf(title), group = leaf('未分组')
+    const row = leaf(title), group = leaf(groupTitle)
     await until(() => evaluate(`performance.timeOrigin !== ${previous} && !!(${row} || ${group})`))
     await evaluate(`(()=>{const group=${group}; if (!(${row}) && group?.closest('[aria-expanded]')?.getAttribute('aria-expanded') !== 'true') group?.click();return true})()`)
     await until(() => evaluate(`!!(${row})`))
@@ -401,6 +401,21 @@ try {
   const native = await run(executable, ['--test', 'scripts/delegation.test.mjs', 'scripts/task-scope.test.mjs', 'scripts/todo-lifecycle.test.mjs'], { cwd: root, env, timeout: 30000 })
   await writeFile(join(output, 'native-pipeline.log'), native.stdout + native.stderr)
   record('Installed native pipeline verifies binding, quota, human confirmation and task exit with deterministic children')
+  const branch = await todoAction('sidebar')
+  await openFixture('PSTACK sidebar parent', 'PSTACK sidebar')
+  const parentRow = `[data-row-key="session:${branch.parent}"]`
+  const childRow = `[data-row-key="session:${branch.child}"]`
+  const arrow = `document.querySelector('${parentRow} .pstack-branch')`
+  await until(() => evaluate(`${arrow}?.getAttribute('aria-expanded') === 'false'`))
+  assert.equal(await evaluate(`document.querySelector('${childRow}')?.getBoundingClientRect().height ?? 0`), 0)
+  await evaluate(`${arrow}.click()`)
+  const nested = `document.querySelector('${parentRow} + .pstack-children .pstack-child')`
+  await until(() => evaluate(`${nested}?.innerText === 'PSTACK sidebar worker'`))
+  await evaluate(`${nested}.click()`)
+  await until(() => evaluate(`${nested}?.getAttribute('aria-current') === 'true'`))
+  await evaluate(`${arrow}.click()`)
+  await until(() => evaluate(`!${nested}`))
+  record('Worker is hidden at top level and opens from a collapsed parent branch')
   report.status = 'PASS'
 } catch (error) {
   report.status = 'FAIL'

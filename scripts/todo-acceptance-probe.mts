@@ -7,7 +7,7 @@ import { intake, requestDecision } from '../lib/workspace-goals.mjs'
 import { readTodos } from '../lib/todo-lifecycle.mjs'
 
 export const name = 'pstack-todo-acceptance-probe'
-export const inject = ['agents', 'agentPresets', 'tools', 'webServer']
+export const inject = ['agents', 'agentPresets', 'tools', 'webServer', 'workspaceRegistry']
 export function apply(ctx: Fixture) {
   const home = process.env.PSTACK_ACCEPTANCE_HOME
   if (!home || home !== process.env.DSH_HOME) throw new Error('Todo probe requires isolated DSH_HOME')
@@ -40,6 +40,33 @@ export function apply(ctx: Fixture) {
       try {
         let body = ''; for await (const chunk of req) body += chunk
         const { action } = JSON.parse(body)
+        if (action === 'sidebar') {
+          const cwd = join(home, 'sidebar-workspace')
+          const dir = join(cwd, '.pstack', 'task-sessions')
+          await mkdir(dir, { recursive: true })
+          const create = async (title: string) => {
+            const sessionId = randomUUID()
+            const fixture = await ctx.agents.create({ sessionId, meta: { cwd },
+              setup: async (agentCtx: Fixture) => { await ctx.agentPresets.mount(agentCtx) } })
+            children.push(fixture)
+            const session = fixture.agent.session
+            session.append('turn/start', { turn: 1 })
+            session.append('user/message', { id: randomUUID(), role: 'user', source: { kind: 'user' },
+              content: [{ type: 'text', text: title }] }, { surfaceOp: 'append' })
+            session.append('session/title', { title, messageSeqs: [], source: { kind: 'user' } })
+            session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+            return sessionId
+          }
+          const parent = await create('PSTACK sidebar parent')
+          const workspace = await ctx.workspaceRegistry.create(cwd, 'PSTACK sidebar')
+          await workspace.attachSession(parent)
+          const child = await create('PSTACK sidebar worker')
+          await writeFile(join(dir, child + '.json'), JSON.stringify({
+            sessionId: child, coordinatorSessionId: parent, taskId: 'task-1', cwd, writeScopes: [] }))
+          res.writeHead(200, { 'content-type': 'application/json' })
+          res.end(JSON.stringify({ parent, child }))
+          return
+        }
         const running = action === 'running-full'
         const restore = action === 'restore-full' || running
         if (action === 'create' || restore) {

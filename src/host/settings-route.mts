@@ -14,6 +14,7 @@ import { isAbsolute } from 'node:path'
 import { checkCli, supportsIndependentReview, createCliCheckCache } from './cli-health.mjs'
 import { collectConversationUsage } from './session-usage.mjs'
 import { recommendConfiguration } from './recommend-config.mjs'
+import { sessionLinks } from './session-links.mjs'
 import { readRunLedger } from './run-ledger.mjs'
 import { listProjectActions, runProjectAction, resolveSession } from './project-actions.mjs'
 
@@ -78,6 +79,14 @@ export function registerConfigRoute(ctx: SettingsContext, settings: Settings, co
     }
 
     const sub = url.pathname.startsWith(`/api${ROUTE}`) ? url.pathname.slice(4) : url.pathname
+    if (sub === `${ROUTE}/session-links`) {
+      if (req.method !== 'GET') return send(405, { ok: false })
+      const query = ctx.get('sessionQuery')
+      if (!query?.listSessions) return send(503, { ok: false })
+      try { send(200, { ok: true, links: await sessionLinks(await query.listSessions()) }) }
+      catch { send(503, { ok: false }) }
+      return
+    }
     if (sub === `${ROUTE}/cli-check`) {
       if (req.method !== 'POST') { send(405, { ok: false, reason: 'method not allowed' }); return }
       let body

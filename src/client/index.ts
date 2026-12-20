@@ -1,3 +1,4 @@
+import { sessionTree, type Catalog, type Workspaces } from './session-tree'
 import type { Pending } from './approval'
 import { SettingsCard } from './settings'
 import { RunLedger } from './ledger'
@@ -26,6 +27,8 @@ interface Slot {
   select?(input: { pendingInteraction?: Pending }): unknown
 }
 interface Context {
+  get?(key: 'sessions'): Catalog | undefined
+  get?(key: 'workspaces'): Workspaces | undefined
   get?(key: 'uiWorkspace'): { openSession(id: string): void } | undefined
   get?(key: 'uiConversation'): { events?: { register(node: typeof collaborationNode): () => void } } | undefined
   slots: {
@@ -79,6 +82,14 @@ export function apply(ctx: Context) {
       return false
     }
   }
+
+  ctx.inject?.(['sessions', 'workspaces', 'uiWorkspace'], scope => {
+    const sessions = scope.get?.('sessions'), workspaces = scope.get?.('workspaces'), workspace = scope.get?.('uiWorkspace')
+    if (!sessions?.list || !workspaces?.list || !workspace) return
+    const tree = sessionTree(sessions, workspaces, id => workspace.openSession(id))
+    const slot = 'sidebar.session.row.trailing'
+    if (seat(slot, { name: slot, id: 'pstack-session-tree', order: 5 }, tree.SessionBranch, scope)) scope.effect(tree.install)
+  })
 
   // The host addresses configuration by the installed package name.
   // Keep the prior keys as aliases for existing unscoped profile rows.

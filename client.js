@@ -49,6 +49,19 @@ var pstack = (() => {
     revisions: 2
   });
 
+  // src/client/host.ts
+  var React = hostRequire("react");
+  var h = React.createElement;
+  var { Modal, Button } = hostRequire("@deepseek-ai/dsh-client-ui-primitives/client");
+  var ReactDOM = (() => {
+    try {
+      return hostRequire("react-dom");
+    } catch {
+      return null;
+    }
+  })();
+  var ROUTE = API_BASE + "/config";
+
   // src/client/http.ts
   async function responseBody(response) {
     const value = await response.json().catch(() => null);
@@ -85,18 +98,180 @@ var pstack = (() => {
     }
   }
 
-  // src/client/host.ts
-  var React = hostRequire("react");
-  var h = React.createElement;
-  var { Modal, Button } = hostRequire("@deepseek-ai/dsh-client-ui-primitives/client");
-  var ReactDOM = (() => {
-    try {
-      return hostRequire("react-dom");
-    } catch {
-      return null;
+  // src/client/session-tree.tsx
+  var hideEmptyGroup = '[data-sidebar-list-area] div:has(> [data-row-key="workspace:"]) { display:none !important }';
+  var css = `
+[data-row-key^="session:"][data-pstack-nested] { display:none !important }
+[data-sidebar-list-area] div:has(> [data-row-key="workspace:"]):has(> [data-row-key^="session:"][data-pstack-nested]):not(:has(> [data-row-key^="session:"]:not([data-pstack-nested]), > [data-row-key^="overflow:"])) { display:none }
+.pstack-branch, .pstack-child {
+  background:none; border:0; color:inherit; cursor:pointer; font:inherit; padding:0;
+  display:flex; align-items:center; border-radius:var(--dsw-radius-md, 6px);
+}
+[data-row-key^="session:"]:has(> .pstack-branch) > span:first-child:empty { width:0 }
+.pstack-branch { order:-1; flex:none; justify-content:center; width:20px; height:24px; margin-inline-start:-4px }
+.pstack-branch:hover, .pstack-child:hover { background:var(--dsw-alias-fill-tertiary, #8882) }
+.pstack-branch[aria-expanded=true] svg { transform:rotate(90deg) }
+.pstack-children { margin:2px 6px 4px calc(var(--dsh-workspace-indent, 0px) + 50px); border-inline-start:1px solid var(--dsw-alias-border-l1, #8884); padding-inline-start:6px }
+.pstack-child { width:100%; height:30px; font-size:13px; padding:0 8px; gap:7px; color:var(--dsw-alias-label-secondary, inherit) }
+.pstack-child[aria-current=true] { background:var(--dsw-alias-fill-secondary, #8883); color:var(--dsw-alias-label-primary, inherit) }
+.pstack-child span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+.pstack-child i { flex:none; width:6px; height:6px; background:var(--dsw-alias-accent-primary, #548de5); border-radius:50% }
+`;
+  function sessionTree(catalog, workspaces, open) {
+    const listeners = /* @__PURE__ */ new Set();
+    const expanded = /* @__PURE__ */ new Set();
+    const style = document.createElement("style");
+    let links = [];
+    let rows2 = /* @__PURE__ */ new Map();
+    let members = /* @__PURE__ */ new Set();
+    let timer;
+    let request;
+    function publish() {
+      const { ids, byId } = catalog.list.getSnapshot();
+      const { items, archivedSessionIds } = workspaces.list.getSnapshot();
+      const archived = new Set(archivedSessionIds);
+      const next = /* @__PURE__ */ new Map();
+      for (const { sessionId, parentSessionId } of links) {
+        const row = byId[sessionId], parent = byId[parentSessionId];
+        if (!row || row.blank || !parent || parent.blank || archived.has(sessionId) || archived.has(parentSessionId)) continue;
+        const children = next.get(parentSessionId) ?? [];
+        if (children === "child") continue;
+        children.push(row);
+        next.set(parentSessionId, children);
+        next.set(sessionId, "child");
+      }
+      const grouped = new Set(items.flatMap((item) => item.sessionIds));
+      const loose = ids.filter((id) => {
+        const row = byId[id];
+        return row && !grouped.has(id) && row.origin !== "subagent" && row.origin !== "side" && (!row.blank || row.retainedBy?.mainView);
+      });
+      const hide = loose.length > 0 && loose.every((id) => next.get(id) === "child");
+      const rules = hide ? css + hideEmptyGroup : css;
+      if (style.textContent !== rules) style.textContent = rules;
+      rows2 = next;
+      for (const notify of listeners) notify();
     }
-  })();
-  var ROUTE = API_BASE + "/config";
+    async function refresh() {
+      request?.abort();
+      const controller = request = new AbortController();
+      try {
+        const { data } = await fetchBody(API_BASE + "/session-links", { signal: controller.signal, cache: "no-store" }, 1e4);
+        if (controller.signal.aborted || !data.ok || !Array.isArray(data.links)) return;
+        links = data.links.filter((link) => isRecord(link) && isSessionId(link.sessionId) && isSessionId(link.parentSessionId) && link.sessionId !== link.parentSessionId);
+        publish();
+      } catch {
+      }
+    }
+    function update() {
+      const { ids, byId } = catalog.list.getSnapshot();
+      const idsNow = ids.filter((id) => !byId[id]?.blank);
+      if (idsNow.length !== members.size || idsNow.some((id) => !members.has(id))) {
+        members = new Set(idsNow);
+        clearTimeout(timer);
+        timer = setTimeout(refresh, 100);
+      }
+      publish();
+    }
+    function install() {
+      style.textContent = css;
+      document.head.appendChild(style);
+      const unsubscribe = catalog.list.subscribe(update);
+      const stop = workspaces.list.subscribe(publish);
+      update();
+      return () => {
+        clearTimeout(timer);
+        request?.abort();
+        unsubscribe();
+        stop();
+        style.remove();
+      };
+    }
+    const subscribe = (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    };
+    function SessionBranch({ sessionId }) {
+      const entry = React.useSyncExternalStore(subscribe, () => rows2.get(sessionId));
+      const marker = React.useRef(null);
+      const [row, setRow] = React.useState(null);
+      const [group, setGroup] = React.useState(null);
+      const [shown, setShown] = React.useState(() => expanded.has(sessionId));
+      const parent = Array.isArray(entry);
+      React.useLayoutEffect(() => {
+        const element = marker.current?.closest("[data-row-key]");
+        if (!element || element.dataset.rowKey !== "session:" + sessionId) return;
+        if (entry === "child") {
+          element.dataset.pstackNested = "";
+          return () => {
+            delete element.dataset.pstackNested;
+          };
+        }
+        setRow(element);
+        return () => setRow(null);
+      }, [parent, entry === "child", sessionId]);
+      React.useLayoutEffect(() => {
+        if (!parent || !shown || !row?.parentElement) return;
+        const container = document.createElement("div");
+        container.className = "pstack-children";
+        container.role = "group";
+        container.id = "pstack-children-" + sessionId;
+        const place = () => {
+          if (row.parentElement && row.nextSibling !== container) row.after(container);
+        };
+        place();
+        const observer = new MutationObserver(place);
+        observer.observe(row.parentElement, { childList: true });
+        setGroup(container);
+        return () => {
+          observer.disconnect();
+          container.remove();
+          setGroup(null);
+        };
+      }, [parent, row, shown, sessionId]);
+      if (!entry || !ReactDOM?.createPortal) return null;
+      if (entry === "child") return /* @__PURE__ */ React.createElement("span", { hidden: true, ref: marker });
+      const label = (shown ? "收起" : "展开") + entry.length + " 个子会话";
+      return /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("span", { hidden: true, ref: marker }), row && ReactDOM.createPortal(
+        /* @__PURE__ */ React.createElement(
+          "button",
+          {
+            type: "button",
+            className: "pstack-branch",
+            "aria-expanded": shown,
+            "aria-label": label,
+            "aria-controls": group?.id,
+            title: label,
+            onClick: (e) => {
+              e.stopPropagation();
+              if (shown) expanded.delete(sessionId);
+              else expanded.add(sessionId);
+              setShown(!shown);
+            }
+          },
+          /* @__PURE__ */ React.createElement("svg", { width: "14", height: "14", viewBox: "0 0 16 16", "aria-hidden": "true" }, /* @__PURE__ */ React.createElement("path", { d: "m6 3 5 5-5 5", fill: "none", stroke: "currentColor", strokeWidth: "1.6", strokeLinecap: "round", strokeLinejoin: "round" }))
+        ),
+        row
+      ), shown && group && ReactDOM.createPortal(entry.map((child) => /* @__PURE__ */ React.createElement(
+        "button",
+        {
+          key: child.id,
+          type: "button",
+          className: "pstack-child",
+          title: child.displayTitle,
+          "aria-current": !!child.retainedBy?.mainView,
+          onClick: (e) => {
+            e.stopPropagation();
+            open(child.id);
+          }
+        },
+        child.running && /* @__PURE__ */ React.createElement("i", { "aria-label": "执行中" }),
+        /* @__PURE__ */ React.createElement("span", null, child.displayTitle || child.id)
+      )), group));
+    }
+    return { install, SessionBranch };
+  }
 
   // src/client/styles.ts
   var S = {
@@ -4973,6 +5148,13 @@ ${result.stderr}`].filter(Boolean).join("\n") || "（无输出）"
         return false;
       }
     };
+    ctx.inject?.(["sessions", "workspaces", "uiWorkspace"], (scope) => {
+      const sessions = scope.get?.("sessions"), workspaces = scope.get?.("workspaces"), workspace2 = scope.get?.("uiWorkspace");
+      if (!sessions?.list || !workspaces?.list || !workspace2) return;
+      const tree = sessionTree(sessions, workspaces, (id) => workspace2.openSession(id));
+      const slot = "sidebar.session.row.trailing";
+      if (seat(slot, { name: slot, id: "pstack-session-tree", order: 5 }, tree.SessionBranch, scope)) scope.effect(tree.install);
+    });
     for (const bundle of ["ds-harness-pstack", "@zzalancelot/dsh-pstack", "dsh-pstack"]) {
       seat(
         "plugins.row.config",
