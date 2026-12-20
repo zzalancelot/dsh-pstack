@@ -186,6 +186,7 @@ export interface Approval {
 }
 export interface Goal {
   id: string
+  deliverable?: 'clickable-prototype'
   title: string
   taskType: TaskType
   revision: number

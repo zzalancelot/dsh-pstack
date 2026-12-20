@@ -5007,6 +5007,65 @@ test('Full clarifies bare product ideas and keeps an answered plan request in th
   assert.equal(listed(), true)
 })
 
+test('Full keeps app ideation in the parent until the user chooses a clickable prototype', async t => {
+  const f = await fullFixture(t)
+  const full = f.tasks.full, session = f.root.session
+  const listed = () => f.definitions.get('pstack_task_create').options.when({ agent: f.root })
+  const question = (callId: string, answers: object[], isError = false) => {
+    full.observeIntake(session, { type: 'tool/call', data: { name: 'ask_user_question', callId } })
+    full.observeIntake(session, { type: 'tool/result', data: { message: { toolCallId: callId,
+      isError, content: [{ type: 'text', text: JSON.stringify({ answers }) }] } } })
+  }
+  full.notice(f.root, [{ source: { kind: 'user' }, content: [{ type: 'text', text: '/pstack 我想做一个APP' }] }])
+  question('q1', [{ id: 'purpose', selected: ['还没想好，先帮我选题'] },
+    { id: 'platform', selected: ['iOS 和 Android 双端'] }, { id: 'scope', selected: ['先出可点击原型'] }])
+  assert.match(required(full.takeFollowup(session)), /four distinct.*product_direction/)
+  assert.equal(full.takeFollowup(session), undefined)
+  assert.equal(listed(), false)
+  const options = ['同桌 7 天','借个','票袋','药箱'].map(label => ({ label }))
+  const ask = (choices: object[]) => full.denial({ agent: f.root, name: 'ask_user_question',
+    arguments: { questions: [{ id: 'product_direction', options: choices }] } }, session)
+  assert.equal(ask(options), undefined)
+  assert.match(required(ask(options.slice(1))), /four distinct/)
+  assert.match(required(full.denial({ agent: f.root, name: 'pstack_task_create' }, session)), /product_direction/)
+  await assert.rejects(f.dispatch('为跨端 App 首版提出可原型化选题', { taskType: 'research' }), /unavailable during this phase/)
+  question('other', [{ id: 'platform', selected: ['Android'] }])
+  question('skip', [{ id: 'product_direction', selected: [] }])
+  question('cancelled', [{ id: 'product_direction', selected: ['票袋'] }], true)
+  question('again', [{ id: 'product_direction', custom: '换一批' }])
+  assert.equal(listed(), false)
+  assert.equal((await f.view()).goals.length, 0)
+  assert.equal(f.calls.length, 0)
+  question('platform-only', [{ id: 'platform', selected: ['iOS 和 Android 双端'] }])
+  assert.equal(listed(), false)
+  question('q2', [{ id: 'product_direction', selected: ['同桌 7 天'] }])
+  assert.match(required(full.takeFollowup(session)), /clickable prototype/)
+  assert.equal(listed(), true)
+  await assert.rejects(f.dispatch('产品市场调研', { taskType: 'research' }), /development task/)
+  const task = await f.start('创建契约、邀请搭子、打卡和结算', { taskType: 'development', criteria: ['验证增长实验'] })
+  const data = JSON.parse(await readFile(join(f.cwd, '.pstack/workspace-tasks/root.json'), 'utf8'))
+  const goal = data.goals[0]
+  assert.equal(data.goals.length, 1)
+  assert.equal(data.tasks.length, 1)
+  assert.equal(goal.deliverable, 'clickable-prototype')
+  assert.equal(goal.taskType, 'development')
+  assert.match(goal.objective, /同桌 7 天.*iOS 和 Android 双端/)
+  assert.match(goal.criteria.join(''), /主要页面.*可点击.*核心流程/)
+  assert.doesNotMatch(goal.criteria.join(''), /增长实验/)
+  await f.plan(task, 'src')
+  await f.finish(task)
+  const review = await f.started((await f.view()).goals[0].tasks.at(-1))
+  assert.equal(review.role, 'acceptance')
+  const context = await f.tasks.reviewContext(f.agents.get(review.sessionId).session, [], review.id)
+  assert.deepEqual(context?.prototypeCriteria, goal.criteria)
+  const { assignmentEvidence, withAssignmentEvidence } = await import('../lib/review-evidence.mjs')
+  const evidence = withAssignmentEvidence(assignmentEvidence(required(context), [], 'current'), '', {})
+  assert.match(evidence, /Product experiments.*outside this scope/)
+  assert.match(evidence, /同桌 7 天.*iOS 和 Android 双端/)
+  full.observeIntake(session, { type: 'turn/end' })
+  assert.equal(full.takeFollowup(session), undefined)
+})
+
 test('Full previews implementation tools for a configured entry and unlocks them after clarification', async t => {
   const f = await fullFixture(t)
   f.settings.aliases = ['work']
