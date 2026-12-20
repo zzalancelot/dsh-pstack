@@ -1,6 +1,6 @@
 import { isRecord } from '../shared/contracts.mjs'
 import { responseBody, strings } from './http'
-import { BASE, React, h, errorMessage } from './host'
+import { BASE, React, errorMessage } from './host'
 import { S } from './styles'
 import { HOST_MODE } from './mode'
 
@@ -89,112 +89,113 @@ export function CapabilityPanel({ generation }: { generation: boolean }) {
   }
   const rows = inventory?.rows || []
   const counts = (kind: string) => rows.filter((r) => r.kind === kind).length
-  const card: React.CSSProperties = {
-    border: '1px solid var(--dsw-border-default, #8885)',
-    borderRadius: 8,
-    padding: 12,
-    marginTop: 8,
-    minWidth: 0,
-    width: '100%',
-    boxSizing: 'border-box',
-  }
+  const full = { gridColumn: '1 / -1', minWidth: 0 } as const
+  const note = { ...full, ...S.muted, overflowWrap: 'anywhere' } as const
   return (
-    <details style={card} onToggle={(e) => setOpen(e.currentTarget.open)}>
-      <summary style={{ cursor: 'pointer', fontWeight: 600 }}>子会话能力管理</summary>
-      <p style={S.muted}>
-        本机扫描不调用模型。策略只控制工具展示，不能授予权限。未接入 Full 执行规则的工具仅列入清单。
-      </p>
-      <button type="button" style={S.ghost} disabled={busy} onClick={() => inspect()}>
-        {busy ? '扫描中…' : '重新扫描'}
-      </button>
-      {error && <p role="alert">{error}</p>}
-      {inventory &&
-        h(
-          'div',
-          null,
-          <p role="status">
-            {'工具 ' +
-              counts('tool') +
-              ' · 技能 ' +
-              counts('skill') +
-              ' · 提示段 ' +
-              counts('prompt') +
-              ' · 新增或变化 ' +
-              inventory.changed +
-              ' · 移除 ' +
-              inventory.removed}
-          </p>,
-          inventory.isolation && (
-            <p role="status" style={{ ...S.muted, overflowWrap: 'anywhere' }}>
-              {inventory.isolation.status === 'filtered'
-                ? '最近一次额外过滤的工具 · '
-                : '最近一次隔离失败的工具 · '}
-              {inventory.isolation.tools.join('、')}
-            </p>
-          ),
-          ...inventory.warnings.map((w) => <p key={w}>{w}</p>),
-          ...Object.entries(inventory.policies).map(([category, mode]) => (
-            <label
-              key={category}
-              style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '5px 0' }}
-            >
-              {labels[category] + ' · ' + rows.filter((r) => r.kind === 'tool' && r.category === category).length}
-              <select value={mode} disabled={busy} onChange={(e) => inspect({ category, mode: e.target.value })}>
-                <option value="on-demand">按需申请</option>
-                <option value="automatic">授权后自动加载</option>
-                <option value="disabled">不加载</option>
-              </select>
-            </label>
-          )),
-          <p style={S.muted}>选择后自动保存，从下一次工具捕获开始生效。</p>,
-          <button type="button" style={S.ghost} onClick={() => setPreview(!preview)}>
-            {preview ? '收起启动提示词' : '查看启动提示词'}
-          </button>,
-          preview && (
-            <div>
-              <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
-                {inventory.firstInstruction + '\n\n' + inventory.continueInstruction}
-              </pre>
-              <p style={S.muted}>
-                {inventory.preview
-                  ? '最近首轮系统提示段（不含任务正文） ' +
-                    (inventory.preview.map((s) => s.name + ' (' + s.chars + ')').join('、') || '无')
-                  : '尚无本次运行的启动记录'}
-              </p>
-            </div>
-          ),
-          <input
-            type="search"
-            value={query}
-            placeholder="搜索名称、提供方、分类"
-            aria-label="搜索能力"
-            onChange={(e) => setQuery(e.target.value)}
-            style={{ width: '100%', boxSizing: 'border-box', margin: '10px 0' }}
-          />,
-          h(
-            'div',
-            { style: { maxHeight: 260, overflow: 'auto', overflowWrap: 'anywhere' } },
-            ...rows
-              .filter((r) =>
-                [r.name, r.category, r.provider].join(' ').toLowerCase().includes(query.toLowerCase()),
-              )
-              .map((r, i) => (
-                <div key={i} style={{ padding: '4px 0' }}>
-                  {r.name}
-                  <div style={S.muted}>
-                    {[
-                      { tool: '工具', skill: '技能', prompt: '提示段' }[r.kind],
-                      r.provider,
-                      r.category,
-                      r.chars + ' 字符',
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')}
-                  </div>
-                </div>
-              )),
-          ),
+    <details style={full} onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary>子会话能力管理</summary>
+      <div className="pstack-settings-grid" style={S.grid}>
+        <div style={S.intro}>
+          本机扫描不调用模型。策略只控制工具展示，不能授予权限。未接入 Full 执行规则的工具仅列入清单。
+        </div>
+        <div style={{ ...full, display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+          <span role="status" style={{ ...S.muted, marginRight: 'auto' }}>
+            {inventory &&
+              `工具 ${counts('tool')} · 技能 ${counts('skill')} · 提示段 ${counts('prompt')} · 新增或变化 ${inventory.changed} · 移除 ${inventory.removed}`}
+          </span>
+          <button type="button" style={S.ghost} disabled={busy} onClick={() => inspect()}>
+            {busy ? '扫描中…' : '重新扫描'}
+          </button>
+        </div>
+        {error && (
+          <div role="alert" style={{ ...note, color: 'var(--dsw-alias-state-error-primary)' }}>
+            {error}
+          </div>
         )}
+        {inventory && (
+          <>
+            {inventory.isolation && (
+              <div role="status" style={note}>
+                {inventory.isolation.status === 'filtered'
+                  ? '最近一次额外过滤的工具 · '
+                  : '最近一次隔离失败的工具 · '}
+                {inventory.isolation.tools.join('、')}
+              </div>
+            )}
+            {inventory.warnings.map((warning) => (
+              <div key={warning} style={{ ...full, overflowWrap: 'anywhere' }}>
+                {warning}
+              </div>
+            ))}
+            {Object.entries(inventory.policies).map(([category, mode]) => (
+              <label key={category} className="pstack-settings-grid" style={{ ...S.grid, ...full }}>
+                <span className="pstack-setting-label" style={S.name}>
+                  {labels[category] ?? category}
+                  <span style={S.muted}> · {rows.filter((r) => r.kind === 'tool' && r.category === category).length}</span>
+                </span>
+                <select
+                  style={{ ...S.field, ...S.wide }}
+                  value={mode}
+                  disabled={busy}
+                  onChange={(e) => inspect({ category, mode: e.target.value })}
+                >
+                  <option value="on-demand">按需申请</option>
+                  <option value="automatic">授权后自动加载</option>
+                  <option value="disabled">不加载</option>
+                </select>
+              </label>
+            ))}
+            <div style={note}>选择后自动保存，从下一次工具捕获开始生效。</div>
+            <div style={full}>
+              <button type="button" style={S.ghost} aria-expanded={preview} onClick={() => setPreview(!preview)}>
+                {preview ? '收起启动提示词' : '查看启动提示词'}
+              </button>
+            </div>
+            {preview && (
+              <>
+                <pre style={{ ...full, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', margin: 0 }}>
+                  {inventory.firstInstruction + '\n\n' + inventory.continueInstruction}
+                </pre>
+                <div style={note}>
+                  {inventory.preview
+                    ? '最近首轮系统提示段（不含任务正文） ' +
+                      (inventory.preview.map((s) => s.name + ' (' + s.chars + ')').join('、') || '无')
+                    : '尚无本次运行的启动记录'}
+                </div>
+              </>
+            )}
+            <input
+              type="search"
+              value={query}
+              placeholder="搜索名称、提供方、分类"
+              aria-label="搜索能力"
+              onChange={(e) => setQuery(e.target.value)}
+              style={{ ...S.field, ...full }}
+            />
+            <div style={{ ...full, maxHeight: 260, overflow: 'auto', overflowWrap: 'anywhere' }}>
+              {rows
+                .filter((r) =>
+                  [r.name, r.category, r.provider].join(' ').toLowerCase().includes(query.toLowerCase()),
+                )
+                .map((r, i) => (
+                  <div key={i} style={{ padding: '4px 0' }}>
+                    {r.name}
+                    <div style={S.muted}>
+                      {[
+                        { tool: '工具', skill: '技能', prompt: '提示段' }[r.kind],
+                        r.provider,
+                        r.category,
+                        r.chars + ' 字符',
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </div>
+                  </div>
+                ))}
+            </div>
+          </>
+        )}
+      </div>
     </details>
   )
 }

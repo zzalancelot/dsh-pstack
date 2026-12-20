@@ -575,57 +575,37 @@ var pstack = (() => {
     };
     const rows2 = inventory?.rows || [];
     const counts = (kind) => rows2.filter((r) => r.kind === kind).length;
-    const card = {
-      border: "1px solid var(--dsw-border-default, #8885)",
-      borderRadius: 8,
-      padding: 12,
-      marginTop: 8,
-      minWidth: 0,
-      width: "100%",
-      boxSizing: "border-box"
-    };
-    return /* @__PURE__ */ React.createElement("details", { style: card, onToggle: (e) => setOpen(e.currentTarget.open) }, /* @__PURE__ */ React.createElement("summary", { style: { cursor: "pointer", fontWeight: 600 } }, "子会话能力管理"), /* @__PURE__ */ React.createElement("p", { style: S.muted }, "本机扫描不调用模型。策略只控制工具展示，不能授予权限。未接入 Full 执行规则的工具仅列入清单。"), /* @__PURE__ */ React.createElement("button", { type: "button", style: S.ghost, disabled: busy, onClick: () => inspect() }, busy ? "扫描中…" : "重新扫描"), error && /* @__PURE__ */ React.createElement("p", { role: "alert" }, error), inventory && h(
-      "div",
-      null,
-      /* @__PURE__ */ React.createElement("p", { role: "status" }, "工具 " + counts("tool") + " · 技能 " + counts("skill") + " · 提示段 " + counts("prompt") + " · 新增或变化 " + inventory.changed + " · 移除 " + inventory.removed),
-      inventory.isolation && /* @__PURE__ */ React.createElement("p", { role: "status", style: { ...S.muted, overflowWrap: "anywhere" } }, inventory.isolation.status === "filtered" ? "最近一次额外过滤的工具 · " : "最近一次隔离失败的工具 · ", inventory.isolation.tools.join("、")),
-      ...inventory.warnings.map((w) => /* @__PURE__ */ React.createElement("p", { key: w }, w)),
-      ...Object.entries(inventory.policies).map(([category, mode]) => /* @__PURE__ */ React.createElement(
-        "label",
-        {
-          key: category,
-          style: { display: "flex", alignItems: "center", justifyContent: "space-between", padding: "5px 0" }
-        },
-        labels[category] + " · " + rows2.filter((r) => r.kind === "tool" && r.category === category).length,
-        /* @__PURE__ */ React.createElement("select", { value: mode, disabled: busy, onChange: (e) => inspect({ category, mode: e.target.value }) }, /* @__PURE__ */ React.createElement("option", { value: "on-demand" }, "按需申请"), /* @__PURE__ */ React.createElement("option", { value: "automatic" }, "授权后自动加载"), /* @__PURE__ */ React.createElement("option", { value: "disabled" }, "不加载"))
-      )),
-      /* @__PURE__ */ React.createElement("p", { style: S.muted }, "选择后自动保存，从下一次工具捕获开始生效。"),
-      /* @__PURE__ */ React.createElement("button", { type: "button", style: S.ghost, onClick: () => setPreview(!preview) }, preview ? "收起启动提示词" : "查看启动提示词"),
-      preview && /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("pre", { style: { whiteSpace: "pre-wrap", overflowWrap: "anywhere" } }, inventory.firstInstruction + "\n\n" + inventory.continueInstruction), /* @__PURE__ */ React.createElement("p", { style: S.muted }, inventory.preview ? "最近首轮系统提示段（不含任务正文） " + (inventory.preview.map((s) => s.name + " (" + s.chars + ")").join("、") || "无") : "尚无本次运行的启动记录")),
-      /* @__PURE__ */ React.createElement(
-        "input",
-        {
-          type: "search",
-          value: query,
-          placeholder: "搜索名称、提供方、分类",
-          "aria-label": "搜索能力",
-          onChange: (e) => setQuery(e.target.value),
-          style: { width: "100%", boxSizing: "border-box", margin: "10px 0" }
-        }
-      ),
-      h(
-        "div",
-        { style: { maxHeight: 260, overflow: "auto", overflowWrap: "anywhere" } },
-        ...rows2.filter(
-          (r) => [r.name, r.category, r.provider].join(" ").toLowerCase().includes(query.toLowerCase())
-        ).map((r, i) => /* @__PURE__ */ React.createElement("div", { key: i, style: { padding: "4px 0" } }, r.name, /* @__PURE__ */ React.createElement("div", { style: S.muted }, [
-          { tool: "工具", skill: "技能", prompt: "提示段" }[r.kind],
-          r.provider,
-          r.category,
-          r.chars + " 字符"
-        ].filter(Boolean).join(" · "))))
-      )
-    ));
+    const full = { gridColumn: "1 / -1", minWidth: 0 };
+    const note = { ...full, ...S.muted, overflowWrap: "anywhere" };
+    return /* @__PURE__ */ React.createElement("details", { style: full, onToggle: (e) => setOpen(e.currentTarget.open) }, /* @__PURE__ */ React.createElement("summary", null, "子会话能力管理"), /* @__PURE__ */ React.createElement("div", { className: "pstack-settings-grid", style: S.grid }, /* @__PURE__ */ React.createElement("div", { style: S.intro }, "本机扫描不调用模型。策略只控制工具展示，不能授予权限。未接入 Full 执行规则的工具仅列入清单。"), /* @__PURE__ */ React.createElement("div", { style: { ...full, display: "flex", alignItems: "center", flexWrap: "wrap", gap: 8 } }, /* @__PURE__ */ React.createElement("span", { role: "status", style: { ...S.muted, marginRight: "auto" } }, inventory && `工具 ${counts("tool")} · 技能 ${counts("skill")} · 提示段 ${counts("prompt")} · 新增或变化 ${inventory.changed} · 移除 ${inventory.removed}`), /* @__PURE__ */ React.createElement("button", { type: "button", style: S.ghost, disabled: busy, onClick: () => inspect() }, busy ? "扫描中…" : "重新扫描")), error && /* @__PURE__ */ React.createElement("div", { role: "alert", style: { ...note, color: "var(--dsw-alias-state-error-primary)" } }, error), inventory && /* @__PURE__ */ React.createElement(React.Fragment, null, inventory.isolation && /* @__PURE__ */ React.createElement("div", { role: "status", style: note }, inventory.isolation.status === "filtered" ? "最近一次额外过滤的工具 · " : "最近一次隔离失败的工具 · ", inventory.isolation.tools.join("、")), inventory.warnings.map((warning) => /* @__PURE__ */ React.createElement("div", { key: warning, style: { ...full, overflowWrap: "anywhere" } }, warning)), Object.entries(inventory.policies).map(([category, mode]) => /* @__PURE__ */ React.createElement("label", { key: category, className: "pstack-settings-grid", style: { ...S.grid, ...full } }, /* @__PURE__ */ React.createElement("span", { className: "pstack-setting-label", style: S.name }, labels[category] ?? category, /* @__PURE__ */ React.createElement("span", { style: S.muted }, " · ", rows2.filter((r) => r.kind === "tool" && r.category === category).length)), /* @__PURE__ */ React.createElement(
+      "select",
+      {
+        style: { ...S.field, ...S.wide },
+        value: mode,
+        disabled: busy,
+        onChange: (e) => inspect({ category, mode: e.target.value })
+      },
+      /* @__PURE__ */ React.createElement("option", { value: "on-demand" }, "按需申请"),
+      /* @__PURE__ */ React.createElement("option", { value: "automatic" }, "授权后自动加载"),
+      /* @__PURE__ */ React.createElement("option", { value: "disabled" }, "不加载")
+    ))), /* @__PURE__ */ React.createElement("div", { style: note }, "选择后自动保存，从下一次工具捕获开始生效。"), /* @__PURE__ */ React.createElement("div", { style: full }, /* @__PURE__ */ React.createElement("button", { type: "button", style: S.ghost, "aria-expanded": preview, onClick: () => setPreview(!preview) }, preview ? "收起启动提示词" : "查看启动提示词")), preview && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("pre", { style: { ...full, whiteSpace: "pre-wrap", overflowWrap: "anywhere", margin: 0 } }, inventory.firstInstruction + "\n\n" + inventory.continueInstruction), /* @__PURE__ */ React.createElement("div", { style: note }, inventory.preview ? "最近首轮系统提示段（不含任务正文） " + (inventory.preview.map((s) => s.name + " (" + s.chars + ")").join("、") || "无") : "尚无本次运行的启动记录")), /* @__PURE__ */ React.createElement(
+      "input",
+      {
+        type: "search",
+        value: query,
+        placeholder: "搜索名称、提供方、分类",
+        "aria-label": "搜索能力",
+        onChange: (e) => setQuery(e.target.value),
+        style: { ...S.field, ...full }
+      }
+    ), /* @__PURE__ */ React.createElement("div", { style: { ...full, maxHeight: 260, overflow: "auto", overflowWrap: "anywhere" } }, rows2.filter(
+      (r) => [r.name, r.category, r.provider].join(" ").toLowerCase().includes(query.toLowerCase())
+    ).map((r, i) => /* @__PURE__ */ React.createElement("div", { key: i, style: { padding: "4px 0" } }, r.name, /* @__PURE__ */ React.createElement("div", { style: S.muted }, [
+      { tool: "工具", skill: "技能", prompt: "提示段" }[r.kind],
+      r.provider,
+      r.category,
+      r.chars + " 字符"
+    ].filter(Boolean).join(" · "))))))));
   }
 
   // src/shared/models.mts
@@ -1973,6 +1953,8 @@ var pstack = (() => {
         },
         clear.phase === "pending" ? "清除中…" : "清除账本"
       ), clear.message && /* @__PURE__ */ React.createElement("span", { role: clear.phase === "error" ? "alert" : "status", style: S.muted }, clear.message)),
+      /* @__PURE__ */ React.createElement("div", { style: S.divider }),
+      /* @__PURE__ */ React.createElement(CapabilityPanel, { generation: optimization.phase === "done" }),
       /* @__PURE__ */ React.createElement("div", { style: S.actions }, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginRight: "auto" } }, /* @__PURE__ */ React.createElement(
         "button",
         {
@@ -2004,7 +1986,7 @@ var pstack = (() => {
           }
         },
         healthError || healthResult?.message
-      ) : null), /* @__PURE__ */ React.createElement("span", { style: { ...S.muted, flexBasis: "100%", order: 3 } }, "健康度检查、推荐和子对话优化会消耗模型 Token。子对话优化使用已保存的强池。"), /* @__PURE__ */ React.createElement(CapabilityPanel, { generation: optimization.phase === "done" }), save === "saved" && !dirty ? /* @__PURE__ */ React.createElement("div", { style: { color: "var(--dsw-alias-state-success-primary)", fontSize: 12 } }, "已保存") : null, save.startsWith("error:") ? /* @__PURE__ */ React.createElement("div", { role: "alert", style: { color: "var(--dsw-alias-state-error-primary)", fontSize: 12 } }, save.slice(6)) : null, recovery ? /* @__PURE__ */ React.createElement("div", { role: "status", style: S.muted }, recovery) : null, dirty ? /* @__PURE__ */ React.createElement("span", { style: S.muted }, "有未保存的修改") : null, /* @__PURE__ */ React.createElement(
+      ) : null), /* @__PURE__ */ React.createElement("span", { style: { ...S.muted, flexBasis: "100%", order: 3 } }, "健康度检查、推荐和子对话优化会消耗模型 Token。子对话优化使用已保存的强池。"), save === "saved" && !dirty ? /* @__PURE__ */ React.createElement("div", { style: { color: "var(--dsw-alias-state-success-primary)", fontSize: 12 } }, "已保存") : null, save.startsWith("error:") ? /* @__PURE__ */ React.createElement("div", { role: "alert", style: { color: "var(--dsw-alias-state-error-primary)", fontSize: 12 } }, save.slice(6)) : null, recovery ? /* @__PURE__ */ React.createElement("div", { role: "status", style: S.muted }, recovery) : null, dirty ? /* @__PURE__ */ React.createElement("span", { style: S.muted }, "有未保存的修改") : null, /* @__PURE__ */ React.createElement(
         "button",
         {
           type: "button",

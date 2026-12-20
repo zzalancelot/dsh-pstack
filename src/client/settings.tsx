@@ -397,6 +397,8 @@ export function SettingsCard(props: { view?: string }) {
             </span>
           )}
         </div>,
+        <div style={S.divider} />,
+        <CapabilityPanel generation={optimization.phase === 'done'} />,
         <div style={S.actions}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginRight: 'auto' }}>
             <button
@@ -440,7 +442,6 @@ export function SettingsCard(props: { view?: string }) {
           <span style={{ ...S.muted, flexBasis: '100%', order: 3 }}>
             健康度检查、推荐和子对话优化会消耗模型 Token。子对话优化使用已保存的强池。
           </span>
-          <CapabilityPanel generation={optimization.phase === 'done'} />
           {save === 'saved' && !dirty ? (
             <div style={{ color: 'var(--dsw-alias-state-success-primary)', fontSize: 12 }}>已保存</div>
           ) : null}
