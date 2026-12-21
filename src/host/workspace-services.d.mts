@@ -13,6 +13,7 @@ export interface TaskExecution {
 }
 
 interface HostEvents {
+  'workspace/session-archived': [{sessionId: string}]
   'subagent/start': [{id: string}]
   'agent/request-error': [{agent: Agent, signal: AbortSignal, turn: number, failure?: {code?: string, message?: string}}, () => Promise<unknown>]
   'system-prompt/assemble': [unknown, {session?: Session, toolStep?: {declarations?: import('./capability-services.mjs').Tool[]}}, () => Promise<Assembly>]
@@ -30,6 +31,8 @@ interface HostEvents {
 export interface WorkspaceServices {
   sessionController: Controller
   workspaceRegistry?: {
+    readonly archivedSessionIds?: readonly string[]
+    archiveSession?(id: string): Promise<void>
     list(): readonly { path: string, sessionIds: readonly string[], attachSession(id: string): Promise<void> }[]
   }
   sessions?: {

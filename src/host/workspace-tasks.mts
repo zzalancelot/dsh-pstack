@@ -1,4 +1,5 @@
 import { discussing } from './requirements.mjs'
+import { registerSessionArchives } from './session-archives.mjs'
 import { validLease } from './workspace-leases.mjs'
 import { isAgent, isTaskStatus } from './workspace-state.mjs'
 import type { Agent, Session, SessionEvent, SessionState, Task, Tree, Workspace } from './workspace-domain.mjs'
@@ -122,6 +123,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
     else runtime.release?.(tree.session, 'workspace-tasks')
   }
   const shutdown = new AbortController()
+  const syncArchives = registerSessionArchives(ctx, shutdown.signal)
   function coordinatorMode(session: Session): boolean | 'full' {
     if (visible({ session }, true, full.preview(session))) return 'full'
     return !!runtime?.canList?.(session) || !!runtime?.isActive?.(session)
@@ -322,6 +324,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
     const after = releasedIds(data.tasks)
     seenReleased.set(canonical, after)
     if ([...after].some(id => !before.has(id))) {
+      syncArchives(tree.session.id)
       const savers = pendingPeerWake.get(tree.cwd) ?? new Set<Tree>()
       if (!savers.size) {
         pendingPeerWake.set(tree.cwd, savers)
@@ -1136,6 +1139,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
     // Run outside other prepended context contributors even if loaded later.
     const early = installWorkerFilter()
     ctx.on?.('ready', () => {
+      syncArchives()
       if (typeof early === 'function') {
         early()
         installWorkerFilter()
@@ -1161,7 +1165,10 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
       return
     }
     if (!job) return
-    if (event.type === 'turn/end') wake(job.coordinatorSessionId)
+    if (event.type === 'turn/end') {
+      syncArchives(job.coordinatorSessionId)
+      wake(job.coordinatorSessionId)
+    }
     if (event.type === 'assistant/message') {
       const task = trees.get(job.coordinatorSessionId)?.data.tasks.find(t => t.id === job.taskId && t.sessionId === session.id)
       const progress = event.data.message?.content?.filter(p => p.type === 'text').map(p => p.text).join('')

@@ -55,7 +55,13 @@ export function sessionTree(catalog: Catalog, workspaces: Workspaces, open: (id:
     const next = new Map<string, SessionRow[] | 'child'>()
     for (const { sessionId, parentSessionId } of links) {
       const row = byId[sessionId], parent = byId[parentSessionId]
-      if (!row || row.blank || !parent || parent.blank || archived.has(sessionId) || archived.has(parentSessionId)) continue
+      if (!row || row.blank || archived.has(sessionId)) continue
+      // The native archive events arrive separately, and busy workers may finish later.
+      if (archived.has(parentSessionId)) {
+        next.set(sessionId, 'child')
+        continue
+      }
+      if (!parent || parent.blank) continue
       const children = next.get(parentSessionId) ?? []
       if (children === 'child') continue
       children.push(row)
@@ -67,7 +73,7 @@ export function sessionTree(catalog: Catalog, workspaces: Workspaces, open: (id:
     const grouped = new Set(items.flatMap(item => item.sessionIds))
     const loose = ids.filter(id => {
       const row = byId[id]
-      return row && !grouped.has(id) && row.origin !== 'subagent' && row.origin !== 'side' &&
+      return row && !archived.has(id) && !grouped.has(id) && row.origin !== 'subagent' && row.origin !== 'side' &&
         (!row.blank || row.retainedBy?.mainView)
     })
     const hide = loose.length > 0 && loose.every(id => next.get(id) === 'child')
