@@ -29,6 +29,7 @@ interface HostEvents {
 }
 
 export interface WorkspaceServices {
+  sandbox?: import('./check-seatbelt.mjs').SeatbeltProvider
   sessionController: Controller
   workspaceRegistry?: {
     readonly archivedSessionIds?: readonly string[]
@@ -88,6 +89,8 @@ export interface WorkspaceRuntime {
   attachWorkspaceTasks?(service: import("./runtime-services.mjs").Work): void
 }
 export interface WorkspaceSettings {
+  verificationModel?: string
+  verificationCli?: string
   aliases?: readonly string[]
   taskConcurrency: number
   defaultTaskMode: string

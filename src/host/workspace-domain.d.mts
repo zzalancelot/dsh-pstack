@@ -11,6 +11,7 @@ export type Level = 'L1' | 'L2' | 'L3'
 export type WaitReason = 'approval' | 'resources'
 
 export interface Stage {
+  evidenceIds?: string[]
   name: string
   evidence: string
   verdict: 'PASS' | 'BLOCKED' | 'ISSUES'

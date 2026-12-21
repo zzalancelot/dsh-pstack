@@ -46,24 +46,27 @@ export function acceptanceContext(prompt: string) {
 }
 
 export function workerProtocol(task: Partial<Task>, policy: Partial<ReturnType<typeof workerPolicy>>) {
-  if (task.routing === 'pending') return 'Answer self-contained requests directly in chat, in the exact requested format. No tool call for an answer. Use pstack_route only for tools, external evidence, execution or clarification. Never claim unperformed actions. Follow any host correction.'
+  if (task.routing === 'pending') return 'Answer self-contained requests directly in chat, in the exact requested format. If asked to ask a question first, ask it directly in the user language and stop. Respect exact sentence counts. No tool call for an answer. Use pstack_route only for tools, external evidence, execution or clarification. Never claim unperformed actions. Follow any host correction.'
   if (discussing(task)) return requirementsProtocol + (task.requirements?.product ? ' ' + productProtocol : '')
   if (task.role === 'analyst' && !task.assessment) return analystProtocol
-  const research = allowsInventory(task)
-  const skills = (research ? ' First pstack_work(action="capabilities", capability="filesystem.read") even after explore. Then pstack_check({"suite":"inventory"}). pstack_work inventory query=top/tests, summaryOnly for counts. No shell for counts. Cite lines, read only gaps. BLOCKED if proof missing. Follow correction receipts. Never claim success for a rejected report.' : '') + ' Need a skill? Ask parent via pstack_work(action="skills", capability="…").'
-  if (task.role === 'acceptance' && task.acceptanceLevel === 'L2') return 'L2 read-only. pstack_work details by delivery taskId. Check critical claims via evidenceId. Read only changes/gaps. Run mandatory suites + targeted pstack_check. PASS covers all criteria, no blocked stages. ISSUES names owner. Stop if parked. pstack_work report → pstack_verify → pstack_closeout last.' + skills
-  if (task.role === 'acceptance') return (task.acceptanceLevel === 'L3' ? 'L3: recheck all criteria and suites from scratch. Require fresh independent verification. ' : '') + (task.continueFrom ? 'Switch to read-only Standard acceptance. Recheck from scratch, ignoring prior role and grants.' : 'Read-only independent review.') + skills + ' pstack_work details for evidence (taskId selects delivery). PASS covers criteria, never blocked stages. ISSUES names owner. Stop if parked. pstack_check → pstack_work report → pstack_verify → pstack_closeout last.'
+  const web = /https?:\/\/(?:localhost|127\.0\.0\.1)(?=[:/\s]|$)/i.test(task.prompt ?? '')
+  const research = allowsInventory(task) && !web
+  const finding = task.reportsOnly || reportOnly(task)
+    ? ' PASS for proven answers, even negative findings. ISSUES for failed criteria.' : ''
+  const skills = finding + (research ? ' First pstack_work(action="capabilities", capability="filesystem.read") even after explore. Then pstack_check({"suite":"inventory"}). pstack_work inventory query=top/tests, summaryOnly for counts. No shell for counts. Cite lines, read only gaps. BLOCKED if proof missing. Follow correction receipts. Never claim success for a rejected report.' : '') + (web ? ' Fetch requested pages and links via pstack_check suite=runtime script with curl -fsS to stdout (read-only, never save files). Never use inventory to verify HTTP. Include answer and URL in evidence.' : '') + ' Skills: pstack_work(action="skills", capability="…").'
+  if (task.role === 'acceptance' && task.acceptanceLevel === 'L2') return 'L2 read-only, even TMPDIR. Check critical claims via filesystem.read and pstack_work details by taskId. Rerun mandatory and targeted pstack_check. No new todos. Submit pstack_work report with verdict, evidence and coverage for each C ID. Omit stages. ISSUES requires top-level taskId of delivery owner. Then pstack_verify if available, pstack_closeout(kind="read-only") last.' + skills
+  if (task.role === 'acceptance') return (task.acceptanceLevel === 'L3' ? 'L3: recheck all criteria and suites from scratch. Require fresh independent verification. ' : '') + (task.continueFrom ? 'Switch to read-only Standard acceptance. Recheck from scratch, ignoring prior role and grants.' : 'Read-only independent review.') + skills + ' pstack_work details for evidence (taskId selects delivery). PASS covers criteria, never blocked stages. ISSUES requires top-level taskId of delivery owner. Stop if parked. pstack_check → pstack_work report → pstack_verify → pstack_closeout last.'
   const role = task.mode === 'lite' ? 'Lite. No delegation or /pstack.' :
     (policy.noDelegation ? 'No delegation.' : 'pstack_collaboration before delegation.') + ' Verify and close out last.'
-  const rule = reportOnly(task) ? 'ISSUES for findings, PARTIAL for mixed stages. No deployment.' + (research ? ' Self-check every criterion. Put the complete answer in evidence. coverage maps C1,C2,… to evidence, not stage numbers. Omit stages for calculation steps.' : '') :
-    'Register edits, re-read on grant. Coordinate concurrent edits. Review final diff and test. Lease pools together; release before yield.'
+  const rule = reportOnly(task) ? 'PARTIAL for mixed stages. No deployment.' + (research ? ' Self-check every criterion. Put the complete answer in evidence. coverage maps C1,C2,… to evidence, not stage numbers. Omit stages for calculation steps.' : '') :
+    'Use pstack_work action=capabilities capability=filesystem.read then glob/read. Register plan + writeScopes. After grant request action=capabilities capability=filesystem.write, reread and edit via edit/write only. Never edit via pstack_check. After edits run project tests via pstack_check (node --test: suite=node without script). Acceptance forbids all writes, even temporary. Make tests read-only with stdin, in-memory data or committed fixtures. Infer contracts from callers, data, docs and tests together. Check units across modules. Test empty data, lookup misses, decimal precision, inclusive thresholds and invalid inputs. Reject invalid input explicitly, avoid silent data loss. Keep public imports compatible. Never modify unrelated behavior. Lease pools together; release before yield.'
   const shellPolicy = task.permissionMode === 'ask' && !task.shellApproved
     ? (policy.noEscalation || task.shellApproved === false ? ' No shell requests.' :
       ' Prefer inventory. Before isolated commands request pstack_work permission capability=isolatedShell with question, then stop.')
     : task.permissionMode === 'strict' && research ? ' Inventory only for checks.' : ''
   const scope = policy.readOnly ? ' Report observed tool actions only. DSH and pstack persist logs and state.' : ''
   return 'pstack worker. Host permissions are upper bounds. ' + role + shellPolicy + skills + scope + ' ' + rule +
-    ' Resolve technical details locally. If blocked on a user decision, use pstack_work action=question with question and choices, then stop. Stop if parked. pstack_check → pstack_work report.'
+    ' User decision: pstack_work action=question with question and choices. Stop if parked. pstack_check → pstack_work report: verdict, evidence, coverage per C ID. Omit optional stages.'
 }
 
 function reviewBrief(goal: Goal, task: Task, prefix: string) {
@@ -109,8 +112,10 @@ export function goalBrief(tree: Tree, task: Task, environment?: {protocol?: stri
     taskType: task.taskType, updatedDependency: task.updatedDependency, previousPlanForReference: task.resumeFrom, replanRequired: task.replan, criteria: task.criteria,
     peers: current(tree, goal).filter(t => t.id !== task.id).map(t => [t.id, t.title]),
     mandatorySuites: task.mandatorySuites, decision: task.answer, plan: task.plan, scopes: task.writeScopes, resources: task.resourcePools }
+  if (task.granted && task.plan && task.writeScopes.length)
+    info.resume = 'Your registered scopes are granted now. Continue in this session. Re-read latest files, preserve concurrent edits, complete outstanding work, rerun tests, and report. Request tool capabilities again if idle.'
   if (task.assessment) info.assignment = 'Read-only analysis report only. No implementation or handoff.'
-  else if (task.role === 'analyst') info.taskCount = goal.analysis?.mode === 'single' ? 'exactly one' : '1-8, ordered by dependencies'
+  else if (task.role === 'analyst') info.taskCount = goal.analysis?.mode === 'single' ? 'exactly one object in a JSON array, combine all steps including tests into that single task' : '1-8, ordered by dependencies'
   if (task.plannedDependencies) info.completedDependencies = task.plannedDependencies
   if (Array.isArray(info.peers) && !info.peers.length) delete info.peers
   if (!goal.constraints.length) delete info.constraints

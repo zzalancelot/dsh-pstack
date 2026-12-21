@@ -65,7 +65,7 @@ export function workerPage(pool: ReturnType<typeof createCapabilityPool>, agent:
   const toolPage = typeof args.pageId === 'string' && /^tool-\d+$/.test(args.pageId)
   if (!toolPage && !task.native && !pool.canRead(agent)) throw new Error('Request filesystem.read first')
   let tool = 'read'
-  const page = readPage(task, args.pageId, args.offset, agent.session, name => {
+  const page = readPage(task, args.pageId, args.offset === undefined ? 0 : args.offset, agent.session, name => {
     tool = name
     return pool.canReplay(agent, name)
   })

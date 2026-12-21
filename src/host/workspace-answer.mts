@@ -78,6 +78,9 @@ export function naturalDelivery(session: Session, goal: Goal, task: Task): { ans
   if (/^(?:已?完成|已处理|搞定|done|completed)[。.!！]?$/i.test(answer.trim()) && !task.prompt.includes(answer.trim()))
     return { correction: 'A completion claim alone is not a delivery. Provide the requested answer or use pstack_route for external work.' }
   if (!answer.trim()) return { correction: 'No visible answer. Reply directly or use pstack_route for work needing tools.' }
+  if (/(?:用|写|仅限|只(?:要|需|回|给)|限)一(?:个)?句(?:话|子)/.test(task.prompt) &&
+      !/翻译|原文|例句/.test(task.prompt) && /[。！？!?]+[”’」』\s]*[\p{L}\p{N}]/u.test(answer.trim()))
+    return { correction: 'Reply in exactly one sentence. Use a comma between clauses and only one final punctuation mark.' }
   if (answer.length > 16000) return { correction: 'Return a complete answer within 16000 characters.' }
   if (/(?:只|仅)(?:输出|返回|回复|给出)一行(?:合法|有效)?\s*JSON\b/i.test(task.prompt) && /[\r\n]/.test(answer.trim()))
     return { correction: 'Return one line of valid JSON only.' }

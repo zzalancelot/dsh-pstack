@@ -1,0 +1,65 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
+
+export interface SeatbeltProvider {
+  confine(argv: string[], policy: unknown, signal?: AbortSignal): Promise<{ argv: string[] }>
+}
+
+interface CheckScope {
+  command: string
+  inner: string
+  scratch?: string
+  loopback: boolean
+}
+const active = new AsyncLocalStorage<CheckScope>()
+const bindings = new WeakMap<SeatbeltProvider, { count: number, restore(): void }>()
+
+// macOS refuses a second sandbox_init. Keep the DSH file policy and narrow
+// it in the same invocation. Unknown providers retain the nested wrapper.
+export function composeSeatbelt(argv: string[], scope: CheckScope) {
+  const [binary, flag, profile, separator, shell, option, command] = argv
+  if (argv.length !== 7 || (binary !== 'sandbox-exec' && binary !== '/usr/bin/sandbox-exec') ||
+      flag !== '-p' || !profile || separator !== '--' || shell !== 'bash' || option !== '-c' ||
+      command !== scope.command) return argv
+  // Match only the file-only Seatbelt grammar emitted by DSH local.
+  const shape = profile.replace(/"(?:[^"\\]|\\.)*"/g, '""')
+  if (!/^\(version 1\) \(allow default\) \(deny file-write\*\) \(allow file-write\* \(literal ""\)\)(?: \(allow file-write\*(?: \(subpath ""\))+\))?$/.test(shape))
+    return argv
+  const exceptions = '(literal "/dev/null")' + (scope.scratch ? ' (subpath ' + JSON.stringify(scope.scratch) + ')' : '')
+  // Never grant scratch access when the host is read-only.
+  const writes = '(deny file-write* (require-not (require-any ' + exceptions + ')))'
+  const local = '(allow network-bind (local ip "localhost:*"))(allow network-inbound (local ip "localhost:*"))(allow network-outbound (remote ip "localhost:*"))'
+  return [binary, flag, profile + ' ' + writes + '(deny network*)' + (scope.loopback ? local : ''), separator, shell, option, scope.inner]
+}
+
+// Scope the adapter to the native tool call. Concurrent checks share a
+// binding but never a command. Non-check calls keep the host's exact result.
+export async function withSeatbelt<T>(provider: SeatbeltProvider | undefined, scope: CheckScope, run: () => Promise<T>) {
+  if (!provider?.confine || process.platform !== 'darwin') return run()
+  let binding = bindings.get(provider)
+  if (!binding) {
+    const original = provider.confine
+    const own = Object.getOwnPropertyDescriptor(provider, 'confine')
+    const confine: SeatbeltProvider['confine'] = async function(this: SeatbeltProvider, ...args) {
+      const prepared = await original.apply(this, args)
+      const current = active.getStore()
+      if (!current) return prepared
+      const argv = composeSeatbelt(prepared.argv, current)
+      return argv === prepared.argv ? prepared : { ...prepared, argv }
+    }
+    if (!Reflect.set(provider, 'confine', confine)) return run()
+    binding = { count: 0, restore() {
+      if (provider.confine !== confine) return
+      if (own) Object.defineProperty(provider, 'confine', own)
+      else Reflect.deleteProperty(provider, 'confine')
+    } }
+    bindings.set(provider, binding)
+  }
+  binding.count++
+  try { return await active.run(scope, run) }
+  finally {
+    if (--binding.count === 0) {
+      bindings.delete(provider)
+      binding.restore()
+    }
+  }
+}

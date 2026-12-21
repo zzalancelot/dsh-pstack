@@ -16,6 +16,7 @@ export interface Arguments {
   sandbox_permissions?: unknown
 }
 export interface Execution {
+  concludeTurn?(): void
   name: string
   agent: import("./workspace-services.mjs").TaskExecution["agent"]
   signal: AbortSignal

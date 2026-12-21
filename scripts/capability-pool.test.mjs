@@ -216,6 +216,8 @@ test('successful page reads refresh the selection without granting new tools', a
     pool.capture(agent.session);
     pool.entered(agent.session);
     assert.ok(next().text.startsWith('xxx'));
+    assert.ok(workerPage(pool, agent, task, { pageId }).text.startsWith('xxx'));
+    assert.throws(() => workerPage(pool, agent, task, { pageId, offset: -1 }), /Page unavailable/);
     event('step/end');
     assert.ok(names().includes('read'));
     pool.entered(agent.session);

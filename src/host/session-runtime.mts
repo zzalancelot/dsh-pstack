@@ -636,7 +636,12 @@ export function registerSessionRuntime(ctx: RuntimeContext, settings: Settings, 
       const receipt = await closeout(exec.agent, args.kind)
       // DSH snapshots tool values before rendering, so ownership must
       // survive JSON serialization. Unknown owners keep the full proof.
-      return workspaceTasks?.assignment(exec.agent.session) ? receipt : { ...receipt, coordinator: true }
+      const job = workspaceTasks?.assignment(exec.agent.session)
+      if (exec.concludeTurn && job?.role === 'acceptance' && job.reportVersion && receipt.verdict !== 'NOT_VERIFIED') {
+        exec.concludeTurn()
+        return { ...receipt, acceptanceTask: job.taskId, reportVersion: job.reportVersion }
+      }
+      return job ? receipt : { ...receipt, coordinator: true }
     })
   }
   return { enabled, inspect, prepare, closeout, canList, standard, isActive: (session: Session) => active({ session }),

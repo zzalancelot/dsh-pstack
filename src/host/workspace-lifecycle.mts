@@ -86,6 +86,11 @@ function delivery(child: Session | undefined, task: Task) {
   }
   if (end?.kind !== 'completed') throw new Error(end?.error?.message ?? `Child idle without successful completion: ${end?.kind ?? 'no turn result'}`)
   if (callId && !lastToolIsCloseout) throw new Error('Child delivery not confirmed: pstack_closeout must be the last tool call in the current turn; a later tool call invalidated its receipt')
+  // The host can end a successful acceptance turn at the receipt. Only a
+  // matching version of the validated PASS report can replace the chat line.
+  if (!report && task.role === 'acceptance' && task.report?.verdict === 'PASS' &&
+      proof?.acceptanceTask === task.id && proof.reportVersion === task.report.version)
+    report = 'PASS\n' + task.report.evidence
   if ((verdict !== 'VERIFIED' && verdict !== 'VERIFIED_WITH_DEGRADATION') || !report || report.split('\n', 1)[0]?.trim() !== 'PASS') {
     throw new Error(`Child delivery not confirmed (closeout: ${verdict ?? 'missing'}): ${report?.slice(0, 500) || 'missing PASS report'}`)
   }

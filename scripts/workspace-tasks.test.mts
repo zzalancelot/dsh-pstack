@@ -3422,7 +3422,7 @@ test('Full acceptance rejects ISSUES with an unknown taskId without blocking the
   await f.plan(a, 'src')
   await f.finish(a)
   const review = await f.started((await f.view()).goals[0].tasks.at(-1))
-  await assert.rejects(f.work(review, { action: 'report', verdict: 'ISSUES', taskId: 'task-missing', evidence: 'broken' }), /deliverable/)
+  await assert.rejects(f.work(review, { action: 'report', verdict: 'ISSUES', taskId: 'task-missing', evidence: 'broken' }), /deliverable.*top-level taskId.*task-1/)
   const group = (await f.view()).goals[0]
   assert.equal(group.status, 'acceptance')
   assert.equal(group.tasks.at(-1).status, 'running')
@@ -4078,8 +4078,12 @@ test('Full checks reject missing manifests and reuse only requested current proo
   const task = await f.start('proof')
   const run = (suite: string) => f.definitions.get('pstack_check').definition.execute({ suite, reuse: true }, { agent: f.agents.get(task.sessionId) })
   await assert.rejects(run('npm'), /PSTACK_NO_MANIFEST/)
+  await writeFile(join(f.cwd, 'package.json'), JSON.stringify({ scripts: { test: 'node --test' } }))
+  await assert.rejects(run('check'), /PSTACK_NO_SCRIPT/)
   await f.check(task)
   assert.equal((await run('node')).reused, true)
+  const tree = JSON.parse(await readFile(join(f.cwd, '.pstack/workspace-tasks/root.json'), 'utf8'))
+  assert.deepEqual(tree.tasks[0].checks.map((c: Fixture) => c.suite), ['node'])
   await writeFile(join(f.cwd, 'changed.txt'), 'new input')
   assert.equal((await run('node')).reused, undefined)
   await f.plan(task, 'src')
@@ -6014,4 +6018,125 @@ test('Full coordinator drops the generic skill catalog and execution hints while
   await f.tasks.setEnabled('root', false)
   const fallback = await f.ctx.hooks.get('agent/pre-step')({ agent: f.root }, async () => ({ kind: 'enter', messages }))
   assert.deepEqual(fallback.messages, messages)
+})
+
+test('Full accepts an individually verified stage with a repeated check UUID, never a false file reference', async t => {
+  const f = await fullFixture(t)
+  const task = await f.start('fix')
+  await f.plan(task, 'item.mjs')
+  const check = await f.check(task)
+  const stage = { name: 'test', verdict: 'PASS', evidence: 'boundary', checkId: check.id }
+  const submit = (id: string) => f.work(task, { action: 'report', verdict: 'PASS', coverage: ['verified'],
+    evidence: 'tested', stages: [{ ...stage, evidenceIds: [id] }] })
+  await assert.rejects(submit('unknown'), /unknown stage evidence/)
+  await submit(check.id)
+  f.stop(task)
+  await f.sync()
+  assert.equal((await f.view()).goals[0].status, 'acceptance')
+})
+
+for (const current of [true, false]) test('Full terminal acceptance binds the report version, current=' + current, async t => {
+  const f = await fullFixture(t)
+  const task = await f.start('test')
+  await f.finish(task)
+  const review = await f.started((await f.view()).goals[0].tasks.at(-1))
+  await f.check(review)
+  await f.work(review, { action: 'report', verdict: 'PASS', coverage: ['verified'], evidence: 'tested' })
+  const session = f.agents.get(review.sessionId).session
+  session.append('turn/start', {})
+  session.append('tool/call', { callId: 'audit', name: 'pstack_closeout' })
+  const receipt = { verdict: 'VERIFIED', acceptanceTask: review.id, reportVersion: current ? 1 : 2 }
+  session.append('tool/result', { message: { source: { callId: 'audit' },
+    content: [{ type: 'text', text: JSON.stringify(receipt) }] } })
+  f.stop(review)
+  await f.sync()
+  assert.equal((await f.view()).goals[0].status, current ? 'verified' : 'failed')
+})
+
+test('Full analyst can correct multi-row handoff for a single assignment without dispatching invalid work', async t => {
+  const f = await fullFixture(t)
+  const task = await analyze(f, '重构登录模块')
+  const agent = f.agents.get(task.sessionId)
+  const report = (rows: object[]) => f.definitions.get('pstack_work').definition.execute({
+    action: 'report', verdict: 'PASS', evidence: 'plan', plan: JSON.stringify(rows) }, { agent, concludeTurn() {} })
+  assert.equal((await report(analysisRows)).status, 'NEEDS_REPORT')
+  assert.equal((await f.view()).goals[0].tasks.length, 1)
+  assert.equal((await report(analysisRows.slice(0, 1))).accepted, true)
+})
+
+test('Full dispatch distinguishes explicit pause, resume and a new request', async () => {
+  const { intakePhase } = await import('../lib/coordinator-intake.mjs')
+  assert.equal(intakePhase('仅暂停任务 A 并保留进度，让 B 先完成。'), 'control')
+  assert.equal(intakePhase('现在恢复原任务 A。'), 'control')
+  assert.equal(intakePhase('保持 A 暂停。新增独立紧急任务 C。'), 'intake')
+})
+
+test('Full requests missing report evidence before deciding PASS', async t => {
+  const f = await fullFixture(t)
+  const task = await f.start('fix')
+  await f.plan(task, 'example.mjs')
+  const check = await f.check(task)
+  const agent = f.agents.get(task.sessionId)
+  const submit = (evidence?: string) => f.definitions.get('pstack_work').definition.execute({
+    action: 'report', verdict: 'PASS', evidence, coverage: { C1: [check.id] } }, { agent, concludeTurn() {} })
+  assert.equal((await submit()).status, 'NEEDS_REPORT')
+  assert.equal((await f.view()).goals[0].tasks[0].report, undefined)
+  assert.equal((await submit('Boundaries passed')).accepted, true)
+})
+
+test('Full keeps the same session when correcting an explicit one sentence request', async t => {
+  const f = await fullFixture(t)
+  intakeRequest(f, '用一句话介绍自己。')
+  const task = await forward(f)
+  await naturalReply(f, task, '你好！我叫小张。')
+  const next = await waitForFull(f, g => g.tasks[0].status === 'running' && g.tasks[0])
+  assert.equal(next.sessionId, task.sessionId)
+  await naturalReply(f, next, '你好，我叫小张。')
+  assert.equal((await f.view()).goals[0].tasks[0].report.evidence, '你好，我叫小张。')
+})
+
+test('Full engineering inventory requires read access and cannot substitute for test evidence', async t => {
+  const f = await fullFixture(t)
+  const task = await f.start('implement')
+  const agent = f.agents.get(task.sessionId)
+  f.services.tools.getAll = () => [{ name: 'glob' }, { name: 'read' }]
+  const list = () => f.definitions.get('pstack_check').definition.execute({ suite: 'inventory' }, { agent })
+  await assert.rejects(list(), /filesystem.read/)
+  await f.work(task, { action: 'capabilities', capability: 'filesystem.read' })
+  await f.plan(task, 'test.mjs')
+  assert.equal((await list()).discoveryOnly, true)
+  await assert.rejects(f.work(task, { action: 'report', verdict: 'PASS', evidence: 'inventory only' }), /passing pstack_check/)
+  await f.finish(task)
+  assert.equal((await f.view()).goals[0].status, 'acceptance')
+})
+
+test('Full file permission shorthand uses existing capability gates and never grants a write scope', async t => {
+  const f = await fullFixture(t)
+  const task = await f.start('edit')
+  const agent = f.agents.get(task.sessionId)
+  f.services.tools.getAll = () => [{ name: 'read' }, { name: 'write' }]
+  assert.equal((await f.work(task, { action: 'permission', capability: 'filesystem.read' })).status, 'granted')
+  await f.work(task, { action: 'permission', capability: 'filesystem.write' })
+  assert.ok(f.tasks.writeDenial(agent.session, f.cwd, { path: 'entry.mjs' }))
+  await f.plan(task, 'entry.mjs')
+  assert.equal((await f.work(task, { action: 'permission', capability: 'filesystem.write' })).status, 'granted')
+  assert.equal(f.tasks.writeDenial(agent.session, f.cwd, { path: 'entry.mjs' }), undefined)
+  assert.ok(f.tasks.writeDenial(agent.session, f.cwd, { path: 'other.mjs' }))
+})
+
+test('Full development requires a fresh passing suite after changes and allows bounded correction', async t => {
+  const f = await fullFixture(t)
+  const task = await f.start('edit')
+  const agent = f.agents.get(task.sessionId)
+  await f.plan(task, 'entry.mjs')
+  await f.check(task)
+  await writeFile(join(f.cwd, 'entry.mjs'), 'export default 1')
+  const submit = () => f.definitions.get('pstack_work').definition.execute({
+    action: 'report', verdict: 'PASS', evidence: 'tested' }, { agent, concludeTurn() {} })
+  const failed = await submit()
+  assert.equal(failed.status, 'NEEDS_CHECK')
+  assert.match(failed.reason, /node/)
+  assert.equal((await f.view()).goals[0].tasks[0].report, undefined)
+  await f.check(task)
+  assert.equal((await submit()).accepted, true)
 })

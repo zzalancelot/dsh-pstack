@@ -1,3 +1,4 @@
+import { withSeatbelt, type SeatbeltProvider } from './check-seatbelt.mjs'
 import { isRecord } from '../shared/contracts.mjs'
 import type { Agent, Stage, Task } from './workspace-domain.mjs'
 interface Execution {
@@ -140,11 +141,15 @@ export function hasReportEvidence(task: Task, fingerprint: string) {
     check.terminal && check.fingerprint === fingerprint && check.output?.trim())
 }
 
-export async function requiredSuites(cwd: string) {
+export async function projectScripts(cwd: string): Promise<Record<string, unknown>> {
   let manifest: unknown
   try { manifest = JSON.parse(await readFile(join(cwd, 'package.json'), 'utf8')) }
-  catch (error) { if (isRecord(error) && error.code === 'ENOENT') return []; throw error }
-  const scripts = isRecord(manifest) && isRecord(manifest.scripts) ? manifest.scripts : {}
+  catch (error) { if (isRecord(error) && error.code === 'ENOENT') return {}; throw error }
+  return isRecord(manifest) && isRecord(manifest.scripts) ? manifest.scripts : {}
+}
+
+export async function requiredSuites(cwd: string) {
+  const scripts = await projectScripts(cwd)
   return ['integration', 'e2e'].filter(name => scripts['test:' + name])
 }
 
@@ -177,7 +182,7 @@ function buildCommand(body: string) {
 // Probe via the actual DSH execution host, under the same read-only wrapper.
 // No model-supplied arguments, scratch directory, unconfined fallback or escalation.
 const probes = new WeakMap<Task, {key: string, result: Promise<boolean>, until: number}>()
-export function probeSandbox(tools: Registry, exec: Execution, task: Task) {
+export function probeSandbox(tools: Registry, exec: Execution, task: Task, provider?: SeatbeltProvider) {
   const policy = exec.agent.session.snapshotEvents?.().findLast(e => e.type === 'sandbox/mode' || e.type === 'permission/preset')
   const key = JSON.stringify([policy?.seq, policy?.data?.mode, task.revision])
   const prior = probes.get(task)
@@ -189,9 +194,9 @@ export function probeSandbox(tools: Registry, exec: Execution, task: Task) {
         ? '/usr/bin/bwrap --die-with-parent --unshare-net --ro-bind / / --dev /dev --proc /proc /usr/bin/true' : null
     if (!command || !tools?.execute) return false
     try {
-      const batch = await calls.run({ agent: exec.agent, command }, () => tools.execute({ agent: exec.agent, signal: exec.signal,
+      const batch = await withSeatbelt(provider, { command, inner: '/usr/bin/true', loopback: false }, () => calls.run({ agent: exec.agent, command }, () => tools.execute({ agent: exec.agent, signal: exec.signal,
         calls: [{ type: 'tool-call', name: 'bash', id: exec.callId + '-sandbox-probe',
-          arguments: JSON.stringify({ command, description: 'Check isolated shell availability', timeoutMs: 5000 }) }] }))
+          arguments: JSON.stringify({ command, description: 'Check isolated shell availability', timeoutMs: 5000 }) }] })))
       return batch.results[0]?.result?.value?.exitCode === 0
     } catch (error) {
       if (exec.signal?.aborted) throw error
@@ -202,7 +207,7 @@ export function probeSandbox(tools: Registry, exec: Execution, task: Task) {
   return result
 }
 
-export async function runCheck(tools: Registry, exec: Execution, cwd: string, task: Task, suite: string, script?: string) {
+export async function runCheck(tools: Registry, exec: Execution, cwd: string, task: Task, suite: string, script?: string, provider?: SeatbeltProvider) {
   const source = checkScript(suite, script)
   const body = suite === 'build' ? buildCommand(source) : source
   const loopback = suite === 'runtime' || suite === 'build'
@@ -223,13 +228,14 @@ export async function runCheck(tools: Registry, exec: Execution, cwd: string, ta
       scratch.push('PSTACK_TASK_' + name.toUpperCase() + '=' + quote(path))
     }
     if (suite === 'build') scratch.push('GRADLE_USER_HOME=' + quote(join(dir, 'gradle')))
-    const command = sandbox + ' /usr/bin/env GIT_OPTIONAL_LOCKS=0 PYTHONDONTWRITEBYTECODE=1 ' + scratch.join(' ') + ' ' + body
+    const inner = '/usr/bin/env GIT_OPTIONAL_LOCKS=0 PYTHONDONTWRITEBYTECODE=1 ' + scratch.join(' ') + ' ' + body
+    const command = sandbox + ' ' + inner
     const before = await projectFingerprint(cwd, task.auditLog, task.writeScopes)
     const started = Date.now()
-    const batch = await calls.run({ agent: exec.agent, command }, () => tools.execute({ agent: exec.agent, signal: exec.signal,
+    const batch = await withSeatbelt(provider, { command, inner, scratch: dir, loopback }, () => calls.run({ agent: exec.agent, command }, () => tools.execute({ agent: exec.agent, signal: exec.signal,
       calls: [{ type: 'tool-call', name: 'bash', id: exec.callId + '-test', arguments: JSON.stringify({
         command, description: 'Run isolated project ' + suite + ' tests', timeoutMs: 120000,
-      }) }] }))
+      }) }] })))
     const result = batch.results[0]?.result
     const value = result?.value
     if (!result || !value || typeof value.exitCode !== 'number' || !Number.isInteger(value.exitCode)) throw new Error(result?.error?.message || 'No terminal test result. Report BLOCKED.')
@@ -239,8 +245,8 @@ export async function runCheck(tools: Registry, exec: Execution, cwd: string, ta
     // Inspect the full stream, before truncation. Keep both exit codes.
     const failures = script ? [...full.matchAll(/(?:^|\s)((?:[\w.-]+[_-])?(?:exit(?:[ _-]?code)?|rc))\s*[:=]\s*(-?\d+)\b/gim)]
       .filter(m => Number(m[2]) !== 0).slice(0, 32).map(m => ({ name: m[1], exitCode: Number(m[2]) })) : []
-    const inner = failures[0]?.exitCode
-    const exitCode = value.exitCode || inner || 0
+    const innerCode = failures[0]?.exitCode
+    const exitCode = value.exitCode || innerCode || 0
     const output = full.slice(-2400)
     // "0 tests" / "tests 0" normally proves an empty suite. Cargo prints
     // "running 0 tests" for its empty doc-test target after a passing unit-test

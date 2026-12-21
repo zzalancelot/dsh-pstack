@@ -36,6 +36,8 @@ function recoveryHint(name: string | undefined, action: unknown, unavailable: bo
   if (name === 'pstack_route') return 'Routing failed. For an answer reply directly without a tool. Otherwise correct the action and omit unrelated fields. After exploration choose a workflow.'
   if (unavailable || action === 'capabilities') return 'Check available groups. Request only a supported capability, or report what is missing.'
   if (name === 'pstack_check') return 'Check the suite and arguments against the error. Correct the cause before rerunning. Never claim a failed check passed.'
+  if (name === 'pstack_work' && action === 'page') return 'Only use a returned pageId with its offset. For file content request filesystem.read and use read. Do not guess page IDs.'
+  if (name === 'pstack_work' && action === 'permission') return 'File tools use action=capabilities with filesystem.read or filesystem.write. Permission is only for isolatedShell in ask mode.'
   if (name === 'pstack_work' || name === 'pstack_clarify') return 'Correct the rejected fields for this action. Retain valid evidence and do not repeat completed work.'
   return 'Check the error and whether the operation took effect before retrying. Correct the arguments or use an authorized alternative.'
 }
