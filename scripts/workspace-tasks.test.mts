@@ -1,4 +1,3 @@
-import { preemption } from '../tests/task-cases.mjs'
 import { fixture as shopFixture } from './task-benchmark.mjs'
 import { pathToFileURL } from 'node:url'
 import { required } from './fixture-values.mjs'
@@ -3766,17 +3765,16 @@ test('Full coordination-01 yields a shared cart to an urgent fix, keeps the home
     await f.sync()
     assert.equal((await goal()).status, 'verified')
   }
-  const [urgent, independent, pause, resume] = preemption.followUps
   const assign = async (prompt: string, id: string) => {
     intakeRequest(f, prompt)
     return selectRoute(f, await forward(f, {}, id), 'direct', { criteria: [prompt] })
   }
   const parent = (name: string, args: Fixture) => f.definitions.get('pstack_task_' + name).definition.execute(args, { agent: f.root })
-  const a = await assign(preemption.prompt, 'a')
+  const a = await assign('Add stock totals and fix availability', 'a')
   await f.plan(a, cart)
   await edit(a, cart, text => text + 'export const units = items => items.reduce((n, x) => n + x.stock, 0)\n')
 
-  const b = await assign(urgent.prompt, 'b')
+  const b = await assign('Fix the shipping threshold', 'b')
   const pending = await f.plan(b, cart)
   assert.equal(pending.parked, 'resources')
   assert.deepEqual(pending.blockers, [a.id])
@@ -3785,11 +3783,11 @@ test('Full coordination-01 yields a shared cart to an urgent fix, keeps the home
   assert.equal((await f.tasks.get(f.root, b.id)).status, 'parked')
   assert.ok(f.tasks.writeDenial(f.agents.get(b.sessionId).session, f.cwd, { path: cart }))
 
-  const c = await assign(independent.prompt, 'c')
+  const c = await assign('Update the homepage title', 'c')
   assert.equal((await f.plan(c, page)).parked, undefined)
   await edit(c, page, text => text.replaceAll('小店周报', '小店库存周报'))
   assert.equal((await f.tasks.get(f.root, b.id)).status, 'parked')
-  intakeRequest(f, pause.prompt)
+  intakeRequest(f, 'Pause task A')
   assert.deepEqual((await parent('status', { taskId: b.id })).blockers, [a.id])
   await parent('control', { action: 'pause', taskId: a.id })
   const promoted = await f.started(f.tasks.get(f.root, b.id))
@@ -3800,7 +3798,7 @@ test('Full coordination-01 yields a shared cart to an urgent fix, keeps the home
   await verify(promoted, 'shipping')
   assert.equal((await f.view()).goals[0].tasks[0].paused, true)
 
-  intakeRequest(f, resume.prompt)
+  intakeRequest(f, 'Resume task A')
   assert.equal((await parent('status', { taskId: a.id })).paused, true)
   await parent('control', { action: 'resume', taskId: a.id })
   const resumed = await waitForFull(f, g => g.tasks[0].status === 'running' && g.tasks[0])

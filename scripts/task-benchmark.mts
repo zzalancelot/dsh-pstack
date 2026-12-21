@@ -1,8 +1,21 @@
-import { readFileSync, writeFileSync, mkdtempSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync, mkdtempSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
-import { cases, type TaskCase } from '../tests/task-cases.mjs'
+
+interface TaskCase {
+  id: string
+  check: 'exact' | 'json' | 'review'
+  expected: string
+}
+
+// The shop fixture is also used by scheduler tests in clean checkouts.
+const caseFile = new URL('../tests/task-cases.mjs', import.meta.url)
+const localCases: TaskCase[] | undefined = existsSync(caseFile) ? (await import(caseFile.href)).cases : undefined
+function requireCases() {
+  if (!localCases) throw Error('Benchmark list and score require the local tests/task-cases.mjs file.')
+  return localCases
+}
 
 // Prepare an independent, disposable copy for each run. Never execute model
 // output, start a server, contact a provider or inspect stored conversations.
@@ -71,6 +84,7 @@ function grade(item: TaskCase, value: Result) {
 }
 
 export function score(rows: Pair[]) {
+  const cases = requireCases()
   const model = rows[0]?.model
   if (!model?.trim()) throw Error('Expected paired samples for one model')
   const pairs = rows.map(r => {
@@ -107,7 +121,7 @@ export function score(rows: Pair[]) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [, , command, file] = process.argv
   if (command === 'fixture') console.log(fixture())
-  else if (command === 'list') console.log(JSON.stringify(cases, null, 2))
+  else if (command === 'list') console.log(JSON.stringify(requireCases(), null, 2))
   else if (command === 'score' && file) console.log(JSON.stringify(score(JSON.parse(readFileSync(file, 'utf8'))), null, 2))
   else throw Error('Use list, fixture or score <paired-results.json>')
 }

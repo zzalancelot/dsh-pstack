@@ -1,5 +1,6 @@
 node_modules/
 /.pnpm-store/
+/pnpm-lock.yaml
 .DS_Store
 .audit/
 artifacts/
@@ -7,3 +8,14 @@ artifacts/
 .pstack/
 pstack-acceptance-*/
 pstack-probe-*/
+
+# Local task outputs
+/APP_MVP.md
+/TEXT_TARGET
+
+# Local task benchmark cases, tests and documentation
+/docs/acceptance/task-benchmark.md
+/tests/task-benchmark.test.mjs
+/tests/task-benchmark.test.mts
+/tests/task-cases.mjs
+/tests/task-cases.mts
