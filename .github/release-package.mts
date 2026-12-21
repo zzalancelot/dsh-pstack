@@ -55,11 +55,13 @@ if (action === 'publish') {
   }
 } else {
   let published = await publishedIntegrity()
-  for (let retry = 0; published === null && retry < 10; retry++) {
+  // The registry can take minutes to expose a freshly published version to
+  // unauthenticated readers, so the Release and mirror jobs wait it out.
+  for (let retry = 0; published === null && retry < 60; retry++) {
     await delay(5000)
     published = await publishedIntegrity()
   }
-  assert.ok(published !== null, 'Published version missing from npm')
+  assert.ok(published !== null, 'Published version still missing from npm after 5 minutes')
   if (backfill) {
     assert.equal(published, FROZEN_INTEGRITY, 'npm bytes changed for the immutable 0.70.2 release')
   }
