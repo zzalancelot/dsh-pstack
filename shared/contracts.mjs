@@ -21,6 +21,7 @@ class RequestError extends Error {
     super(message);
     this.status = status;
   }
+  status;
 }
 const stageDefaults = Object.freeze({
   executionTokens: 0,
