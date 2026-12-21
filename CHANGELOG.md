@@ -1,3 +1,37 @@
+## v0.81.0
+
+**Workers stay where they belong, and the parent stays a coordinator.**
+
+**子会话归位，父会话只做协调。**
+
+### Nested sessions / 分层会话
+
+Worker sessions now nest under their parent row in the sidebar and collapse with it, so a long run reads as one thread instead of a flat list. New workers stay in the parent workspace instead of inheriting the last active directory, and spacing is tighter for dense runs.
+
+子会话现在嵌在父会话下面，随父行一起折叠，长任务读起来是一条线而不是一串散点。新派出的 worker 会留在父会话所在工作区，不再继承上一次的目录；密集并行时的间距也收紧了。
+
+### Parent as coordinator / 父会话只做协调
+
+The parent keeps clarification, dispatch and task management, and loses the ad-hoc work tools it used to carry. Complex goals are handed from the read-only analyst to dependency-aware workers, clarification and scope changes go back to the same persistent goal analyst, and DSH answers with stripped recommendation labels are still accepted. Product selection stays in the parent before any clickable prototype is dispatched.
+
+父会话保留澄清、派单与任务管理，不再携带那些零散的执行工具。复杂目标由只读分析会话交接给带依赖关系的 worker；澄清与范围变更回到同一个常驻目标分析师；DSH 剥掉推荐标签的回答也能正常识别。产品选型仍由父会话确认，之后才派发可点击原型。
+
+### Context cost / 上下文成本
+
+Idle worker tool groups are reclaimed and recoverable results are compacted, so a stalled capability stops charging every following request. In settings, the per-category loading and idle controls now sit behind a collapsed disclosure that opens only when idle recycling is on, and the whole section disables itself when recycling is switched off. Dispatch tracking follows delivery instead of repeating evidence reads, and internal pstack result prompts no longer appear in live or replayed conversations.
+
+空闲的 worker 工具组会被回收，可恢复的结果会被压缩，卡住的能力不再给之后每一次请求计费。设置页里按类别的加载策略与空闲轮数收进折叠区，只在开启空闲回收后展开，关闭回收时整段控件一并失效。派单追踪只跟到实际送达，不再重复读取证据；内部 pstack 结果提示不再出现在实时对话和回放里。
+
+### Reliability / 可靠性
+
+Worker sessions are archived together with their coordinator, archived sessions no longer count toward history or usage totals, run usage is restored across restarts, and accepted work requires an explicit delivery intent. Tests and scripts are now TypeScript with the generated JavaScript marked, so the build output stays reviewable.
+
+worker 会话会随协调者一起归档，归档会话不再计入历史与用量统计，重启后运行用量可以恢复，通过的交付必须具备明确的送达意图。测试与脚本改用 TypeScript，生成的 JavaScript 标注来源，构建产物依然可审阅。
+
+Install / 安装：`npm install ds-harness-pstack@0.81.0`
+
+[Full changelog](https://github.com/zzalancelot/dsh-pstack/compare/v0.80.0...v0.81.0)
+
 ## v0.80.0
 
 **Less context noise, tighter permissions, stronger verification.**

@@ -13,7 +13,7 @@ DSH pstack 是 DeepSeek Harness 的任务流程与多模型协作插件。它将
 在 Harness 的 **插件 → 添加插件** 中输入以下 npm 包名和版本号。
 
 ```text
-ds-harness-pstack@0.80.0
+ds-harness-pstack@0.81.0
 ```
 
 确认安装并启用，按宿主提示重启。在 **插件 → DSH pstack** 详情页配置模型与工作流程。安装不会配置模型凭据。
@@ -27,7 +27,7 @@ ds-harness-pstack@0.80.0
 首次使用时先打开一次 Desktop 完成初始化，然后完全退出应用。使用该 Desktop 自带的 `dsh` 启动器，将 npm 包安装到桌面端的配置中。
 
 ```sh
-dsh plugin --profile desktop add -w ds-harness-pstack@0.80.0
+dsh plugin --profile desktop add -w ds-harness-pstack@0.81.0
 ```
 
 独立 Web Host 使用它自己的 `dsh`、`DSH_HOME` 和 profile，将 `desktop` 改为实际使用的名称（通常为 `web`）。普通全局 CLI 不能代替 Desktop 启动器管理其保留的 `desktop` profile。
