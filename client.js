@@ -2905,7 +2905,10 @@ var pstack = (() => {
       }
     );
     function question(goal, a) {
-      return /* @__PURE__ */ React.createElement("div", { key: a.id, style: { ...S.muted, marginTop: 6 } }, a.taskIds.join(" · "), " · ", a.authority === "parent" ? "等待父会话协调" : a.dismissed ? button("重新打开 DSH 审批", () => act(goal, "reopen", { approvalId: a.id })) : a.kind === "upgrade" ? "等待 DSH 审批开启 /pstack" : "等待在 DSH 中答复");
+      return /* @__PURE__ */ React.createElement("div", { key: a.id, style: { ...S.muted, marginTop: 6 } }, a.taskIds.join(" · "), " · ", a.authority === "parent" ? "等待父会话协调" : a.dismissed ? button(
+        a.kind === "question" ? "未收到有效答复，重新打开提问" : "重新打开 DSH 审批",
+        () => act(goal, "reopen", { approvalId: a.id })
+      ) : a.kind === "upgrade" ? "等待 DSH 审批开启 /pstack" : "等待在 DSH 中答复");
     }
     function turns(goal) {
       const current = [], history = [];

@@ -1,4 +1,4 @@
-import { interviewAnswer, type Interview } from './requirements.mjs'
+import { interviewAnswer, matchesQuestionOption, type Interview } from './requirements.mjs'
 import { errorMessage } from '../shared/contracts.mjs'
 import { isRecord } from '../shared/contracts.mjs'
 import type { Agent, Approval, Controller, Goal, Session, Task, Tree, Warn } from './workspace-domain.mjs'
@@ -78,10 +78,14 @@ function decision(item: Question, result: unknown): Decision | undefined {
   if (!item.intent && !selected.length && custom?.trim()) return { action: 'decide', answer: custom.trim() }
   if (selected.length !== 1 || custom?.trim()) return
   const choice: unknown = selected[0]
-  if (typeof choice !== 'string' || !item.options.some(o => o.label === choice)) return
-  if (item.intent) return { action: 'decide', answer: choice === item.intent.approve ? 'approve' : 'reject' }
+  if (typeof choice !== 'string') return
+  if (item.intent) {
+    if (!item.options.some(o => o.label === choice)) return
+    return { action: 'decide', answer: choice === item.intent.approve ? 'approve' : 'reject' }
+  }
   if (choice === item.options.at(-1)?.label) return { action: 'delegate', future: true }
   if (choice === item.options.at(-2)?.label) return { action: 'delegate' }
+  if (!matchesQuestionOption(item.options.slice(0, -2), choice)) return
   return { action: 'decide', answer: choice }
 }
 

@@ -31,9 +31,10 @@ async function fixture(t: TestContext, options: FixtureOptions = {}) {
   // Unload like the host before removing the workspace. Scheduled refreshes
   // otherwise recreate the task store during or after recursive cleanup.
   const disposers: Cleanup[] = []
+  const unload = async () => { for (const dispose of disposers.splice(0).reverse()) await dispose() }
   t.after(async () => {
     try {
-      for (const dispose of disposers.reverse()) await dispose()
+      await unload()
     } finally {
       await rm(cwd, { recursive: true, force: true, maxRetries: 3 })
     }
@@ -87,7 +88,7 @@ async function fixture(t: TestContext, options: FixtureOptions = {}) {
     return task
   }
   const start = (...args: unknown[]) => started(tasks.create(root, ...args))
-  return { tasks, make, root, started, start, ctx, runtime, settings, services, deferredServices, calls, definitions, agents, states, cwd }
+  return { tasks, make, unload, root, started, start, ctx, runtime, settings, services, deferredServices, calls, definitions, agents, states, cwd }
 }
 function finishChild(f: WorkspaceFixture, task: WorkerTask, verdict: string | null = 'VERIFIED', report = 'PASS') {
   const session = f.agents.get(task.sessionId).session
@@ -3077,6 +3078,20 @@ test('Full native questions accept custom text, explicit delegation and user-onl
   assert.equal(worker.mode, 'lite')
 })
 
+test('Full native questions keep a recommended worker choice separate from delegation', async t => {
+  const f = await fullFixture(t)
+  f.services.userQuestions = { ask: ({ questions: [item] }: Fixture) =>
+    ({ answers: [{ id: item.id, selected: ['JSON'] }] }) }
+  const task = await f.start('format choice')
+  await f.work(task, { action: 'question', question: 'Format?', choices: ['JSON (Recommended)', 'CSV'] })
+  f.stop(task)
+  await f.sync()
+  const goal = await waitForFull(f, g => g.tasks[0].status === 'running' ? g : undefined)
+  assert.equal(goal.approvals[0].answer, 'JSON')
+  assert.equal(goal.approvals[0].actor, 'user')
+  assert.ok(!goal.delegate)
+})
+
 test('Full stop-all uses native confirmation and excludes later arrivals', async t => {
   const f = await fullFixture(t)
   const asked = deferred<Fixture>(), reply = deferred<QuestionReply>()
@@ -5122,6 +5137,72 @@ test('Full requirements sends native questions to the parent, then switches the 
   assert.equal(resumed.sessionId, analyst.sessionId)
   assert.equal(analystTools(f, resumed).listed('pstack_work'), false)
   assert.match(f.calls.filter(([kind]) => kind === 'prompt').at(-1)?.[1].content[0].text, /好友邀请/)
+})
+
+test('Full requirements resume the same analyst after DSH strips recommendation badges from a four-question follow-up', async t => {
+  const f = await fullFixture(t)
+  intakeRequest(f, '/pstack 我想做一个APP')
+  const analyst = await f.start('APP')
+  const { reply, listed } = analystTools(f, analyst)
+  await reply({ action: 'ask', questions: [
+    choice('purpose', '生活管理', '学习'), choice('platform', '双端', '网页'), choice('scope', '可点击原型', '计划单'),
+  ] }, { purpose: '生活管理', platform: '双端', scope: '可点击原型' })
+  const answers = { feature_focus: '待办事项 / 日程清单', audience: '先自己用', prototype_size: '主流程', prototype_form: 'Flutter（假数据）' }
+  await reply({ action: 'ask', questions: [
+    choice('feature_focus', '待办事项 / 日程清单（推荐）', '笔记'),
+    choice('audience', '先自己用 (Recommended)', '公开'),
+    choice('prototype_size', '主流程(推荐)', '全量'),
+    choice('prototype_form', 'Flutter（假数据）（推荐）', 'HTML'),
+  ] }, answers)
+  const goal = (await f.view()).goals[0]
+  assert.equal(goal.tasks.length, 1)
+  assert.deepEqual(goal.approvals.map((a: Fixture) => a.status), ['answered', 'answered'])
+  assert.deepEqual(JSON.parse(goal.approvals[1].answer), answers)
+  assert.equal(listed('pstack_clarify'), true)
+  assert.equal(listed('pstack_work'), false)
+  const last = f.calls.filter(([kind]) => kind === 'prompt').at(-1)?.[1]
+  assert.ok(last)
+  assert.equal(last.sessionId, analyst.sessionId)
+  assert.match(last.content[0].text, /生活管理.*Flutter（假数据）/)
+})
+
+test('Full requirements only accept unambiguous DSH labels and require exact confirmation', async () => {
+  const { interviewAnswer } = await import('../lib/requirements.mjs')
+  const submit = (labels: string[], answer: string, confirmation = false) => interviewAnswer(
+    [choice('scope', ...labels)], { answers: [{ id: 'scope', selected: [answer] }] }, confirmation)
+  assert.ok(submit(['A（推荐）','B'], 'A（推荐）'))
+  assert.ok(submit(['A','A（推荐）'], 'A'))
+  assert.ok(submit(['A','A（推荐）'], 'A（推荐）'))
+  assert.equal(submit(['A（推荐）','A (Recommended)'], 'A'), undefined)
+  assert.equal(submit(['A（推荐）','B'], 'A（其他）'), undefined)
+  assert.equal(submit(['A（推荐）附注','B'], 'A'), undefined)
+  assert.equal(submit(['确认开始实施（推荐）','继续讨论'], '确认开始实施', true), undefined)
+})
+
+test('Full requirements reload only the pending round and keep previous answers', async t => {
+  const f = await fullFixture(t)
+  intakeRequest(f, '梳理需求范围')
+  const analyst = await f.start('原型')
+  const { reply, clarify } = analystTools(f, analyst)
+  await reply({ action: 'ask', questions: [choice('platform', '双端', '网页')] }, { platform: '双端' })
+  f.services.userQuestions = { ask: () => ({ answers: [] }) }
+  await clarify({ action: 'ask', questions: [choice('audience', '自用（推荐）', '公开')] })
+  f.stop(analyst)
+  await f.sync()
+  await waitForFull(f, g => g.approvals[1].dismissed)
+  await f.unload()
+  const asked: string[] = []
+  f.services.userQuestions = { ask: ({ questions }: Fixture) => {
+    asked.push(...questions.map((q: Fixture) => q.id))
+    return { answers: [{ id: 'audience', selected: ['自用'] }] }
+  } }
+  const restored = f.make()
+  const view = () => restored.full.center('root')
+  const group = await waitForFull({ ...f, view }, g => g.tasks[0].status === 'running' ? g : undefined)
+  assert.deepEqual(asked, ['audience'])
+  assert.equal(group.tasks[0].sessionId, analyst.sessionId)
+  assert.equal(group.approvals[1].status, 'answered')
+  assert.match(f.calls.filter(([kind]) => kind === 'prompt').at(-1)?.[1].content[0].text, /双端.*自用/)
 })
 
 test('Full plan remains advisory and an amendment reuses the analyst without prior authorization', async t => {

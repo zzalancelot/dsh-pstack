@@ -92,6 +92,16 @@ export function interview(state: Requirements, args: WorkerInput) {
     detail: [prompt, selections(state), '验收条件', ...criteria.map(c => '• ' + c)].filter(Boolean).join('\n'), options }], proposal: { prompt, criteria, clickable } }
 }
 
+// DSH's submittedLabel removes one trailing recommendation badge, unless
+// the short label is itself an option. Older clients can return the full
+// label. Never guess when multiple decorated options have the same short text.
+export function matchesQuestionOption(options: { label: string }[], choice: unknown): choice is string {
+  if (typeof choice !== 'string' || !choice.trim()) return false
+  if (options.some(o => o.label === choice)) return true
+  const suffix = /\s*(?:\((?:recommended|推荐)\)|（(?:recommended|推荐)）)\s*$/i
+  return options.filter(o => o.label.replace(suffix, '') === choice).length === 1
+}
+
 // DSH owns the answer. A dismissed, incomplete, duplicated or mismatched
 // response must leave the card pending, never advance implementation.
 export function interviewAnswer(items: Interview[], result: unknown, confirmation: boolean) {
@@ -104,7 +114,8 @@ export function interviewAnswer(items: Interview[], result: unknown, confirmatio
     const custom = row.custom?.trim()
     const [choice] = row.selected
     if (custom && !confirmation && !row.selected.length) values[row.id] = field(custom, 1600)
-    else if (!custom && row.selected.length === 1 && item.options.some(o => o.label === choice))
+    else if (!custom && row.selected.length === 1 && (confirmation
+      ? item.options.some(o => o.label === choice) : matchesQuestionOption(item.options, choice)))
       values[row.id] = choice
     else return
   }
