@@ -1654,25 +1654,28 @@ if (card !== undefined) {
   const panelField = (label: string) => nodes(drawPanel(), n => n.props?.['aria-label'] === label)[0]
   const browserIdle = '浏览器空闲回收轮数'
   const idleToggle = '自动回收空闲工具'
-  const idleMenu = () => panelField('工具加载与回收设置').props
-  if (idleMenu()['aria-expanded'] || idleMenu().disabled || panelField(browserIdle) || panelField('浏览器加载策略'))
+  const idleMenu = () => nodes(drawPanel(), n => n.type === 'details' && n.children[0]?.children?.includes(idleToggle))[0]
+  const idleSummary = () => idleMenu().children[0].props
+  const toggleIdleMenu = () => idleSummary().onClick({ preventDefault() {} })
+  if (idleMenu().props.open || idleSummary()['aria-disabled'] || panelField(browserIdle) || panelField('浏览器加载策略'))
     failures.push('idle settings should start collapsed')
-  idleMenu().onClick()
-  if (!idleMenu()['aria-expanded'] || !panelField('浏览器加载策略')) failures.push('idle menu did not expand')
+  toggleIdleMenu()
+  if (!idleMenu().props.open || !panelField('浏览器加载策略')) failures.push('idle menu did not expand')
   if (panelField(browserIdle).props.defaultValue !== 3) failures.push('missing browser idle default')
   await panelField(browserIdle).props.onBlur({ currentTarget: { valueAsNumber: 0 } })
   if (host.capability.idle || !JSON.stringify(drawPanel()).includes('空闲轮数须为')) failures.push('invalid idle setting submitted')
   await panelField(browserIdle).props.onBlur({ currentTarget: { valueAsNumber: 7 } })
   await panelField(idleToggle).props.onChange({ target: { checked: false } })
-  if (host.idle.enabled || !idleMenu().disabled || idleMenu()['aria-expanded'] || panelField(browserIdle) || panelField('浏览器加载策略'))
+  toggleIdleMenu()
+  if (host.idle.enabled || !idleSummary()['aria-disabled'] || idleMenu().props.open || panelField(browserIdle) || panelField('浏览器加载策略'))
     failures.push('disabled idle controls remain active')
   await panelField(idleToggle).props.onChange({ target: { checked: true } })
-  if (idleMenu().disabled || idleMenu()['aria-expanded'] || panelField(browserIdle)) failures.push('re-enabling should leave idle menu collapsed')
-  idleMenu().onClick()
+  if (idleSummary()['aria-disabled'] || idleMenu().props.open || panelField(browserIdle)) failures.push('re-enabling should leave idle menu collapsed')
+  toggleIdleMenu()
   if (panelField(browserIdle).props.defaultValue !== 7) failures.push('idle window not preserved')
   await nodes(drawPanel(), n => n.type === 'select')[0].props.onChange({ target: { value: 'disabled' } })
   if (host.capability.category !== 'browser' || host.capability.mode !== 'disabled') failures.push('capability policy missing')
-  idleMenu().onClick()
+  toggleIdleMenu()
   if (panelField('浏览器加载策略')) failures.push('idle menu did not collapse')
   if (JSON.stringify(drawPanel()).includes('启动提示词') || !panelField('搜索能力'))
     failures.push('capability search should remain available without a startup prompt preview')

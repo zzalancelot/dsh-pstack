@@ -123,6 +123,51 @@ export function CapabilityPanel({ generation }: { generation: boolean }) {
   const counts = (kind: string) => rows.filter((r) => r.kind === kind).length
   const full = { gridColumn: '1 / -1', minWidth: 0 } as const
   const note = { ...full, ...S.muted, overflowWrap: 'anywhere' } as const
+  const idleDisabled = !idle?.enabled || busy
+  const policyFields = inventory && (!idle || expanded) && (
+    <div className="pstack-settings-grid" style={{ ...S.grid, ...full }}>
+      {idle && (
+        <div style={note}>
+          每次模型请求计一轮。按需加载的工具组连续未使用时隐藏，再次需要可重新申请。自动加载的工具不回收。
+        </div>
+      )}
+      {Object.entries(inventory.policies).map(([category, mode]) => {
+        const label = labels[category] ?? category
+        return (
+          <div key={category} className="pstack-settings-grid" style={{ ...S.grid, ...full }}>
+            <span className="pstack-setting-label" style={S.name}>
+              {label}
+              <span style={S.muted}> · {rows.filter((r) => r.kind === 'tool' && r.category === category).length}</span>
+            </span>
+            <div className="pstack-capability-field" style={S.wide}>
+              <select
+                aria-label={label + '加载策略'}
+                style={{ ...S.field, flex: '1 1 156px' }}
+                value={mode}
+                disabled={busy}
+                onChange={(e) => inspect({ category, mode: e.target.value })}
+              >
+                <option value="on-demand">按需申请</option>
+                <option value="automatic">授权后自动加载</option>
+                <option value="disabled">不加载</option>
+              </select>
+              {idleField(category, label)}
+            </div>
+          </div>
+        )
+      })}
+      {idle?.enabled && (
+        <div className="pstack-settings-grid" style={{ ...S.grid, ...full }}>
+          <span className="pstack-setting-label" style={S.name}>Shell</span>
+          <div className="pstack-capability-field" style={S.wide}>
+            <span style={{ ...S.muted, flex: '1 1 156px' }}>仅适用于原生子会话的 Bash</span>
+            {idleField('shell', 'Shell')}
+          </div>
+        </div>
+      )}
+      <div style={note}>{idle ? '策略选择后自动保存，轮数按回车或移开焦点保存。' : '策略选择后自动保存。'}</div>
+    </div>
+  )
   return (
     <details
       style={full}
@@ -165,79 +210,35 @@ export function CapabilityPanel({ generation }: { generation: boolean }) {
                 {warning}
               </div>
             ))}
-            {idle && (
-              <div style={{ ...full, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                <label style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <input
-                    type="checkbox"
-                    aria-label="自动回收空闲工具"
-                    checked={idle.enabled}
-                    disabled={busy}
-                    onChange={(e) => {
-                      if (!e.target.checked) setIdleOpen(false)
-                      return inspect({ idle: { ...idle, enabled: e.target.checked } })
+            {idle ? (
+              <div style={{ ...full, display: 'flex', alignItems: 'baseline', gap: 8 }}>
+                <input
+                  type="checkbox"
+                  aria-label="自动回收空闲工具"
+                  checked={idle.enabled}
+                  disabled={busy}
+                  onChange={(e) => {
+                    if (!e.target.checked) setIdleOpen(false)
+                    return inspect({ idle: { ...idle, enabled: e.target.checked } })
+                  }}
+                />
+                <details open={expanded} style={{ flex: 1, minWidth: 0 }}>
+                  <summary
+                    aria-disabled={idleDisabled}
+                    tabIndex={idleDisabled ? -1 : 0}
+                    style={idleDisabled ? { cursor: 'default', opacity: 0.55 } : undefined}
+                    onClick={(e) => {
+                      e.preventDefault()
+                      if (!idleDisabled) setIdleOpen(!expanded)
                     }}
-                  />
-                  自动回收空闲工具
-                </label>
-                <button
-                  type="button"
-                  aria-label="工具加载与回收设置"
-                  aria-expanded={expanded}
-                  disabled={!idle.enabled || busy}
-                  onClick={() => setIdleOpen(!expanded)}
-                  style={{ ...S.ghost, display: 'flex', alignItems: 'center', gap: 4, marginLeft: 'auto' }}
-                >
-                  {expanded ? '收起设置' : '展开设置'}
-                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                    <path d={expanded ? 'M4 10L8 6L12 10' : 'M4 6L8 10L12 6'} stroke="currentColor" strokeWidth="1.5" />
-                  </svg>
-                </button>
+                  >
+                    自动回收空闲工具
+                  </summary>
+                  {policyFields}
+                </details>
               </div>
-            )}
-            {(!idle || expanded) && (
-              <div className="pstack-settings-grid" style={{ ...S.grid, ...full }}>
-                {idle && (
-                  <div style={note}>
-                    每次模型请求计一轮。按需加载的工具组连续未使用时隐藏，再次需要可重新申请。自动加载的工具不回收。
-                  </div>
-                )}
-                {Object.entries(inventory.policies).map(([category, mode]) => {
-                  const label = labels[category] ?? category
-                  return (
-                    <div key={category} className="pstack-settings-grid" style={{ ...S.grid, ...full }}>
-                      <span className="pstack-setting-label" style={S.name}>
-                        {label}
-                        <span style={S.muted}> · {rows.filter((r) => r.kind === 'tool' && r.category === category).length}</span>
-                      </span>
-                      <div className="pstack-capability-field" style={S.wide}>
-                        <select
-                          aria-label={label + '加载策略'}
-                          style={{ ...S.field, flex: '1 1 156px' }}
-                          value={mode}
-                          disabled={busy}
-                          onChange={(e) => inspect({ category, mode: e.target.value })}
-                        >
-                          <option value="on-demand">按需申请</option>
-                          <option value="automatic">授权后自动加载</option>
-                          <option value="disabled">不加载</option>
-                        </select>
-                        {idleField(category, label)}
-                      </div>
-                    </div>
-                  )
-                })}
-                {idle?.enabled && (
-                  <div className="pstack-settings-grid" style={{ ...S.grid, ...full }}>
-                    <span className="pstack-setting-label" style={S.name}>Shell</span>
-                    <div className="pstack-capability-field" style={S.wide}>
-                      <span style={{ ...S.muted, flex: '1 1 156px' }}>仅适用于原生子会话的 Bash</span>
-                      {idleField('shell', 'Shell')}
-                    </div>
-                  </div>
-                )}
-                <div style={note}>{idle ? '策略选择后自动保存，轮数按回车或移开焦点保存。' : '策略选择后自动保存。'}</div>
-              </div>
+            ) : (
+              policyFields
             )}
             <input
               type="search"

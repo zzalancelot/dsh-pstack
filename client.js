@@ -812,6 +812,23 @@ var pstack = (() => {
     const counts = (kind) => rows2.filter((r) => r.kind === kind).length;
     const full = { gridColumn: "1 / -1", minWidth: 0 };
     const note = { ...full, ...S.muted, overflowWrap: "anywhere" };
+    const idleDisabled = !idle?.enabled || busy;
+    const policyFields = inventory && (!idle || expanded) && /* @__PURE__ */ React.createElement("div", { className: "pstack-settings-grid", style: { ...S.grid, ...full } }, idle && /* @__PURE__ */ React.createElement("div", { style: note }, "每次模型请求计一轮。按需加载的工具组连续未使用时隐藏，再次需要可重新申请。自动加载的工具不回收。"), Object.entries(inventory.policies).map(([category, mode]) => {
+      const label = labels[category] ?? category;
+      return /* @__PURE__ */ React.createElement("div", { key: category, className: "pstack-settings-grid", style: { ...S.grid, ...full } }, /* @__PURE__ */ React.createElement("span", { className: "pstack-setting-label", style: S.name }, label, /* @__PURE__ */ React.createElement("span", { style: S.muted }, " · ", rows2.filter((r) => r.kind === "tool" && r.category === category).length)), /* @__PURE__ */ React.createElement("div", { className: "pstack-capability-field", style: S.wide }, /* @__PURE__ */ React.createElement(
+        "select",
+        {
+          "aria-label": label + "加载策略",
+          style: { ...S.field, flex: "1 1 156px" },
+          value: mode,
+          disabled: busy,
+          onChange: (e) => inspect({ category, mode: e.target.value })
+        },
+        /* @__PURE__ */ React.createElement("option", { value: "on-demand" }, "按需申请"),
+        /* @__PURE__ */ React.createElement("option", { value: "automatic" }, "授权后自动加载"),
+        /* @__PURE__ */ React.createElement("option", { value: "disabled" }, "不加载")
+      ), idleField(category, label)));
+    }), idle?.enabled && /* @__PURE__ */ React.createElement("div", { className: "pstack-settings-grid", style: { ...S.grid, ...full } }, /* @__PURE__ */ React.createElement("span", { className: "pstack-setting-label", style: S.name }, "Shell"), /* @__PURE__ */ React.createElement("div", { className: "pstack-capability-field", style: S.wide }, /* @__PURE__ */ React.createElement("span", { style: { ...S.muted, flex: "1 1 156px" } }, "仅适用于原生子会话的 Bash"), idleField("shell", "Shell"))), /* @__PURE__ */ React.createElement("div", { style: note }, idle ? "策略选择后自动保存，轮数按回车或移开焦点保存。" : "策略选择后自动保存。"));
     return /* @__PURE__ */ React.createElement(
       "details",
       {
@@ -822,7 +839,7 @@ var pstack = (() => {
         }
       },
       /* @__PURE__ */ React.createElement("summary", null, "子会话能力管理"),
-      /* @__PURE__ */ React.createElement("div", { className: "pstack-settings-grid", style: S.grid }, /* @__PURE__ */ React.createElement("div", { style: S.intro }, "本机扫描不调用模型。策略只控制工具展示，不能授予权限。未接入 Full 执行规则的工具仅列入清单。"), /* @__PURE__ */ React.createElement("div", { style: { ...full, display: "flex", alignItems: "center", flexWrap: "wrap", gap: 8 } }, /* @__PURE__ */ React.createElement("span", { role: "status", style: { ...S.muted, marginRight: "auto" } }, inventory && `工具 ${counts("tool")} · 技能 ${counts("skill")} · 提示段 ${counts("prompt")} · 新增或变化 ${inventory.changed} · 移除 ${inventory.removed}`), /* @__PURE__ */ React.createElement("button", { type: "button", style: S.ghost, disabled: busy, onClick: () => inspect() }, busy ? "扫描中…" : "重新扫描")), error && /* @__PURE__ */ React.createElement("div", { role: "alert", style: { ...note, color: "var(--dsw-alias-state-error-primary)" } }, error), inventory && /* @__PURE__ */ React.createElement(React.Fragment, null, inventory.isolation && /* @__PURE__ */ React.createElement("div", { role: "status", style: note }, inventory.isolation.status === "filtered" ? "最近一次额外过滤的工具 · " : "最近一次隔离失败的工具 · ", inventory.isolation.tools.join("、")), inventory.warnings.map((warning) => /* @__PURE__ */ React.createElement("div", { key: warning, style: { ...full, overflowWrap: "anywhere" } }, warning)), idle && /* @__PURE__ */ React.createElement("div", { style: { ...full, display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" } }, /* @__PURE__ */ React.createElement("label", { style: { display: "flex", alignItems: "center", gap: 8 } }, /* @__PURE__ */ React.createElement(
+      /* @__PURE__ */ React.createElement("div", { className: "pstack-settings-grid", style: S.grid }, /* @__PURE__ */ React.createElement("div", { style: S.intro }, "本机扫描不调用模型。策略只控制工具展示，不能授予权限。未接入 Full 执行规则的工具仅列入清单。"), /* @__PURE__ */ React.createElement("div", { style: { ...full, display: "flex", alignItems: "center", flexWrap: "wrap", gap: 8 } }, /* @__PURE__ */ React.createElement("span", { role: "status", style: { ...S.muted, marginRight: "auto" } }, inventory && `工具 ${counts("tool")} · 技能 ${counts("skill")} · 提示段 ${counts("prompt")} · 新增或变化 ${inventory.changed} · 移除 ${inventory.removed}`), /* @__PURE__ */ React.createElement("button", { type: "button", style: S.ghost, disabled: busy, onClick: () => inspect() }, busy ? "扫描中…" : "重新扫描")), error && /* @__PURE__ */ React.createElement("div", { role: "alert", style: { ...note, color: "var(--dsw-alias-state-error-primary)" } }, error), inventory && /* @__PURE__ */ React.createElement(React.Fragment, null, inventory.isolation && /* @__PURE__ */ React.createElement("div", { role: "status", style: note }, inventory.isolation.status === "filtered" ? "最近一次额外过滤的工具 · " : "最近一次隔离失败的工具 · ", inventory.isolation.tools.join("、")), inventory.warnings.map((warning) => /* @__PURE__ */ React.createElement("div", { key: warning, style: { ...full, overflowWrap: "anywhere" } }, warning)), idle ? /* @__PURE__ */ React.createElement("div", { style: { ...full, display: "flex", alignItems: "baseline", gap: 8 } }, /* @__PURE__ */ React.createElement(
         "input",
         {
           type: "checkbox",
@@ -834,34 +851,19 @@ var pstack = (() => {
             return inspect({ idle: { ...idle, enabled: e.target.checked } });
           }
         }
-      ), "自动回收空闲工具"), /* @__PURE__ */ React.createElement(
-        "button",
+      ), /* @__PURE__ */ React.createElement("details", { open: expanded, style: { flex: 1, minWidth: 0 } }, /* @__PURE__ */ React.createElement(
+        "summary",
         {
-          type: "button",
-          "aria-label": "工具加载与回收设置",
-          "aria-expanded": expanded,
-          disabled: !idle.enabled || busy,
-          onClick: () => setIdleOpen(!expanded),
-          style: { ...S.ghost, display: "flex", alignItems: "center", gap: 4, marginLeft: "auto" }
+          "aria-disabled": idleDisabled,
+          tabIndex: idleDisabled ? -1 : 0,
+          style: idleDisabled ? { cursor: "default", opacity: 0.55 } : void 0,
+          onClick: (e) => {
+            e.preventDefault();
+            if (!idleDisabled) setIdleOpen(!expanded);
+          }
         },
-        expanded ? "收起设置" : "展开设置",
-        /* @__PURE__ */ React.createElement("svg", { width: "14", height: "14", viewBox: "0 0 16 16", fill: "none", "aria-hidden": "true" }, /* @__PURE__ */ React.createElement("path", { d: expanded ? "M4 10L8 6L12 10" : "M4 6L8 10L12 6", stroke: "currentColor", strokeWidth: "1.5" }))
-      )), (!idle || expanded) && /* @__PURE__ */ React.createElement("div", { className: "pstack-settings-grid", style: { ...S.grid, ...full } }, idle && /* @__PURE__ */ React.createElement("div", { style: note }, "每次模型请求计一轮。按需加载的工具组连续未使用时隐藏，再次需要可重新申请。自动加载的工具不回收。"), Object.entries(inventory.policies).map(([category, mode]) => {
-        const label = labels[category] ?? category;
-        return /* @__PURE__ */ React.createElement("div", { key: category, className: "pstack-settings-grid", style: { ...S.grid, ...full } }, /* @__PURE__ */ React.createElement("span", { className: "pstack-setting-label", style: S.name }, label, /* @__PURE__ */ React.createElement("span", { style: S.muted }, " · ", rows2.filter((r) => r.kind === "tool" && r.category === category).length)), /* @__PURE__ */ React.createElement("div", { className: "pstack-capability-field", style: S.wide }, /* @__PURE__ */ React.createElement(
-          "select",
-          {
-            "aria-label": label + "加载策略",
-            style: { ...S.field, flex: "1 1 156px" },
-            value: mode,
-            disabled: busy,
-            onChange: (e) => inspect({ category, mode: e.target.value })
-          },
-          /* @__PURE__ */ React.createElement("option", { value: "on-demand" }, "按需申请"),
-          /* @__PURE__ */ React.createElement("option", { value: "automatic" }, "授权后自动加载"),
-          /* @__PURE__ */ React.createElement("option", { value: "disabled" }, "不加载")
-        ), idleField(category, label)));
-      }), idle?.enabled && /* @__PURE__ */ React.createElement("div", { className: "pstack-settings-grid", style: { ...S.grid, ...full } }, /* @__PURE__ */ React.createElement("span", { className: "pstack-setting-label", style: S.name }, "Shell"), /* @__PURE__ */ React.createElement("div", { className: "pstack-capability-field", style: S.wide }, /* @__PURE__ */ React.createElement("span", { style: { ...S.muted, flex: "1 1 156px" } }, "仅适用于原生子会话的 Bash"), idleField("shell", "Shell"))), /* @__PURE__ */ React.createElement("div", { style: note }, idle ? "策略选择后自动保存，轮数按回车或移开焦点保存。" : "策略选择后自动保存。")), /* @__PURE__ */ React.createElement(
+        "自动回收空闲工具"
+      ), policyFields)) : policyFields, /* @__PURE__ */ React.createElement(
         "input",
         {
           type: "search",
