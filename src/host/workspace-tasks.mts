@@ -122,7 +122,11 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
     else runtime.release?.(tree.session, 'workspace-tasks')
   }
   const shutdown = new AbortController()
-  const optimizer = createWorkerOptimizer(ctx, shutdown.signal, undefined, (session?: Session) => !!session && (visible({ session }, true) || !!runtime?.canList?.(session) || !!runtime?.isActive?.(session)))
+  function coordinatorMode(session: Session): boolean | 'full' {
+    if (visible({ session }, true, full.preview(session))) return 'full'
+    return !!runtime?.canList?.(session) || !!runtime?.isActive?.(session)
+  }
+  const optimizer = createWorkerOptimizer(ctx, shutdown.signal, undefined, coordinatorMode)
   // A paused or terminal task releases whatever scope or scheduler slot it held,
   // which can unblock other coordinators parked on the same workspace directory.
   // These transitions are observed and persisted in several places outside
@@ -263,6 +267,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
     if (data.activeBatchId !== null && typeof data.activeBatchId !== 'string') data.activeBatchId = null
     // A restored worker may use a guarded tool without reacquiring first.
     if (data.tasks.some(task => task.resourceLease)) await resources.recover(cwd)
+    if (data.enabled && data.tasks.some(unfinished)) runtime.restoreWorkers?.(id, cwd, data.tasks)
     const persistedReleased = releasedIds(data.tasks)
     let recoveredQueue = false
     for (const task of data.tasks) {
@@ -1064,7 +1069,18 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
       const job = assignment(payload.agent.session)
       if (job?.goalId) await load(job.coordinatorSessionId)
       restrictWorker(payload.agent)
-      if (!job?.goalId) return next()
+      if (!job?.goalId) {
+        const decision = await next()
+        if (decision.kind !== 'enter' || !visible(payload.agent, true, full.preview(payload.agent.session))) return decision
+        const messages = decision.messages.filter(m => m.source?.kind !== 'skill-catalog').map(m => {
+          const source = m.source
+          if (source?.kind !== 'skill-invocation' || source.form !== 'instructions' ||
+              !source.name || !['pstack', ...(settings.aliases ?? [])].includes(source.name)) return m
+          // Preserve the invocation identity for mode activation and replay.
+          return { ...m, content: [{ type: 'text', text: 'Full pstack coordinator. Follow the current phase instructions. Never execute engineering work yourself.' }] }
+        })
+        return { ...decision, messages }
+      }
       const tree = trees.get(job.coordinatorSessionId)
       const task = tree?.data.tasks.find(t => t.id === job.taskId && t.sessionId === payload.agent.session.id)
       if (tree && task && settings.stageLimits && RUNNING.has(task.status)) {

@@ -1,6 +1,7 @@
+import { analystContext } from './analyst-context.mjs'
 import { parseHandoff, routing } from './analysis-handoff.mjs'
 import { intakePhase, coordinatorPhases, type Phase } from './coordinator-intake.mjs'
-import { discussing, interview, clarificationSchema, reopenRequirements } from './requirements.mjs'
+import { discussing, interview, needsConfirmation, clarificationSchema, reopenRequirements } from './requirements.mjs'
 export { coordinatorNotice } from './coordinator-intake.mjs'
 import { isAgent } from './workspace-state.mjs'
 import type { Actor, Agent, Approval, Check, Goal, GoalTask, Part, Session, SessionEvent, Task, Tree } from './workspace-domain.mjs'
@@ -295,7 +296,11 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
       intakeMode(session, text)
       if (text) requests.set(session.id, text)
     }
-    if (event.type === 'turn/end') resetPhase(session)
+    if (event.type === 'turn/end') {
+      // The final coordinator turn lands after the workers have stopped.
+      if (phases.get(session) === 'summary' && trees.has(session.id)) wake(session.id)
+      resetPhase(session)
+    }
   }
   function workerFor(session: Session, preview = false) {
     const job = assignment(session)
@@ -371,8 +376,10 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
       } else if (discovery) {
         // Preserve the user's own wording. Coordinator guesses, task lists
         // and synthetic acceptance criteria cannot authorize implementation.
-        args = { title: args.title, prompt: request || args.prompt, discovery, taskType: 'development',
-          ...(args.constraints && { constraints: args.constraints }), ...(args.acceptanceLevel && { acceptanceLevel: args.acceptanceLevel }) }
+        const original = request || args.prompt
+        const constraints = args.constraints?.filter(c => c.trim() && request?.includes(c))
+        args = { title: args.title, prompt: original, discovery, taskType: 'development',
+          ...(constraints?.length && { constraints }), ...(args.acceptanceLevel && { acceptanceLevel: args.acceptanceLevel }) }
       }
       const { data, goal, tasks } = intake(tree, args, request, taskId, callId, available)
       goal.notifyParent = true
@@ -505,7 +512,15 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
       const { task, goal } = workerFor(exec.agent.session) ?? {}
       if (!task || task.id !== job.taskId || !task.requirements || !discussing(task) || task.approvalId || task.report)
         throw new Error('Inactive requirements analyst')
+      if (args.action === 'context') {
+        const restrictions = [goal.original, ...goal.constraints, ...Object.values(task.requirements.answers)].join(' ')
+        if (/(?:不允许|不要|禁止|不得|别|不)(?:查看|读取?|访问|查阅|扫描)|(?:do not|don't|never) (?:read|access|inspect|look at|scan)/i.test(restrictions))
+          throw new Error('Project background disabled by request')
+        return analystContext(tree.cwd, args.document)
+      }
       if (args.action === 'deliver') {
+        if (needsConfirmation(task.requirements))
+          throw new Error('Cannot finish with advice. Use confirm with scope and criteria, or ask for missing decisions.')
         const evidence = args.prompt?.trim()
         if (!evidence || evidence.length > 16000) throw new Error('Expected a plan or advice up to 16000 characters')
         task.report = { version: 1, verdict: 'PASS', evidence, at: Date.now() }
@@ -1220,7 +1235,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
       execute,
     }, agent => isAgent(agent) && !!assignment(agent.session)?.goalId &&
       (name === 'pstack_clarify') === !!assignment(agent.session)?.clarifying)
-    register('pstack_clarify', 'Ask native questions, confirm implementation scope, or deliver a plan without implementation. Each action ends the turn.',
+    register('pstack_clarify', 'Use context for project references, ask for missing decisions, confirm for prototype or implementation, deliver for advice only. Only context continues the turn.',
       clarificationSchema, ['action'], clarify)
     register('pstack_work', 'inventory: after inventory check, query top/namedTests/tests/fixtures/helpers/files/extensions, optional relative scope, summaryOnly or offset=nextOffset. capabilities: request filesystem.read, filesystem.write, browser, mobile or remote.read via capability for next step. skills: ask parent for a needed capability before acting. Use returned instructions within existing permissions. If choose, request one returned category. permission: ask for isolatedShell only in ask mode, never system elevation. question/upgrade: ask user in parent via DSH, then stop. context: session policy, capabilities, instructions and log. details: full task or delivery by taskId. evidence: query=reads for merged ranges, list by taskId, replay by evidenceId and offset or line. Historical only, recheck changed files. register: plan + relative writeScopes before edits/additions. report: verdict, evidence, coverage {C1:["evidence"],C2:["ev-12"]}. supplement: draftId after targeted reads. remap: draftId + coverage only; acceptance ISSUES needs owner taskId.',
       { action: { type: 'string', enum: ['register','upgrade','question','conflict','report','details','context','skills','capabilities','page','inventory','evidence','remap','supplement','permission'] },

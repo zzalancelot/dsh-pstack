@@ -253,7 +253,7 @@ function filterWorker(result: Assembly, worker: Worker, first: boolean, declarat
   return filtered
 }
 
-export function createWorkerOptimizer(ctx: WorkspaceContext, signal: AbortSignal, home = process.env.DSH_HOME || join(homedir(), '.dsh'), coordinator: (session: Session) => boolean = () => false) {
+export function createWorkerOptimizer(ctx: WorkspaceContext, signal: AbortSignal, home = process.env.DSH_HOME || join(homedir(), '.dsh'), coordinator: (session: Session) => boolean | 'full' = () => false) {
   const path = join(home, 'pstack', 'worker-optimization.json')
   let profile: Profile | undefined
   let running: Promise<{route: string, count: number, classified: number}> | undefined
@@ -358,12 +358,18 @@ export function createWorkerOptimizer(ctx: WorkspaceContext, signal: AbortSignal
       pool.observe(filtered, first)
       return filtered
     }
-    if (!coordinator(session)) return result
+    const mode = coordinator(session)
+    if (!mode) return result
     const purge = coordinatorOptIn(session)
     const scoped = Array.isArray(context.toolStep?.declarations)
     const tools = new Set(context.toolStep?.declarations?.map(t => t.name))
     const allows = (name: string) => {
       if (purgeSection(name)) return purge
+      // Full has no engineering tools. Keep host policy, unknown sections,
+      // explicitly requested purge context and user-facing delivery guidance.
+      if (mode === 'full' && (name === 'context:file-reference' || name === 'harness:source' ||
+          name === 'computer-use:dsh-cua' || (name.startsWith('tool:') &&
+          (name in optional || fileHints.has(name) || ['tool:write','tool:edit','tool:apply_patch','tool:bash'].includes(name))))) return false
       if (!scoped) return true
       if (name === 'computer-use:dsh-cua') return tools.has('cua_run_code')
       if (name === 'tool:bridge-browser') return [...tools].some(t => t.startsWith('browser_'))

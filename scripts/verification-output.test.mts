@@ -120,6 +120,11 @@ const mode=await readFile(join(process.cwd(),'mode'),'utf8');if(mode==='exit')pr
   assert.deepEqual(names(agent), common)
   await tasks.setEnabled(session.id, true)
   assert.deepEqual(names(agent), ['pstack_task_create', 'pstack_task_status', 'pstack_task_output', 'pstack_task_control', 'pstack_task_batch'].sort())
+  // The coordinator only exposes the tools for the current user request.
+  const request = (id: string, text: string) => session.append('user/message',
+    { id, role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text }] }, { surfaceOp: 'append' })
+  request('legacy-status', '查看任务进度')
+  assert.deepEqual(names(agent), ['pstack_task_status'])
   let sequence = 0
   const run = async (name: string, args: Fixture) => {
     const batch = await tools.execute({ agent, signal: new AbortController().signal,
@@ -208,6 +213,7 @@ const mode=await readFile(join(process.cwd(),'mode'),'utf8');if(mode==='exit')pr
   assert.equal(tasks.isWorker(child.id), true)
   assert.equal(tasks.visible({ session: child }), false)
   assert.ok(!tools.get('pstack_task_create', worker))
+  request('dispatch', 'Modify module')
   assert.ok(tools.get('pstack_task_create', agent))
   assert.deepEqual(names(worker), common, 'worker has its own /pstack but cannot schedule sessions')
   const intake = await tools.execute({ agent, signal: new AbortController().signal,
@@ -217,6 +223,7 @@ const mode=await readFile(join(process.cwd(),'mode'),'utf8');if(mode==='exit')pr
   assert.equal(intake.concluded, true)
   const dispatched = intake.results[0].result.value
   assert.equal(dispatched.mode, 'lite')
+  request('intake-status', '查看任务进度')
   const until = Date.now() + 3000
   while ((await run('status', { taskId: dispatched.id })).status === 'starting' && Date.now() < until) {
     await new Promise(resolve => setTimeout(resolve, 10))

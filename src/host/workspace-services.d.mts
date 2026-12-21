@@ -79,6 +79,7 @@ export interface WorkspaceRuntime {
   canList?(session: Session): boolean
   isActive(session: Session): boolean
   execution?(id: string, options?: {forTaskSwitch: true}): {participants: {route?:string}[], coordinator?:string} | null
+  restoreWorkers?(rootSession: string, cwd: string, tasks: Task[]): void
   recordWorkers?(tasks: Task[]): void
   taskId?(session: Session): string | undefined
   attachWorkspaceTasks?(service: import("./runtime-services.mjs").Work): void
@@ -153,6 +154,7 @@ export interface Control {
   approvalId?: string
 }
 export interface WorkerInput {
+  document?: string
   questions?: unknown
   prompt?: string
   criteria?: string[]

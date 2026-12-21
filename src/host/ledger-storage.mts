@@ -1,9 +1,9 @@
-import { realpathSync } from 'node:fs'
+import { readFileSync, realpathSync } from 'node:fs'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, writeFile, readFile, rename, readdir, stat, unlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
-import type { Call } from './ledger-events.mjs'
+import type { Call, Recording } from './ledger-events.mjs'
 import type { Run, Metric } from '../shared/ledger.mjs'
 import { sumTokens, id } from './ledger-events.mjs'
 import { isRecord } from '../shared/contracts.mjs'
@@ -148,6 +148,24 @@ function validRun(value: unknown, taskId: string): value is StoredRun {
       ['retries', 'verification', 'closeout'].every((key) => Array.isArray(row[key])),
   )
 }
+// Resume only a ledger from the exact workspace and coordinator. The event
+// hooks are synchronous, so restore before the first event of a resumed turn.
+export function storedRecording(dir: string, taskId: string, rootSession: string): Recording | undefined {
+  if (!/^[\w-]+$/.test(taskId)) return
+  try {
+    const value: unknown = JSON.parse(readFileSync(join(dir, taskId + '.json'), 'utf8'))
+    if (!validRun(value, taskId) || !isRecord(value) || value.rootSession !== rootSession ||
+        !value.sessions.some(row => row.role === 'root' && row.id === rootSession && row.taskId === taskId) ||
+        !Array.isArray(value.catalog) || !Array.isArray(value.workers) ||
+        !value.catalog.every(v => typeof v === 'string') || !value.issues.every(v => typeof v === 'string')) return
+    // snapshot() derives transient completeness flags from the current rows.
+    const transient = new Set(['missing-child','missing-usage','unconfirmed-route','missing-result','unfinished-session','unfinished-worker'])
+    return { dir, taskId, rootSession, started: new Date(value.started).getTime(),
+      sessions: value.sessions as Recording['sessions'], workers: value.workers as Recording['workers'],
+      catalog: new Set(value.catalog), issues: new Set(value.issues.filter(v => typeof v === 'string' && !transient.has(v))) }
+  } catch { return }
+}
+
 function metrics(raw: StoredMetrics): Metric {
   const valid = (n: unknown) => (typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 ? n : 0)
   return {

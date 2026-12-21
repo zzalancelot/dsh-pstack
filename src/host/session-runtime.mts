@@ -643,7 +643,7 @@ export function registerSessionRuntime(ctx: RuntimeContext, settings: Settings, 
     retain: (session: Session, id: string) => entryAuthorization?.retain?.(session, id),
     release: (session: Session, id: string) => entryAuthorization?.release?.(session, id),
     assignment: (session: Session) => workspaceTasks?.assignment(session),
-    recordWorkers: ledger.workers, usage: ledger.usage,
+    recordWorkers: ledger.workers, restoreWorkers: ledger.restoreWorkers, usage: ledger.usage,
     flushRuns: ledger.flush, clearRuns: ledger.clear,
     attachWorkspaceTasks(service: Work) { workspaceTasks = service },
     transport(parent: Session, id: string, dispatch?: DelegateDispatch, route?: string) {

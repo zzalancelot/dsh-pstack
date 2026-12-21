@@ -71,6 +71,7 @@ export interface Tool extends Step {
   outcome: 'unknown' | 'failed' | 'ok'
 }
 export interface Row {
+  lastSeq?: number
   id: string
   parentSession: string | null
   role: 'root' | 'worker' | 'subagent'
@@ -136,6 +137,7 @@ export function observe(state: RecordingState, event: LedgerEvent) {
     if (seq <= state.seq) return
     if (state.seq >= 0 && seq > state.seq + 1) state.issues.add('sequence-gap')
     state.seq = seq
+    if (row.role === 'worker') row.lastSeq = seq
   } else state.issues.add('missing-sequence')
   const source = data.message?.source ?? data.source
   const turn = number(data.turn),

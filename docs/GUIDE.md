@@ -193,7 +193,13 @@ With pstack off, the host handles ordinary conversations. With `/pstack` active,
 
 In Full mode the parent receives requests, schedules work, presents questions and returns results. Each request has a goal ID. When the scope is unclear, the parent forwards the original request to that goal’s analyst. You answer native DSH questions in the parent session. Your answers go straight back to the same analyst.
 
-For example, “I want to build an app” prompts the analyst to ask about purpose, platform and deliverable through `pstack_clarify`. If you want help choosing an idea, it offers four options with tradeoffs and a recommendation. After choosing a direction, you still confirm the scope and acceptance criteria separately before implementation. Choosing a plan only ends the workflow with the analyst’s plan. During discussion the analyst has no engineering tools and the parent cannot authorize implementation on your behalf.
+For example, “I want to build an app” prompts the analyst to ask about purpose, platform and deliverable through `pstack_clarify`. If you need help choosing an idea, it offers four options with tradeoffs and a recommendation. The analyst normally collects essentials in one or two rounds and proposes defaults for details like layout and sorting. After two rounds with the basics settled, each further question must identify a single blocker and explain why it matters.
+
+If you select a clickable prototype or implementation, the analyst must ask you to confirm scope and acceptance criteria before technical analysis. A plan alone cannot complete that request. You can keep discussing or switch to a plan only. The parent forwards the original request and explicit constraints, skips the full skill catalog and cannot approve work for you.
+
+During discussion the analyst has no general engineering tools. Unless you prohibit project access, it can use the `context` action of `pstack_clarify` to list supported files at the project root and request one by name. It can read the first 4 KiB of `APP_MVP.md`, `PRD.md`, `PRODUCT.md`, `REQUIREMENTS.md`, `README.zh.md` or `README.md`, or recognized framework names from `package.json`. You decide whether to adopt an existing proposal.
+
+When a Full task resumes after a restart, the run ledger uses the saved record for the same workspace, parent session and dispatch to combine worker usage and the final summary. This requires the original record to still be available.
 
 ### On-demand analysis and handoff
 

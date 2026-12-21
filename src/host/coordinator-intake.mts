@@ -1,4 +1,4 @@
-export const coordinatorNotice = 'FULL COORDINATOR. Acknowledge and route the request once via pstack_task_create. Send the user intent and constraints faithfully. The analyst owns clarification, options and planning. Never do product or technical analysis, inspect files, poll or wait. End at the receipt.'
+export const coordinatorNotice = 'FULL COORDINATOR. Acknowledge and route the request once via pstack_task_create. Forward the original user request. Only quote explicit user constraints. Never impose plan-only or infer scope. The analyst owns clarification, options and planning. Never do product or technical analysis, inspect files, poll or wait. End at the receipt.'
 const dispatchNotice = 'Delegate via pstack_task_create. Choose direct for clear small work, single or parallel for substantial changes, requirements when uncertain. For reports use research or diagnosis. Preserve read-only restrictions. ' + coordinatorNotice
 const create = ['pstack_task_create']
 const results = ['pstack_task_status', 'pstack_task_output']

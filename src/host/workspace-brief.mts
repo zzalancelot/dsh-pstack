@@ -1,4 +1,4 @@
-import { discussing, requirementsProtocol, productProtocol } from './requirements.mjs'
+import { discussing, nextDecision, requirementsProtocol, productProtocol } from './requirements.mjs'
 import { analystProtocol } from './analysis-handoff.mjs'
 import type { Goal, Task, Tree } from './workspace-domain.mjs'
 import { current, lookup, reportOnly, workerPolicy, allowsInventory } from './workspace-policy.mjs'
@@ -96,11 +96,10 @@ export function goalBrief(tree: Tree, task: Task, environment?: {protocol?: stri
   const goal = lookup(tree, task.goalId)
   const protocol = environment?.protocol ?? workerProtocol(task, workerPolicy(goal, task))
   const prefix = environment?.retained ? '' : protocol + '\n'
-  if (discussing(task)) return prefix + JSON.stringify({
+  if (task.requirements && discussing(task)) return prefix + JSON.stringify({
     goalId: goal.id, revision: goal.revision, request: task.prompt, constraints: goal.constraints,
-    answers: task.requirements?.answers, latest: task.answer,
-    next: task.requirements?.needsDirection ? 'Ask product_direction with four ideas' :
-      task.requirements?.stage === 'plan' ? 'Plan or discussion only. Never confirm implementation.' : 'Clarify or request confirmation.',
+    answers: task.requirements.answers, delivery: task.requirements.delivery,
+    next: nextDecision(task.requirements),
   })
   if (task.role === 'acceptance') return reviewBrief(goal, task, prefix)
   const info: Record<string, unknown> = { acceptanceLevel: goal.acceptanceLevel, id: task.id, goalId: goal.id, revision: goal.revision, constraints: goal.constraints,

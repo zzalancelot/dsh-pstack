@@ -1,4 +1,4 @@
-import { applyInterview, discussing } from './requirements.mjs'
+import { applyInterview, discussing, initialRequirements, needsConfirmation } from './requirements.mjs'
 import { parseHandoff, route, type Route } from './analysis-handoff.mjs'
 import type { Actor, Approval, Capabilities, Goal, GoalStatus, GoalTask, Level, Role, Task, Tree, Workspace } from './workspace-domain.mjs'
 import { capabilityPlan, current, lookup, reportOnly, taskType, workerPolicy, type Spec } from './workspace-policy.mjs'
@@ -139,7 +139,7 @@ export function intake(tree: Tree, args: Intake, request: string | undefined, ta
   goal.acceptanceLevel = selectLevel(goal, tasks)
   const first = tasks[0]
   if (!first) throw new Error('Missing worker task')
-  if (discovery) first.requirements = { stage: discovery === 'plan' ? 'plan' : 'discussion', answers: {}, product: discovery === 'product' }
+  if (discovery) first.requirements = initialRequirements(goal.original, discovery === 'product', discovery === 'plan')
   if (tasks.length === 1) {
     const inherited = args.criteria?.length || goal.acceptanceLevel === 'L1' ? goal.criteria : []
     const unique = new Map(inherited.map(c => [c.trim().replace(/[。.]$/, '').replace(/\s+/g, ' '), c]))
@@ -440,6 +440,12 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
     if (!last) continue
     if (last.role === 'analyst' && !last.assessment && last.status === 'completed') {
       if (discussing(last)) {
+        if (last.requirements && needsConfirmation(last.requirements)) {
+          last.status = 'failed'
+          last.error = 'Missing user confirmation for requested delivery'
+          stage(goal, 'failed')
+          continue
+        }
         if (last.report?.verdict !== 'PASS' || last.handoff) throw new Error('Invalid advisory delivery')
         goal.productVerdict = 'PASS'
         stage(goal, 'verified')

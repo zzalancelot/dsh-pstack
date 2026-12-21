@@ -1,4 +1,4 @@
-import { defaultRoot, atomicRun, runDirectory, clearStoredRuns, prune } from './ledger-storage.mjs'
+import { defaultRoot, atomicRun, runDirectory, storedRecording, clearStoredRuns, prune } from './ledger-storage.mjs'
 import { applyUsageEvent, createUsageAccumulator } from './session-usage.mjs'
 import { effort, id, observe, snapshot, sumTokens } from './ledger-events.mjs'
 import type {
@@ -105,6 +105,27 @@ export function createRunLedger({
     save(run)
     return state
   }
+  function restoreWorkers(rootSession: string, cwd: string, tasks: readonly WorkerTask[]) {
+    const dir = runDirectory(cwd, root)
+    for (const task of tasks) {
+      const key = task.coordinatorTaskId
+      if (!key || ['completed','cancelled','failed'].includes(task.status)) continue
+      const run = runs.get(key) ?? storedRecording(dir, key, rootSession)
+      if (!run || run.dir !== dir || run.rootSession !== rootSession || run.cleared) continue
+      runs.set(key, run)
+      if (!task.sessionId || live.has(task.sessionId)) continue
+      const row = run.sessions.find(r => r.role === 'worker' && r.taskId === task.id && r.id === task.sessionId)
+      if (!row) continue
+      const status = row.status
+      const state = attach(run, task.sessionId, rootSession, 'worker', undefined, row)
+      row.status = status
+      state.seq = row.lastSeq ?? -1
+    }
+    workers(tasks.filter(task => {
+      const run = task.coordinatorTaskId && runs.get(task.coordinatorTaskId)
+      return run && run.dir === dir && run.rootSession === rootSession && !run.cleared
+    }))
+  }
   function start(session: LedgerSession, cwd: string, taskId: string, sources: readonly Source[], summaryOf?: string) {
     const current = live.get(session.id)
     if (current?.row.role === 'worker') {
@@ -119,8 +140,8 @@ export function createRunLedger({
     }
     // A terminal prompt can follow other user turns. Resume the matching
     // root row, resetting the event cursor and usage fold for this turn.
-    const prior = summaryOf ? runs.get(summaryOf) : undefined
     const dir = runDirectory(cwd, root)
+    const prior = summaryOf ? runs.get(summaryOf) ?? storedRecording(dir, summaryOf, session.id) : undefined
     const resume = prior?.rootSession === id(session.id) && prior.dir === dir
       ? prior.sessions.find(row => row.role === 'root' && row.status !== 'running') : undefined
     const run: Recording = prior && resume ? prior : {
@@ -298,6 +319,7 @@ export function createRunLedger({
     end: safe(end),
     event: safe(event),
     workers: safe(workers),
+    restoreWorkers: safe(restoreWorkers),
     outcome: safe(outcome),
     dispose: safe(dispose),
     usage(taskId: string) {
