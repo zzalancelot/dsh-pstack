@@ -35,10 +35,10 @@ jobs:
       - run: npm run typecheck
       - run: npm run lint
       - run: npm run build
-      - name: Check generated resources are committed
-        run: |
-          git diff --exit-code -- assets/registry.json assets/references/coverage.md client.js lib shared scripts tests .github pstack-e2e
-          test -z "$(git ls-files --others --exclude-standard lib shared scripts tests .github pstack-e2e)"
+      - name: Verify generated files
+        run: npm run check:generated
+      - name: Verify prompt baseline
+        run: npm run check:prompts
       - name: Run checks
         shell: bash
         run: |
@@ -72,7 +72,8 @@ jobs:
       - run: npm run test:examples
       - run: npm run test:decisions
       - run: npm run test:integration
-      - run: npm run test:performance
+      - name: Benchmark startup and dispatch
+        run: npm run test:performance
 
   package:
     name: Verify npm package

@@ -63,7 +63,10 @@ jobs:
       - run: npm run typecheck
       - run: npm run lint
       - run: npm run build
-      - run: git diff --exit-code -- assets/registry.json assets/references/coverage.md client.js lib shared scripts tests .github pstack-e2e
+      - name: Verify generated files
+        run: npm run check:generated
+      - name: Verify prompt baseline
+        run: npm run check:prompts
       - run: npm run check
       - run: npm run test:decisions
       - run: npm run check:pack

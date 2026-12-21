@@ -1,0 +1,3 @@
+# Some desktop runtimes proxy npm run through pnpm. Do not replace the
+# dependencies installed from package-lock.json before running a script.
+verifyDepsBeforeRun: false

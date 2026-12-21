@@ -201,7 +201,8 @@ npm run build
 - [兼容性](docs/COMPATIBILITY.md)列出 DSH 0.3 的验证范围和历史 0.2 接口约定。
 - [验收说明](docs/ACCEPTANCE.md)提供可复跑的宿主与浏览器检查步骤。
 - [架构](docs/ARCHITECTURE.md)与[迁移说明](docs/MIGRATION.md)介绍 TypeScript 源码和可直接加载的 JavaScript 包。
-- [开发说明](docs/DEVELOPMENT.md)介绍如何用 `npm run check` 检查项目、用 `npm run check:pack` 验证安装包。
+- 提交前运行 `npm run ci:local`，使用当前 Node 版本在临时副本中检查编译产物、提示词、测试、性能、打包与升级回滚。请使用真正的 npm 和 `package-lock.json`。GitHub 还会分别运行 Node 20、22 和 24。
+- 构建后用 `npm run check:prompts` 查看基线差异。确认提示词或工具定义的修改符合预期后，再用 `npm run update:prompts` 更新基线并审阅差异。详见[开发说明](docs/DEVELOPMENT.md)。
 
 ## 许可
 

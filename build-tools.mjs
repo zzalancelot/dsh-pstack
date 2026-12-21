@@ -10,6 +10,21 @@ if (!existsSync(root + 'tsconfig.tools.json') && !existsSync(root + 'scripts/bui
   process.exit(0)
 }
 
+// Fail before rewriting even one generated file with a different compiler.
+const manifest = JSON.parse(await readFile(root + 'package.json', 'utf8'))
+const lock = JSON.parse(await readFile(root + 'package-lock.json', 'utf8'))
+for (const name of Object.keys(manifest.devDependencies)) {
+  const expected = lock.packages['node_modules/' + name]?.version
+  if (!expected || manifest.devDependencies[name] !== expected || lock.packages[''].devDependencies[name] !== expected) {
+    throw Error('Pin ' + name + ' to the same exact version in package.json and package-lock.json')
+  }
+  const installed = await readFile(root + 'node_modules/' + name + '/package.json', 'utf8')
+    .catch(error => { if (error.code !== 'ENOENT') throw error })
+  const actual = installed ? JSON.parse(installed).version : 'missing'
+  if (actual !== expected) {
+    throw Error(name + ' ' + actual + ' (expected ' + expected + '). Run npm ci --ignore-scripts with the npm CLI.')
+  }
+}
 const { default: ts } = await import('typescript')
 const config = ts.getParsedCommandLineOfConfigFile(root + 'tsconfig.tools.json', {}, {
   ...ts.sys,

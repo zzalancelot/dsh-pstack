@@ -1,5 +1,5 @@
 // Generated from scripts/measure-prompts.mts by npm run build:tools.
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
@@ -15,6 +15,10 @@ import { registerCollaboration } from '../lib/collaboration.mjs';
 import { registerPillTool } from '../lib/pill-tool.mjs';
 import { createReviewDiagnostics } from '#plugin/review-diagnostics.mjs';
 import { REVIEW_POLICY } from '../lib/verification.mjs';
+const update = process.argv.includes('--update');
+if (update && (process.env.CI || process.env.GITHUB_ACTIONS || process.argv.includes('--check'))) {
+    throw new Error('Prompt updates are local only and cannot be combined with --check.');
+}
 const cwd = await mkdtemp(join(tmpdir(), 'pstack-measure-'));
 process.env.PSTACK_RUNS_ROOT = join(cwd, 'runs');
 const samples = {};
@@ -128,13 +132,39 @@ try {
     samples.workflow = await readFile(new URL('../assets/SKILL.md', import.meta.url), 'utf8');
     samples.reviewerPolicy = REVIEW_POLICY;
     const bytes = Object.fromEntries(Object.entries(samples).map(([key, value]) => [key, Buffer.byteLength(value)]));
-    if (process.argv.includes('--check')) {
+    if (process.argv.includes('--check') || update) {
         // Only the two machine-dependent paths vary across the CI matrix.
         const checkout = fileURLToPath(new URL('..', import.meta.url)).slice(0, -1);
         const hashes = Object.fromEntries(Object.entries(samples).map(([key, text]) => [
             key, createHash('sha256').update(text.replaceAll(process.execPath, '<node>').replaceAll(checkout, '<checkout>')).digest('hex'),
         ]));
-        assert.deepEqual(hashes, JSON.parse(await readFile(new URL('../tests/prompt-baseline.json', import.meta.url), 'utf8')));
+        const baseline = new URL('../tests/prompt-baseline.json', import.meta.url);
+        const previous = JSON.parse(await readFile(baseline, 'utf8'));
+        const keys = new Set([...Object.keys(previous), ...Object.keys(hashes)]);
+        const differences = [];
+        for (const key of keys) {
+            const before = previous[key], after = hashes[key];
+            if (before === after)
+                continue;
+            const change = before === undefined ? 'added' : after === undefined ? 'removed' : 'changed';
+            differences.push(`${change} ${key}: ${before?.slice(0, 12) ?? '-'} -> ${after?.slice(0, 12) ?? '-'}`);
+        }
+        if (!differences.length)
+            console.error('Prompt baseline matches all ' + keys.size + ' samples.');
+        else {
+            for (const line of differences)
+                console.error(line);
+            if (update) {
+                await writeFile(baseline, JSON.stringify(hashes, null, 2) + '\n');
+                console.error('Updated tests/prompt-baseline.json. Review its diff before committing.');
+            }
+            else {
+                const message = 'Prompt baseline mismatch. Review node scripts/measure-prompts.mjs --samples. For intentional changes run npm run update:prompts.';
+                const names = differences.map(line => line.split(':')[0]).join(', ');
+                console.error(process.env.GITHUB_ACTIONS ? '::error file=tests/prompt-baseline.json::' + message + ' ' + names : message);
+                process.exitCode = 1;
+            }
+        }
     }
     const output = process.argv.includes('--samples') ? samples : process.argv.includes('--timings') ? timings : { bytes };
     console.log(JSON.stringify(output, null, 2));

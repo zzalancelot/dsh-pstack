@@ -103,7 +103,11 @@
     "check:pack": "node build-tools.mjs && node scripts/check-pack.mjs",
     "prepack": "node build-tools.mjs && node scripts/build-registry.mjs && node scripts/build-coverage.mjs && node scripts/build-code.mjs && node scripts/build-avatar.mjs && node scripts/check-package.mjs && node scripts/check-assets.mjs && node scripts/check-links.mjs",
     "typecheck": "tsc -p tsconfig.host.json && tsc -p tsconfig.client.json && tsc -p tsconfig.tools.json",
-    "test:performance": "node build-tools.mjs && node scripts/measure-prompts.mjs --check && node scripts/benchmark.mjs",
+    "ci:local": "node scripts/ci-local.mjs",
+    "check:generated": "node scripts/check-generated.mjs",
+    "check:prompts": "node scripts/measure-prompts.mjs --check",
+    "update:prompts": "npm run build && node scripts/measure-prompts.mjs --update",
+    "test:performance": "node build-tools.mjs && node scripts/benchmark.mjs",
     "test:integration": "node build-tools.mjs && node --test scripts/workspace-tasks.test.mjs scripts/delegation.test.mjs scripts/runtime.test.mjs scripts/settings-persistence.test.mjs",
     "lint": "node build-tools.mjs && node scripts/lint.mjs",
     "check:upgrade": "node build-tools.mjs && node scripts/check-upgrade.mjs --repack",
@@ -125,10 +129,10 @@
     "dsh": "^0.3.0-rc.1"
   },
   "devDependencies": {
-    "@types/node": "^20.19.43",
-    "@types/react": "^19.3.4",
-    "@types/react-dom": "^19.3.0",
-    "esbuild": "^0.27.3",
-    "typescript": "^5.9.3"
+    "@types/node": "20.19.43",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "esbuild": "0.27.3",
+    "typescript": "5.9.3"
   }
 }

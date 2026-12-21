@@ -12,17 +12,27 @@ For local installation and reload steps, see the [user guide](GUIDE.md#install).
 
 ## Checks
 
+Run `npm run ci:local` before committing. It runs the push checks on the current Node version, including the offline package mirror, upgrade and rollback. It uses a disposable clone with local Git history and a fresh `npm ci`. The build, temporary Git index and generated tarballs stay in that clone. It reads tracked working files (including unstaged edits) and new files under the project source, asset, documentation, tooling and test directories. Review `git status` for new files to include in your commit. GitHub runs the matrix on Node 20, 22 and 24 and verifies the package on Node 24. Local checks do not publish or start the separate DSH acceptance job.
+
+Use the actual npm CLI on PATH. Some desktop environments alias npm to pnpm. Check `npm pack --help` if unsure. The pnpm workspace setting prevents implicit reinstalls before scripts. Only `package-lock.json` defines the CI install. Keep exact direct development versions in both manifests. The build bootstrap checks installed versions before writing files. To change a tool, install its exact version with `npm install --save-dev --save-exact`, rebuild, and review the lockfile and outputs together.
+
+To run the individual checks in a clean checkout, use the following order.
+
 ```sh
-npm ci
+npm ci --ignore-scripts --no-audit --no-fund
 npm run typecheck
 npm run lint
 npm run build
+npm run check:generated
+npm run check:prompts
 npm run check
 npm run test:examples
 npm run test:decisions
 npm run test:integration
 npm run test:performance
 ```
+
+`check:generated` compares the build output directories with the Git index, including untracked files. Use `ci:local` to compare against your current working files when developing. `test:performance` measures startup and dispatch separately from prompt verification.
 
 Without npm, run the individual commands in `package.json`: assets, links, decision log, client rendering, then `node --test scripts/*.test.mjs tests/*.test.mjs`. Link checks cover project documentation, assets, locale detail paths and literal package inclusions. Historical decision rows are append-only even when their referenced drafts are removed; old evidence remains available through Git history.
 
@@ -37,6 +47,8 @@ node scripts/report-fidelity.mjs /path/to/pstack > /tmp/pstack-fidelity.md
 Keep current documentation organized through [the documentation index](README.md). Keep the English and Chinese READMEs and guides aligned; historical defect reports are context, not current contracts. Update existing guides after implementing a request; use Git history for completed requests, handoffs and review transcripts. Retain upstream licensing and assets when removing obsolete project docs.
 
 ## Measuring prompt size
+
+After building, `npm run check:prompts` compares normalized samples with `tests/prompt-baseline.json`. It reports added, removed and changed names with digest prefixes and exits unsuccessfully on drift. Review the affected text with `node scripts/measure-prompts.mjs --samples`. For intended changes only, run `npm run update:prompts` to rebuild and refresh the baseline, inspect `git diff -- tests/prompt-baseline.json` and rerun the check. The update command refuses to write the baseline in CI.
 
 Run `node scripts/measure-prompts.mjs` for UTF-8 byte counts. The offline fixture exercises the skill provider, session preflight, tool registration, worker launch and verification renderer. It uses mock model metadata, an empty temporary workspace and synthetic reviewer events. No model runs.
 

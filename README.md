@@ -199,7 +199,8 @@ npm run build
 - [Compatibility](docs/COMPATIBILITY.md) covers DSH 0.3 and historical 0.2 contracts.
 - [Acceptance](docs/ACCEPTANCE.md) describes repeatable host and browser checks.
 - The [architecture](docs/ARCHITECTURE.md) and [migration guide](docs/MIGRATION.md) describe the TypeScript sources and ready-to-load JavaScript package.
-- [Development](docs/DEVELOPMENT.md) explains how to run `npm run check` and validate the installation archive with `npm run check:pack`.
+- Before committing, run `npm run ci:local` with the npm CLI and `package-lock.json`. It checks generated files, prompts, tests, benchmarks, packaging, upgrades and rollback in a temporary clone on your Node version. GitHub runs the matrix on Node 20, 22 and 24.
+- After building, use `npm run check:prompts` to see baseline changes. Run `npm run update:prompts` only for intended changes and review the diff. See [Development](docs/DEVELOPMENT.md).
 
 ## License
 
