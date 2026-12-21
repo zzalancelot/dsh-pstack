@@ -69,6 +69,8 @@ export interface Citation {
 }
 
 export interface Task extends ResourceAssignment {
+  assessment?: boolean
+  requirements?: import('./requirements.mjs').Requirements
   handoff?: import('./analysis-handoff.mjs').AssignmentPlan[]
   expanded?: boolean
   dependencyFailure?: boolean
@@ -177,6 +179,7 @@ export interface GoalTask extends Task {
 export type Actor = 'user' | 'parent'
 export type Capabilities = {isolatedShell: boolean, remoteInventory?: boolean, sandboxProbedAt: number | null, manifests?: string[]}
 export interface Approval {
+  interview?: ReturnType<typeof import('./requirements.mjs').interview>
   id: string
   revision: number
   taskIds: string[]
@@ -206,6 +209,7 @@ export interface Goal {
   original: string
   objective: string
   constraints: string[]
+  originalConstraints?: string[]
   criteria: string[]
   coordinatorTaskId: string | undefined
   callId: string

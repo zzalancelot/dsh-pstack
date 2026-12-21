@@ -1,3 +1,4 @@
+import { interviewAnswer, type Interview } from './requirements.mjs'
 import { errorMessage } from '../shared/contracts.mjs'
 import { isRecord } from '../shared/contracts.mjs'
 import type { Agent, Approval, Controller, Goal, Session, Task, Tree, Warn } from './workspace-domain.mjs'
@@ -90,15 +91,24 @@ export function nativeApprovals({ ctx, controller, signal, control, warn, wake, 
   // storage or resolve it through task controls or delegated model answers.
   const tools = new Map<string, {tree: Tree, goal: Goal, approval: ToolApproval, abort: AbortController, valid: () => boolean}>()
   const withdrawn = new Set<string>()
-  async function ask(id: string, item: Question, lifetime: AbortSignal) {
+  async function present(id: string, items: Question[], lifetime: AbortSignal) {
     const questions = ctx.get('userQuestions')
     if (!questions?.ask) throw new Error('DSH userQuestions unavailable')
     const { agent } = await controller().resolveAgent(id)
     lifetime.throwIfAborted()
     if (!agent || agent.session?.id !== id) throw new Error('Coordinator unavailable')
-    const result = await questions.ask({ agent, signal: lifetime, questions: [item] })
+    const result = await questions.ask({ agent, signal: lifetime, questions: items })
     lifetime.throwIfAborted()
-    return decision(item, result)
+    return result
+  }
+  async function ask(id: string, item: Question, lifetime: AbortSignal) {
+    return decision(item, await present(id, [item], lifetime))
+  }
+  async function askInterview(id: string, goal: Goal, items: Interview[], confirmation: boolean, lifetime: AbortSignal): Promise<Decision | undefined> {
+    const header = goal.id + ' · ' + goal.title
+    const result = await present(id, items.map(q => ({ ...q, header })), lifetime)
+    const answer = interviewAnswer(items, result, confirmation)
+    return answer ? { action: 'decide', answer } : undefined
   }
   ctx.on?.('approval/request', async (req, next) => {
     const owner = workerFor(req.agent.session)
@@ -151,7 +161,10 @@ export function nativeApprovals({ ctx, controller, signal, control, warn, wake, 
       live.set(key, abort)
       // Never await DSH input while holding the tree mutation lock. The
       // normal transition rechecks revision, authority and waiting tasks.
-      void ask(id, prompt(goal, approval), lifetime).then(async reply => {
+      const request = approval.interview
+        ? askInterview(id, goal, approval.interview.items, !!approval.interview.proposal, lifetime)
+        : ask(id, prompt(goal, approval), lifetime)
+      void request.then(async reply => {
         if (!reply) { withdrawn.add(key); return }
         await control(id, { ...reply, approvalId: key, goalId: goal.id, revision: approval.revision }, 'user')
       }).catch(error => {
@@ -167,6 +180,11 @@ export function nativeApprovals({ ctx, controller, signal, control, warn, wake, 
       '确认全部暂停', '取消'), signal)
     return reply?.answer === 'approve'
   }
-  return { sync, pending, confirmPause, dismissed: (id: string) => withdrawn.has(id),
+  async function confirmGoal(id: string, goal: Goal, change: string) {
+    const item = permission('amend-' + randomUUID(), '将补充需求交给此需求的分析会话？',
+      [goal.id, goal.title, change, '当前版本正在进行的任务将停止。'].join(' · '), '确认更新', '取消')
+    return (await ask(id, item, signal))?.answer === 'approve'
+  }
+  return { sync, pending, confirmPause, confirmGoal, dismissed: (id: string) => withdrawn.has(id),
     reopen(id: string, key: string) { withdrawn.delete(key); wake(id, 0) } }
 }

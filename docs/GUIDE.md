@@ -191,27 +191,22 @@ Use `pstack_subagent` for read-only research and review. Its isolated preset ref
 
 With pstack off, the host handles ordinary conversations. With `/pstack` active, Standard uses the configured workflow. Enable **Multi-session task mode** in the conversation status menu for Full. Existing explicit limits of 1–8 sessions are preserved. New configurations use `taskConcurrency=0` for unlimited admission subject to host capacity. The per-stage `discussionAgents` setting is independent.
 
-In Full mode, the parent clarifies the desired outcome first. For “I want to build an app”, it asks about purpose, platform and deliverable. If you choose a plan, the parent writes it in chat without creating research or acceptance tasks. Clear implementation requests, repository investigations and explicit delegation go to workers.
+In Full mode the parent receives requests, schedules work, presents questions and returns results. Each request has a goal ID. When the scope is unclear, the parent forwards the original request to that goal’s analyst. You answer native DSH questions in the parent session. Your answers go straight back to the same analyst.
 
-During a requirements discussion the parent loads only the question tool to clarify goals, scope, exclusions and acceptance criteria. Selecting a feature does not start implementation. Confirming that work should start switches the parent to dispatch. Clear engineering requests can go straight to dispatch. The parent loads task tools for progress, output or management on request.
-
-Workers inspect files, edit code and verify results. When a decision needs your input, a worker sends its question and choices to the parent using the `question` action of `pstack_work` and pauses for your answer.
-
-If you ask for help choosing an idea and want a clickable prototype, the parent compares four ideas, recommends one and waits for your selection. Only then does it dispatch development with your chosen direction and platform. Acceptance checks the main screens, interaction feedback and complete user flow. The handoff includes launch and verification steps.
+For example, “I want to build an app” prompts the analyst to ask about purpose, platform and deliverable through `pstack_clarify`. If you want help choosing an idea, it offers four options with tradeoffs and a recommendation. After choosing a direction, you still confirm the scope and acceptance criteria separately before implementation. Choosing a plan only ends the workflow with the analyst’s plan. During discussion the analyst has no engineering tools and the parent cannot authorize implementation on your behalf.
 
 ### On-demand analysis and handoff
 
-One goal covers the entire request. Discussion and planning stay in the parent. Research and diagnosis go directly to report workers. For development, `pstack_task_create` accepts an `analysis` route independent of the acceptance level.
-
 | Route | Example | Workflow |
 | --- | --- | --- |
+| `requirements` | Scope discussion, ideation or planning | The analyst clarifies the request and delivers advice or, after your approval, continues with read-only technical analysis |
 | `direct` | Button color change | Workers inspect and implement |
-| `single` | Module refactor requiring exploration | Read-only analyst followed by one worker |
-| `parallel` | Cross-module change | Read-only analyst followed by 1–8 tasks, with independent tasks eligible to run concurrently |
+| `single` | Module refactor requiring exploration | Read-only analysis followed by one worker |
+| `parallel` | Cross-module change | Read-only analysis followed by 1–8 tasks, with independent tasks eligible to run concurrently |
 
-When omitted, the host recognizes selected refactoring and cross-module requests and otherwise dispatches directly. Explicit task lists and clickable prototypes use direct execution by default.
+For a repository analysis request alone, the analyst inspects the project in read-only mode and reports its findings. Clear engineering requests can go straight to workers. After technical analysis, the host schedules workers according to dependencies. Workers register their write scopes and send decisions back to the parent using the `question` action of `pstack_work`. One worker builds a clickable prototype. Independent review checks the screens, interactive feedback, core flow and reproduction steps.
 
-The analyst uses read-only tools and inventory checks, pausing for product decisions via native questions. After a verified handoff the host schedules sibling sessions with their own objectives, criteria and dependencies. The task center lists prerequisites. Workers must register actual write scopes and wait for prerequisites to succeed. Analysis history stays in the analyst session. A separate reviewer checks the deliveries against the requirements.
+To change a goal, say “Add family sharing to G-1” or send the change to the analyst from the task center. Updating the goal stops unfinished tasks in its old revision and preserves existing edits. The new revision reuses the analyst session and previous answers when available. Implementation requires fresh confirmation. For a change to an individual assignment, use the task’s revision action instead.
 
 Full dispatches one versioned goal per intake with `pstack_task_create`. It can include several tasks. The saved receipt ends the turn so the parent can take the next request. Watch the task center for the outcome. A normal intake stop leaves existing goals running. Cancel an individual task or goal in the task center. **StopAll** appears to the right of Send while this parent has tasks to pause, including queued tasks and tasks awaiting approval. Paused goals have their own count and do not count as active. StopAll opens a DSH warning dialog. Cancel or close it to leave work running. The red confirmation button pauses the remaining active or waiting tasks in the confirmed scope. Resume tasks individually in the task center. When only paused work remains, StopAll stays visible and disabled with a resume hint. It disappears when all work has ended. A pause interrupts the current worker and resumes it from its saved plan. It cannot undo previous edits. Existing 32-attempt batches remain accessible through `pstack_task_batch`.
 

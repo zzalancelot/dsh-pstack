@@ -1,6 +1,6 @@
 import { parseHandoff, routing } from './analysis-handoff.mjs'
-import { answerMode, intakePhase, coordinatorPhases, chooseNotice,
-  prototypeTask, isDirectionQuestion, type Phase, type ProductChoice } from './coordinator-intake.mjs'
+import { intakePhase, coordinatorPhases, type Phase } from './coordinator-intake.mjs'
+import { discussing, interview, clarificationSchema, reopenRequirements } from './requirements.mjs'
 export { coordinatorNotice } from './coordinator-intake.mjs'
 import { isAgent } from './workspace-state.mjs'
 import type { Actor, Agent, Approval, Check, Goal, GoalTask, Part, Session, SessionEvent, Task, Tree } from './workspace-domain.mjs'
@@ -88,7 +88,7 @@ function requireAvailable(task: Pick<Task, 'id' | 'requiredCapabilities' | 'capa
   for (const name of task.requiredCapabilities ?? []) if (!task.capabilities || (name !== 'isolatedShell' && name !== 'remoteInventory') || task.capabilities[name] !== true)
     throw new Error('[PSTACK_CAPABILITY_MISSING] ' + name + ' unavailable for ' + task.id + '. Resolve or use an explicit fallback.')
 }
-export const intakeProperties = { ...spec, analysis: { type: 'string', enum: ['direct','single','parallel'], description: routing }, acceptanceLevel: { type: 'string', enum: acceptanceLevels }, constraints: strings, tasks: { type: 'array', minItems: 1,
+export const intakeProperties = { ...spec, analysis: { type: 'string', enum: ['requirements','direct','single','parallel'], description: routing }, acceptanceLevel: { type: 'string', enum: acceptanceLevels }, constraints: strings, tasks: { type: 'array', minItems: 1,
   items: { type: 'object', additionalProperties: false, properties: spec, required: ['title','prompt'] } } }
 const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value))
 const delegate = new Set(['subagent','subagent_fork','pstack_delegate','pstack_implement','pstack_subagent','workflow'])
@@ -177,15 +177,17 @@ export function createTaskUsage(ctx: WorkspaceContext, signal: AbortSignal) {
 function terminalEvidence(goal: Goal, group: Task[], status: string) {
   const proof = goal.acceptanceProof
   const header = { goalId: goal.id, revision: goal.revision, status, acceptanceLevel: goal.acceptanceLevel,
+    ...(group.some(discussing) ? { verification: 'Advice or plan only. Present it faithfully. No implementation, tests or independent review.' } : {}),
     ...(proof ? { verification: 'Worker self-check and programmatic inventory only. No independent review.',
       ...(JSON.stringify(proof.counts)?.length <= 2048 ? { counts: proof.counts } : { countsTruncated: true }) } : {}) }
-  const budget = proof ? 12288 : 6000
+  const advisory = group.some(discussing)
+  const budget = advisory ? 20000 : proof ? 12288 : 6000
   const results = []
   for (const t of group) {
     const rejected = t.reportError && t.rejectedReports?.at(-1)
     const text = rejected ? (t.error || t.reportError) + '\nUNVERIFIED draft: ' + (rejected.raw.evidence || '') :
       partialOutput(t) || t.report?.evidence || t.error || t.result || ''
-    let limit = Math.min(text.length, proof ? budget : 1200)
+    let limit = Math.min(text.length, proof || advisory ? budget : 1200)
     for (;;) {
       const row = { id: t.id, status: t.status, verdict: t.verdict, evidence: text.slice(0, limit),
         ...(text.length > limit ? { truncated: true, nextOffset: t.report?.evidence === text && !rejected ? limit : 0 } : {}) }
@@ -208,9 +210,6 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
   const requests = new Map<string, string>()
   const notifications = new Set<string>()
   const phases = new WeakMap<Session, Phase>()
-  const products = new WeakMap<Session, ProductChoice>()
-  const followups = new WeakMap<Session, string>()
-  const questions = new WeakMap<Session, string>()
   const commands = new Set(['pstack', ...(settings.aliases ?? [])].map(name => '/' + name))
   const phaseMasks = new Map<Session, { dispose: () => void, apply?: (phase: Phase) => () => void }>()
   const preview = new WeakSet<Session>()
@@ -219,9 +218,6 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
     phaseMasks.delete(session)
     preview.delete(session)
     phases.delete(session)
-    questions.delete(session)
-    products.delete(session)
-    followups.delete(session)
   }
   signal.addEventListener('abort', () => { for (const session of phaseMasks.keys()) resetPhase(session) }, { once: true })
   function phaseAllows(session: Session, suffix: string) {
@@ -232,8 +228,6 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
     const previous = phases.get(session)
     phases.set(session, phase)
     const mask = phaseMasks.get(session)
-    // Some hosts snapshot restrict() at registration. A native question
-    // can change the permitted tools before the very next model step.
     if (mask?.apply && (!previous || coordinatorPhases[previous].tools !== coordinatorPhases[phase].tools)) {
       mask.dispose()
       mask.dispose = mask.apply(phase)
@@ -296,34 +290,12 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
     setPhase(session, original.startsWith(summaryPrefix) ? 'summary' : intakePhase(text))
   }
   function observeIntake(session: Session, event: SessionEvent) {
-    const phase = phases.get(session)
-    if ((phase === 'scope' || phase === 'clarify' || phase === 'intake' || phase === 'choose') && event.surfaceOp?.op !== 'replace' &&
-        (event.type === 'tool/call' || event.type === 'tool/result')) {
-      const { name, callId, message } = event.data
-      if (event.type === 'tool/call' && name === 'ask_user_question' && callId) questions.set(session, callId)
-      const resultId = message?.toolCallId ?? message?.source?.callId
-      if (event.type === 'tool/result' && message && resultId && questions.get(session) === resultId) {
-        questions.delete(session)
-        if (message.isError || !visible({ session })) return
-        const product = products.get(session) ?? {}
-        const mode = answerMode(message.content.find(p => p.type === 'text')?.text ?? '', phase, product)
-        if (!mode) return
-        products.set(session, product)
-        setPhase(session, mode)
-        followups.set(session, coordinatorPhases[mode].notice)
-      }
-    }
     if (event.type === 'user/message' && event.data?.source?.kind === 'user' && visible({ session })) {
       const text = event.data.content?.filter(p => p.type === 'text').map(p => p.text).join('\n')
       intakeMode(session, text)
       if (text) requests.set(session.id, text)
     }
     if (event.type === 'turn/end') resetPhase(session)
-  }
-  function takeFollowup(session: Session) {
-    const text = followups.get(session)
-    followups.delete(session)
-    return text
   }
   function workerFor(session: Session, preview = false) {
     const job = assignment(session)
@@ -390,10 +362,19 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
         e.data?.source?.kind === 'user' && e.surfaceOp?.op !== 'replace' && agent.session.isOwnSeq?.(e.seq) !== false)
       const input = raw?.data.content?.filter(p => p.type === 'text').map(p => p.text).join('\n')
       const request = input && !input.startsWith(summaryPrefix) ? input : requests.get(agent.session.id)
-      const prototype = phases.get(agent.session) === 'prototype'
-      if (prototype) args = prototypeTask(args, products.get(agent.session) ?? {})
+      const phase = phases.get(agent.session)
+      const discovery = phase === 'plan' ? 'plan' : phase === 'clarify' ? 'product' :
+        phase === 'scope' || args.analysis === 'requirements' ? 'discussion' : undefined
+      if (phase === 'assessment') {
+        args = { title: args.title, prompt: request || args.prompt, assessment: true, taskType: 'research',
+          constraints: ['全程只读', ...(args.constraints ?? [])], ...(args.acceptanceLevel && { acceptanceLevel: args.acceptanceLevel }) }
+      } else if (discovery) {
+        // Preserve the user's own wording. Coordinator guesses, task lists
+        // and synthetic acceptance criteria cannot authorize implementation.
+        args = { title: args.title, prompt: request || args.prompt, discovery, taskType: 'development',
+          ...(args.constraints && { constraints: args.constraints }), ...(args.acceptanceLevel && { acceptanceLevel: args.acceptanceLevel }) }
+      }
       const { data, goal, tasks } = intake(tree, args, request, taskId, callId, available)
-      if (prototype) goal.deliverable = 'clickable-prototype'
       goal.notifyParent = true
       if (purgeRequested(request)) goal.allowPurge = true
       if (goal.analysis) requireAvailable({ id: goal.id, capabilities: available, requiredCapabilities: goal.analysis.requiredCapabilities })
@@ -408,7 +389,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
   }
   function receipt(goal: Goal, tasks: Task[]) {
     if (!tasks[0]) throw new Error('Missing worker task')
-    const scope = tasks[0].role === 'analyst' ? '先只读分析，通过后按方案创建执行任务。' : readOnlyGoal(goal, tasks) ? '只读限制适用于任务操作。DSH 和 pstack 仍会保存会话日志和任务记录。' : ''
+    const scope = tasks[0].assessment ? '只读分析，不启动实施。' : discussing(tasks[0]) ? '需求分析中，尚未启动实施。' : tasks[0].role === 'analyst' ? '先只读分析，通过后按方案创建执行任务。' : readOnlyGoal(goal, tasks) ? '只读限制适用于任务操作。DSH 和 pstack 仍会保存会话日志和任务记录。' : ''
     return { ...summary(tasks[0]), accepted: true, acceptanceLevel: goal.acceptanceLevel, goalId: goal.id, tasks: tasks.map(t => summary(t)),
       message: '已接单 ' + goal.id + '，后台执行中，可继续提交需求。' + scope }
   }
@@ -425,12 +406,12 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
         const phase = phases.get(root) ?? 'scope'
         const policy = coordinatorPhases[phase]
         if (!policy.tools.includes(name)) return policy.notice
-        if (phase === 'choose' && !isDirectionQuestion(exec.arguments?.questions)) return chooseNotice
       }
       return
     }
     const task = trees.get(job.coordinatorSessionId)?.data.tasks.find(t => t.id === job.taskId && t.sessionId === root.id)
     if (!task || !RUNNING.has(task.status) || task.park || task.paused) return 'Inactive or parked task'
+    if (discussing(task)) return name === 'pstack_clarify' && session.id === root.id ? undefined : 'Requirements only. Use pstack_clarify.'
     if (task.finalAttempt && (name !== 'pstack_work' || exec.arguments?.action !== 'report'))
       return 'Final report only'
     const policy = job.context?.policy
@@ -515,10 +496,36 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
     task.capabilities = { ...task.capabilities, isolatedShell: available, sandboxProbedAt: Date.now() }
     return available
   }
+  async function clarify(args: WorkerInput, exec: TaskExecution) {
+    const job = assignment(exec.agent.session)
+    if (job?.role !== 'analyst') throw new Error('Task tools require an active requirements analyst')
+    const id = job.coordinatorSessionId
+    return locked(id, async () => {
+      const tree = await open(id)
+      const { task, goal } = workerFor(exec.agent.session) ?? {}
+      if (!task || task.id !== job.taskId || !task.requirements || !discussing(task) || task.approvalId || task.report)
+        throw new Error('Inactive requirements analyst')
+      if (args.action === 'deliver') {
+        const evidence = args.prompt?.trim()
+        if (!evidence || evidence.length > 16000) throw new Error('Expected a plan or advice up to 16000 characters')
+        task.report = { version: 1, verdict: 'PASS', evidence, at: Date.now() }
+        task.phase = 'reported'
+      } else {
+        const form = interview(task.requirements, args)
+        requestDecision(goal, task, { action: 'question', question: form.items.map(q => q.question).join(' / '),
+          interview: form })
+      }
+      await save(tree)
+      exec.concludeTurn?.()
+      wake(id)
+      return { accepted: true, awaitingUser: !!task.approvalId }
+    })
+  }
   async function worker(args: WorkerInput, exec: TaskExecution) {
     const job = assignment(exec.agent?.session)
     if (!job?.goalId) throw new Error('Task tools require an active worker assignment')
     if (job.role === 'analyst') {
+      if (job.clarifying) throw new Error('Requirements only. Use pstack_clarify')
       if (args.action === 'upgrade' || args.action === 'permission' || args.resourcePools ||
           (args.action === 'check' && args.suite !== 'inventory')) throw new Error('Read-only analysis requires inventory')
     }
@@ -794,7 +801,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
               if (task.mandatorySuites?.some(name => !latest.has(name))) throw new Error('Missing mandatory integration or e2e suite')
             }
           }
-          if (task.role === 'analyst' && args.verdict !== 'BLOCKED') {
+          if (task.role === 'analyst' && !task.assessment && args.verdict !== 'BLOCKED') {
             if (!goal.analysis || args.verdict !== 'PASS') throw new Error('Analysis requires PASS with a plan or BLOCKED')
             task.handoff = parseHandoff(args.plan, goal.analysis.mode)
           }
@@ -970,6 +977,25 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
     return control(id, args, 'user')
   }
   async function control(id: string, args: Control, actor: Actor = 'parent') {
+    let confirmedInterruption = false
+    if (args.action === 'amend') {
+      // Resolve ambiguity outside the coordinator lock. Recheck the version
+      // after a native response before interrupting any work.
+      const tree = await open(id)
+      const goal = lookup(tree, args.goalId)
+      const revision = goal.revision
+      const input = actor === 'parent' && phases.get(tree.session) === 'amend' ? requests.get(id) ?? '' : ''
+      if (!(input || args.prompt)?.trim()) throw new Error('Change required')
+      const named = input.match(/G-\d+/gi)?.map(key => key.toUpperCase()) ?? []
+      if (named.some(key => key !== goal.id)) throw new Error('Goal ID does not match the requested change')
+      const active = current(tree, goal).filter(unfinished)
+      if (active.some(t => t.role !== 'analyst') ||
+          (actor === 'parent' && !named.length && ((tree.data.goals?.length ?? 0) > 1 || active.length))) {
+        if (!await native.confirmGoal(id, goal, input || args.prompt || '')) throw new Error('Goal change not confirmed')
+        confirmedInterruption = true
+      }
+      args = { ...args, ...(input && { prompt: input }), revision: args.revision ?? revision }
+    }
     return locked(id, async () => {
       const tree = await open(id)
       if (args.action === 'stop-all') {
@@ -990,7 +1016,36 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
         native.reopen(id, a.id)
         return { pending: true }
       }
-      if (args.action === 'revise') {
+      if (args.action === 'amend') {
+        const change = args.prompt?.trim()
+        if (!change || goal.status === 'cancelled') throw new Error('Active goal and change required')
+        const analyst = tree.data.tasks.findLast(t => t.goalId === goal.id && t.role === 'analyst' && t.sessionId)
+        const running = current(tree, goal).filter(unfinished)
+        if (!confirmedInterruption && running.some(t => t.role !== 'analyst')) throw new Error('Goal started execution. Confirm the change again.')
+        if (running.some(t => t.status === 'starting' || writing(t))) throw new Error('Wait for task launch or write to finish')
+        if (running.length) await stopTasks(tree, running)
+        for (const a of goal.approvals) if (a.status === 'pending') a.status = 'expired'
+        ;(goal.versions ??= []).push({ revision: goal.revision, objective: goal.objective, criteria: goal.criteria, at: Date.now() })
+        goal.revision++
+        goal.repairs = 0
+        goal.notifyParent = true
+        delete goal.productVerdict
+        delete goal.acceptanceProof
+        delete goal.l1Failure
+        delete goal.deliverable
+        delete goal.sessionId
+        goal.taskType = 'development'
+        goal.analysis = { mode: 'parallel', requiredCapabilities: goal.analysis?.requiredCapabilities ?? [] }
+        ;(goal.changes ??= []).push(change)
+        const prompt = JSON.stringify({ previous: goal.objective, changes: goal.changes })
+        const next = newTask(tree.data, goal, { title: '分析 · ' + goal.title, prompt, taskType: 'research' },
+          'analyst', capabilities(tree.cwd, tools(), { session: tree.session }))
+        next.requirements = reopenRequirements(goal, analyst?.requirements)
+        if (analyst) next.continueFrom = analyst.id
+        goal.primaryTaskId = next.id
+        stage(goal, 'dispatched')
+        record(goal, 'requirements-amended', change)
+      } else if (args.action === 'revise') {
         if (args.criteria) listCriteria(args.criteria)
         const selected = new Set(args.taskIds ?? [])
         const affected = new Set(selected)
@@ -1048,6 +1103,10 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
             const criteria = !direct ? t.criteria : args.criteria?.length ? listCriteria(args.criteria)
               : whole || !t.customCriteria ? [prompt] : t.criteria
             const replacement = newTask(tree.data, goal, { title: t.title, prompt, criteria, taskType: taskType(t) }, t.role, available, plans.get(t.id))
+            if (t.role === 'analyst' && t.requirements) {
+              replacement.requirements = reopenRequirements(goal, t.requirements, t.requirements.stage === 'plan')
+              if (t.sessionId) replacement.continueFrom = t.id
+            }
             replacements.set(t.id, replacement)
             continueWorker(goal, t, replacement)
             replacement.customCriteria = direct ? !!args.criteria?.length || (!whole && t.customCriteria) : t.customCriteria
@@ -1098,6 +1157,10 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
             next.acceptanceLevel = t.acceptanceLevel
             next.priorRounds = t.priorRounds ?? 0
           }
+          if (t.role === 'analyst') {
+            if (t.requirements) next.requirements = clone(t.requirements)
+            if (t.sessionId) next.continueFrom = t.id
+          }
           if (t.role !== 'worker' && t.continueFrom) next.continueFrom = t.sessionId ? t.id : t.continueFrom
           if (t.plannedDependencies) {
             next.dependencies = next.plannedDependencies = t.plannedDependencies
@@ -1133,9 +1196,9 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
   async function center(id: string) {
     const tree = await open(id)
     const tokens = await taskUsage(tree)
-    const view = clone({ goals: (tree.data.goals ?? []).map(goal => ({ ...goal, sessionId: goalSessionId(tree.data, goal), status: state(tree, goal),
+    const view = clone({ goals: (tree.data.goals ?? []).map(goal => ({ ...goal, advisory: current(tree, goal).some(discussing), sessionId: goalSessionId(tree.data, goal), status: state(tree, goal),
       approvals: approvals(goal).map(a => ({ ...a, dismissed: native.dismissed(a.id) })),
-      tasks: tree.data.tasks.filter(t => t.goalId === goal.id).map(t => ({ ...summary(t, true), plan: t.plan,
+      tasks: tree.data.tasks.filter(t => t.goalId === goal.id).map(t => ({ ...summary(t, true), clarifying: discussing(t), plan: t.plan,
         permissionMode: t.permissionMode, shellApproved: t.shellApproved, capabilities: t.capabilities ?? capabilities(tree.cwd, tools(), { session: tree.session }),
         readFiles: t.readFiles, dependencies: t.plannedDependencies ?? t.dependencies, interfaces: t.interfaces, progress: t.progress, blockers: t.blockers, checks: t.checks,
         rejectedReports: t.rejectedReports?.map(({ id, at, kind, reason }) => ({ id, at, kind, reason })),
@@ -1151,11 +1214,14 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
     return view
   }
   if (typeof tools()?.register === 'function') {
-    const register = (name: string, description: string, properties: object, required: string[], execute: typeof worker, schema = {}) => registerPublicTool(tools(), {
+    const register = (name: string, description: string, properties: object, required: string[], execute: typeof worker | typeof clarify, schema = {}) => registerPublicTool(tools(), {
       name, description, parameters: { type: 'object', additionalProperties: false, properties, required, ...schema },
       output: { schema: { type: 'object', additionalProperties: true }, render: (_args: unknown, value: unknown) => [{ type: 'text', text: JSON.stringify(value) }] },
       execute,
-    }, agent => isAgent(agent) && !!assignment(agent.session)?.goalId)
+    }, agent => isAgent(agent) && !!assignment(agent.session)?.goalId &&
+      (name === 'pstack_clarify') === !!assignment(agent.session)?.clarifying)
+    register('pstack_clarify', 'Ask native questions, confirm implementation scope, or deliver a plan without implementation. Each action ends the turn.',
+      clarificationSchema, ['action'], clarify)
     register('pstack_work', 'inventory: after inventory check, query top/namedTests/tests/fixtures/helpers/files/extensions, optional relative scope, summaryOnly or offset=nextOffset. capabilities: request filesystem.read, filesystem.write, browser, mobile or remote.read via capability for next step. skills: ask parent for a needed capability before acting. Use returned instructions within existing permissions. If choose, request one returned category. permission: ask for isolatedShell only in ask mode, never system elevation. question/upgrade: ask user in parent via DSH, then stop. context: session policy, capabilities, instructions and log. details: full task or delivery by taskId. evidence: query=reads for merged ranges, list by taskId, replay by evidenceId and offset or line. Historical only, recheck changed files. register: plan + relative writeScopes before edits/additions. report: verdict, evidence, coverage {C1:["evidence"],C2:["ev-12"]}. supplement: draftId after targeted reads. remap: draftId + coverage only; acceptance ISSUES needs owner taskId.',
       { action: { type: 'string', enum: ['register','upgrade','question','conflict','report','details','context','skills','capabilities','page','inventory','evidence','remap','supplement','permission'] },
         query: { type: 'string', enum: ['top','tests','fixtures','helpers','files','extensions','reads','namedTests'] }, scope: text, summaryOnly: { type: 'boolean' },
@@ -1204,7 +1270,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
     return { ...result, content: result.content.map(p => p.type === 'text' && typeof p.text === 'string'
       ? { ...p, text: pageText(task, p.text) } : p) }
   }
-  return { preview: (session: Session) => preview.has(session), takeFollowup, reopen, resetPhase, phaseAllows, summaryTaskId, observeIntake, readResult, dispatch, advance, notice, denial, control, centerControl, center, status, promptContext, filterSkills: skills.filter }
+  return { preview: (session: Session) => preview.has(session), reopen, resetPhase, phaseAllows, summaryTaskId, observeIntake, readResult, dispatch, advance, notice, denial, control, centerControl, center, status, promptContext, filterSkills: skills.filter }
 }
 function markCancelled(goal: Goal) {
   stage(goal, 'cancelled')

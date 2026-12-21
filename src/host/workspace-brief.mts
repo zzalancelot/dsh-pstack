@@ -1,3 +1,4 @@
+import { discussing, requirementsProtocol, productProtocol } from './requirements.mjs'
 import { analystProtocol } from './analysis-handoff.mjs'
 import type { Goal, Task, Tree } from './workspace-domain.mjs'
 import { current, lookup, reportOnly, workerPolicy, allowsInventory } from './workspace-policy.mjs'
@@ -45,7 +46,8 @@ export function acceptanceContext(prompt: string) {
 }
 
 export function workerProtocol(task: Partial<Task>, policy: Partial<ReturnType<typeof workerPolicy>>) {
-  if (task.role === 'analyst') return analystProtocol
+  if (discussing(task)) return requirementsProtocol + (task.requirements?.product ? ' ' + productProtocol : '')
+  if (task.role === 'analyst' && !task.assessment) return analystProtocol
   const research = allowsInventory(task)
   const skills = (research ? ' Request filesystem.read. Call pstack_check({"suite":"inventory"}) first. pstack_work inventory query=top/tests, summaryOnly for counts. No shell for counts. Cite lines, read only gaps. BLOCKED if proof missing. Never claim PASS after rejection.' : '') + ' Need a skill? Ask parent via pstack_work(action="skills", capability="…").'
   if (task.role === 'acceptance' && task.acceptanceLevel === 'L2') return 'L2 read-only. pstack_work details by delivery taskId. Check critical claims via evidenceId. Read only changes/gaps. Run mandatory suites + targeted pstack_check. PASS covers all criteria, no blocked stages. ISSUES names owner. Stop if parked. pstack_work report → pstack_verify → pstack_closeout last.' + skills
@@ -94,13 +96,20 @@ export function goalBrief(tree: Tree, task: Task, environment?: {protocol?: stri
   const goal = lookup(tree, task.goalId)
   const protocol = environment?.protocol ?? workerProtocol(task, workerPolicy(goal, task))
   const prefix = environment?.retained ? '' : protocol + '\n'
+  if (discussing(task)) return prefix + JSON.stringify({
+    goalId: goal.id, revision: goal.revision, request: task.prompt, constraints: goal.constraints,
+    answers: task.requirements?.answers, latest: task.answer,
+    next: task.requirements?.needsDirection ? 'Ask product_direction with four ideas' :
+      task.requirements?.stage === 'plan' ? 'Plan or discussion only. Never confirm implementation.' : 'Clarify or request confirmation.',
+  })
   if (task.role === 'acceptance') return reviewBrief(goal, task, prefix)
   const info: Record<string, unknown> = { acceptanceLevel: goal.acceptanceLevel, id: task.id, goalId: goal.id, revision: goal.revision, constraints: goal.constraints,
     task: task.prompt,
     taskType: task.taskType, updatedDependency: task.updatedDependency, previousPlanForReference: task.resumeFrom, replanRequired: task.replan, criteria: task.criteria,
     peers: current(tree, goal).filter(t => t.id !== task.id).map(t => [t.id, t.title]),
     mandatorySuites: task.mandatorySuites, decision: task.answer, plan: task.plan, scopes: task.writeScopes, resources: task.resourcePools }
-  if (task.role === 'analyst') info.taskCount = goal.analysis?.mode === 'single' ? 'exactly one' : '1-8, ordered by dependencies'
+  if (task.assessment) info.assignment = 'Read-only analysis report only. No implementation or handoff.'
+  else if (task.role === 'analyst') info.taskCount = goal.analysis?.mode === 'single' ? 'exactly one' : '1-8, ordered by dependencies'
   if (task.plannedDependencies) info.completedDependencies = task.plannedDependencies
   if (Array.isArray(info.peers) && !info.peers.length) delete info.peers
   if (!goal.constraints.length) delete info.constraints

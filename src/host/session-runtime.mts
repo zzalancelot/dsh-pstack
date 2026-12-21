@@ -412,11 +412,7 @@ export function registerSessionRuntime(ctx: RuntimeContext, settings: Settings, 
       const exiting = sources.some(source => source?.kind === 'skill-invocation' && source.name === 'pstack-off')
       const session = payload.agent.session
       if (exiting || (!entering && !active(payload.agent) && !workspaceTasks?.full?.preview?.(session))) return decision
-      if (!entering && !sources.some(source => source?.kind === 'user')) {
-        // Tool answers continue the same turn, without a new task or ledger entry.
-        const followup = workspaceTasks?.full?.takeFollowup?.(session)
-        return followup ? { ...decision, messages: [...decision.messages, notice(followup)] } : decision
-      }
+      if (!entering && !sources.some(source => source?.kind === 'user')) return decision
       await archive(payload)
       const intake = workspaceTasks?.full?.notice(payload.agent, decision.messages)
       let fingerprint = null

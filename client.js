@@ -2932,7 +2932,7 @@ var pstack = (() => {
         partial: "部分完成",
         issues: t.status === "completed" ? "已完成 · 发现问题" : "执行失败 · 发现问题",
         failed: "执行失败"
-      }[t.outcome ?? ""] || goalLabels[t.status] || goalLabels[t.phase ?? ""] || t.status)), /* @__PURE__ */ React.createElement("div", { style: S.muted }, t.plan, " ", t.progress || "", " ", t.error || ""), t.role === "analyst" && /* @__PURE__ */ React.createElement("div", null, "只读分析与任务拆分"), !!t.dependencies?.length && /* @__PURE__ */ React.createElement("div", null, "前置任务 · " + t.dependencies.join(", ")), t.role === "acceptance" && /* @__PURE__ */ React.createElement("div", null, t.sessionId && t.sessionId === goal.sessionId ? "同会话只读验收" : "独立验收"), t.report?.stages?.map((stage) => /* @__PURE__ */ React.createElement("div", { key: stage.name, style: S.muted }, stage.name, " · ", { PASS: "通过", BLOCKED: "未完成", ISSUES: "发现问题" }[stage.verdict], " · ", stage.evidence)), t.remoteDiscovery && /* @__PURE__ */ React.createElement("div", { style: S.muted }, "远程查询 · ", {
+      }[t.outcome ?? ""] || goalLabels[t.status] || goalLabels[t.phase ?? ""] || t.status)), /* @__PURE__ */ React.createElement("div", { style: S.muted }, t.plan, " ", t.progress || "", " ", t.error || ""), t.role === "analyst" && /* @__PURE__ */ React.createElement("div", null, t.clarifying ? "需求澄清与方案" : "只读技术分析"), !!t.dependencies?.length && /* @__PURE__ */ React.createElement("div", null, "前置任务 · " + t.dependencies.join(", ")), t.role === "acceptance" && /* @__PURE__ */ React.createElement("div", null, t.sessionId && t.sessionId === goal.sessionId ? "同会话只读验收" : "独立验收"), t.report?.stages?.map((stage) => /* @__PURE__ */ React.createElement("div", { key: stage.name, style: S.muted }, stage.name, " · ", { PASS: "通过", BLOCKED: "未完成", ISSUES: "发现问题" }[stage.verdict], " · ", stage.evidence)), t.remoteDiscovery && /* @__PURE__ */ React.createElement("div", { style: S.muted }, "远程查询 · ", {
         discovered: "已发现主机",
         workspaces: "已查询工作区",
         unavailable: "查询失败",
@@ -2974,7 +2974,7 @@ var pstack = (() => {
         (g) => h(
           "article",
           { key: g.id, style: { borderTop: "1px solid #8884", marginTop: 10, paddingTop: 8 } },
-          /* @__PURE__ */ React.createElement("strong", null, g.id + " · " + g.title + " · " + (g.acceptanceLevel ? { L1: "L1 自检与程序校验", L2: "L2 重点验收", L3: "L3 严格验收" }[g.acceptanceLevel] + " · " : "") + (g.status === "verified" && g.productVerdict === "PARTIAL" ? "报告已验收 · 部分完成" : g.status === "verified" && g.productVerdict === "ISSUES" ? "报告已验收 · 发现问题" : goalLabels[g.status] || g.status)),
+          /* @__PURE__ */ React.createElement("strong", null, g.id + " · " + g.title + " · " + (g.acceptanceLevel && !g.advisory ? { L1: "L1 自检与程序校验", L2: "L2 重点验收", L3: "L3 严格验收" }[g.acceptanceLevel] + " · " : "") + (g.advisory && g.status === "verified" ? "方案已交付" : g.status === "verified" && g.productVerdict === "PARTIAL" ? "报告已验收 · 部分完成" : g.status === "verified" && g.productVerdict === "ISSUES" ? "报告已验收 · 发现问题" : goalLabels[g.status] || g.status)),
           g.sessionId && /* @__PURE__ */ React.createElement("div", { style: S.muted, title: g.sessionId }, workspace?.openSession ? button("打开会话", () => g.sessionId && workspace?.openSession(g.sessionId)) : g.sessionId),
           ...g.approvals.filter((a) => a.status === "pending").map((a) => question(g, a)),
           ...turns(g),
@@ -2998,6 +2998,7 @@ var pstack = (() => {
               "div",
               null,
               input(g.id, "追加或修改需求"),
+              g.tasks.some((t) => t.role === "analyst") && button("交给分析会话更新需求", () => act(g, "amend", { prompt: draft[g.id] })),
               ...g.tasks.filter((t) => t.revision === g.revision && !t.retriedBy && t.role !== "acceptance" && !(t.role === "analyst" && t.status === "completed")).map(
                 (t) => button("更新 " + t.id, () => act(g, "revise", { prompt: draft[g.id], taskIds: [t.id] }))
               ),

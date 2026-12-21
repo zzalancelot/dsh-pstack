@@ -1,3 +1,4 @@
+import { discussing } from './requirements.mjs'
 import { validLease } from './workspace-leases.mjs'
 import { isAgent, isTaskStatus } from './workspace-state.mjs'
 import type { Agent, Session, SessionEvent, SessionState, Task, Tree, Workspace } from './workspace-domain.mjs'
@@ -402,7 +403,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
   async function updateWorker(tree: Tree, task: Task) {
     if (!task.sessionId) throw new Error('Worker session unavailable')
     const previous = workers.get(task.sessionId ?? '')
-    const info: Assignment = { sessionId: task.sessionId, coordinatorSessionId: tree.session.id, taskId: task.id,
+    const info: Assignment = { clarifying: discussing(task), sessionId: task.sessionId, coordinatorSessionId: tree.session.id, taskId: task.id,
       reportVersion: task.report?.version, acceptanceLevel: task.acceptanceLevel, sandboxOverride: task.sandboxOverride,
       allowPurge: lookup(tree, task.goalId).allowPurge === true,
       optimization: previous ? previous.optimization : optimizer.profile(),
@@ -444,7 +445,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
   async function prepareWorker(tree: Tree, task: Task, stopped: () => boolean) {
     if (!task.sessionId) throw new Error('Worker session unavailable')
     if (task.goalId) {
-      if (task.role === 'worker' && lookup(tree, task.goalId).acceptanceLevel === 'L1')
+      if ((task.role === 'worker' || task.assessment) && lookup(tree, task.goalId).acceptanceLevel === 'L1')
         task.initialFingerprint ??= await projectFingerprint(tree.cwd, task.auditLog, task.writeScopes)
       if (task.role === 'acceptance') {
         task.mandatorySuites = task.reportsOnly ? [] : await requiredSuites(tree.cwd)
@@ -465,7 +466,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
       }
       const prior = workers.get(task.sessionId ?? '')
       const previous = prior?.context
-      const isolated = isolateHistory(ctx, agent.session, task)
+      const isolated = task.role !== 'analyst' && isolateHistory(ctx, agent.session, task)
       task.permissionMode ??= settings.workerPermissions === 'ask' || settings.workerPermissions === 'strict' ? settings.workerPermissions : 'inherit'
       const latestMode = (session: Session) => {
         const last = session.snapshotEvents?.().findLast(e => e.type === 'sandbox/mode' || e.type === 'permission/preset')
@@ -649,7 +650,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
       const peers = group.filter(t => t !== task).map(({ id, sessionId, writeScopes, status }) => ({ id, sessionId, writeScopes, status }))
       const goal = task?.goalId && tree.data.goals?.find(g => g.id === task.goalId && g.revision === task.revision)
       return { sessionId: session.id, taskId: job?.taskId ?? taskId, worker: !!job, peers,
-        ...(goal && goal.deliverable === 'clickable-prototype' && goal.revision === 1 ? { prototypeCriteria: goal.criteria } : {}),
+        ...(goal && goal.deliverable === 'clickable-prototype' ? { prototypeCriteria: goal.criteria } : {}),
         writeScopes: job?.writeScopes, baseline: job?.baseline, writingEvidence,
         resources: clone((task ? [task] : group).filter(t => t.resourceHistory?.length).map(t => ({ taskId: t.id, requests: t.resourceHistory }))) }
     },
@@ -980,17 +981,17 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
         exec.signal?.throwIfAborted()
         if (!full.phaseAllows(exec.agent.session, suffix)) throw new Error('Task operation unavailable during this phase')
         const value = await execute(exec.agent, args, exec.callId)
-        if (suffix === 'create') exec.concludeTurn?.()
+        if (suffix === 'create' || (suffix === 'control' && args.action === 'amend')) exec.concludeTurn?.()
         return value },
     }, agent => isAgent(agent) && visible(agent, true, full.preview(agent.session)) && full.phaseAllows(agent.session, suffix))
-    register('create', 'Dispatch clear engineering work or explicit delegation. Clarify vague goals via ask_user_question and answer planning requests in chat. Put read-only restrictions in constraints. Returns goal and task IDs and ends intake. Do not poll.', intakeProperties, ['title','prompt'], (agent, args, id) => {
+    register('create', 'Route a request to the analyst for clarification or planning, or dispatch clear work. Put read-only restrictions in constraints. Returns goal and task IDs and ends intake. Do not poll.', intakeProperties, ['title','prompt'], (agent, args, id) => {
       if (typeof args.title !== 'string' || typeof args.prompt !== 'string') throw new Error('title and prompt are required')
       return full.dispatch(agent, { ...args, title: args.title, prompt: args.prompt }, id)
     })
-    register('control', 'Manage a goal by goalId. Revise affected taskIds with a complete current prompt (replace obsolete instructions) and current criteria, decide a delegated approvalId with answer. Use taskId for individual controls.', {
+    register('control', 'Manage a goal by goalId. Use amend with prompt to send new requirements back to the original analyst. Revise affected taskIds with a complete current prompt (replace obsolete instructions) and current criteria, decide a delegated approvalId with answer. Use taskId for individual controls.', {
       taskId: string, goalId: string, taskIds: { type: 'array', items: string }, approvalId: string, answer: string,
       prompt: string, criteria: { type: 'array', items: string },
-      action: { type: 'string', enum: ['retry','cancel','cancel-goal','pause','resume','revise','decide'] },
+      action: { type: 'string', enum: ['retry','cancel','cancel-goal','pause','resume','revise','amend','decide'] },
     }, ['action'], async (agent, args, callId) => {
       const goalId = args.goalId ?? (await guard(agent)).data.tasks.find(t => t.id === args.taskId)?.goalId
       if (goalId) return full.control(agent.session.id, { ...args, action: args.action ?? '', goalId })
@@ -1025,7 +1026,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
       if (!isAgent(agent)) return false
       const job = resourceJob(agent)
       if (!job?.goalId && !(runtime.canList?.(agent.session) ?? runtime.isActive(agent.session))) return false
-      if (!job) return false
+      if (!job || job.clarifying) return false
       const tree = trees.get(job.coordinatorSessionId)
       return !tree || tree.data.tasks.some(task => task.id === job.taskId && task.sessionId === job.sessionId && LIVE.has(task.status))
     })

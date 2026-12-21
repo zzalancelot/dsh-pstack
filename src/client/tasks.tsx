@@ -21,6 +21,7 @@ interface Task {
   phase?: string
   status: string
   role?: string
+  clarifying?: boolean
   revision?: number
   paused?: boolean
   retriedBy?: string
@@ -58,6 +59,7 @@ interface Task {
   verificationId?: string
 }
 interface Goal {
+  advisory?: boolean
   id: string
   title: string
   revision: number
@@ -470,7 +472,7 @@ export function TaskCenter({ session }: { session: string }) {
         <div style={S.muted}>
           {t.plan} {t.progress || ''} {t.error || ''}
         </div>
-        {t.role === 'analyst' && <div>只读分析与任务拆分</div>}
+        {t.role === 'analyst' && <div>{t.clarifying ? '需求澄清与方案' : '只读技术分析'}</div>}
         {!!t.dependencies?.length && <div>{'前置任务 · ' + t.dependencies.join(', ')}</div>}
         {t.role === 'acceptance' && (
           <div>{t.sessionId && t.sessionId === goal.sessionId ? '同会话只读验收' : '独立验收'}</div>
@@ -618,10 +620,12 @@ export function TaskCenter({ session }: { session: string }) {
               ' · ' +
               g.title +
               ' · ' +
-              (g.acceptanceLevel
+              (g.acceptanceLevel && !g.advisory
                 ? { L1: 'L1 自检与程序校验', L2: 'L2 重点验收', L3: 'L3 严格验收' }[g.acceptanceLevel] + ' · '
                 : '') +
-              (g.status === 'verified' && g.productVerdict === 'PARTIAL'
+              (g.advisory && g.status === 'verified'
+                ? '方案已交付'
+                : g.status === 'verified' && g.productVerdict === 'PARTIAL'
                 ? '报告已验收 · 部分完成'
                 : g.status === 'verified' && g.productVerdict === 'ISSUES'
                   ? '报告已验收 · 发现问题'
@@ -670,6 +674,8 @@ export function TaskCenter({ session }: { session: string }) {
                 'div',
                 null,
                 input(g.id, '追加或修改需求'),
+                g.tasks.some(t => t.role === 'analyst') &&
+                  button('交给分析会话更新需求', () => act(g, 'amend', { prompt: draft[g.id] })),
                 ...g.tasks
                   .filter((t) => t.revision === g.revision && !t.retriedBy && t.role !== 'acceptance' &&
                     !(t.role === 'analyst' && t.status === 'completed'))

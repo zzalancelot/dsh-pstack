@@ -105,6 +105,7 @@ export interface TaskInput {
 }
 
 export interface Assignment {
+  clarifying?: boolean
   sessionId: string
   coordinatorSessionId: string
   taskId: string
@@ -152,6 +153,9 @@ export interface Control {
   approvalId?: string
 }
 export interface WorkerInput {
+  questions?: unknown
+  prompt?: string
+  criteria?: string[]
   action: string
   plan?: string
   dependencies?: string[]

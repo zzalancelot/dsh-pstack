@@ -1,3 +1,4 @@
+import { applyInterview, discussing } from './requirements.mjs'
 import { parseHandoff, route, type Route } from './analysis-handoff.mjs'
 import type { Actor, Approval, Capabilities, Goal, GoalStatus, GoalTask, Level, Role, Task, Tree, Workspace } from './workspace-domain.mjs'
 import { capabilityPlan, current, lookup, reportOnly, taskType, workerPolicy, type Spec } from './workspace-policy.mjs'
@@ -6,7 +7,9 @@ export { acceptanceContext, goalBrief, workerProtocol } from './workspace-brief.
 export { allowsInventory, capabilityPlan, current, goalStatus, lookup, reportOnly, taskType, taskTypes, workerPolicy } from './workspace-policy.mjs'
 
 interface Intake extends Spec {
-  analysis?: Route
+  analysis?: Route | 'requirements'
+  assessment?: boolean
+  discovery?: 'discussion' | 'plan' | 'product'
   tasks?: Spec[]
   constraints?: string[]
   acceptanceLevel?: string
@@ -16,6 +19,7 @@ interface DecisionRequest {
   question: string
   choices?: string[]
   capability?: string
+  interview?: Approval['interview']
 }
 interface Decision {
   action: 'delegate' | 'decide'
@@ -61,6 +65,7 @@ export function newTask(data: Workspace, goal: Goal, spec: Spec, role: Role, cap
     taskType: taskType(spec, goal.taskType), capabilities, ...plan,
     customCriteria: !!spec.criteria?.length, title: required(spec.title), prompt: required(spec.prompt), criteria: list(spec.criteria ?? goal.criteria),
     createdAt: Date.now(), shared: true, writeScopes: [], phase: role === 'acceptance' ? 'acceptance' : 'design', status: 'queued' }
+  if (role === 'analyst' && !goal.analysis) task.assessment = true
   data.tasks.push(task)
   return task
 }
@@ -77,7 +82,7 @@ function selectLevel(goal: Goal, tasks: GoalTask[]): Level {
       /\bL3\b|严格验收|强模型验收|高风险|核心重构|重构核心|权限变更|安全审计|数据迁移|生产部署|strict (?:review|acceptance)|high[- ]risk|core refactor|security audit|database migration|production deployment/i.test(text)) return 'L3'
   const [task] = tasks
   if (goal.requestedLevel === 'L2' || /\bL2\b|标准验收|独立(?:验收|评审|验证)|independent (?:review|verification|acceptance)/i.test(text)) return 'L2'
-  return tasks.length === 1 && task && task.role === 'worker' && task.mode === 'lite' && task.taskType === 'research' &&
+  return tasks.length === 1 && task && (task.role === 'worker' || task.assessment) && task.mode === 'lite' && task.taskType === 'research' &&
     workerPolicy(goal, task).readOnly && !task.requiredCapabilities?.length && !task.writeScopes.length &&
     !task.resourcePools?.length && !task.mandatorySuites?.length && !goal.repairs && goal.revision === 1 ? 'L1' : 'L2'
 }
@@ -115,12 +120,13 @@ export function intake(tree: Tree, args: Intake, request: string | undefined, ta
   if (!goal.criteria.length) throw new Error('Acceptance criteria required')
   data.nextGoalId = (data.nextGoalId ?? 1) + 1
   data.goals.push(goal)
-  const mode = route(goal, args.analysis ?? (args.tasks?.length ? 'direct' : undefined))
+  const discovery = args.discovery ?? (args.analysis === 'requirements' ? 'discussion' : undefined)
+  const mode = args.analysis === 'requirements' || discovery ? 'parallel' : route(goal, args.analysis ?? (args.tasks?.length ? 'direct' : undefined))
   if (mode !== 'direct') {
     if (args.tasks?.length) throw new Error('Omit tasks when requesting analysis')
     goal.analysis = { mode, requiredCapabilities: args.requiredCapabilities ?? [] }
   }
-  const tasks = goal.analysis ? [newTask(data, goal, {
+  const tasks = goal.analysis || args.assessment ? [newTask(data, goal, {
     title: '分析 · ' + goal.title, prompt: goal.objective, taskType: 'research',
   }, 'analyst', available)] : (args.tasks?.length ? args.tasks : [args]).map(spec => newTask(data, goal, {
     ...spec, taskType: taskType(spec, args.taskType), requiredCapabilities: [...new Set([...(args.requiredCapabilities ?? []), ...(spec.requiredCapabilities ?? [])])],
@@ -133,6 +139,7 @@ export function intake(tree: Tree, args: Intake, request: string | undefined, ta
   goal.acceptanceLevel = selectLevel(goal, tasks)
   const first = tasks[0]
   if (!first) throw new Error('Missing worker task')
+  if (discovery) first.requirements = { stage: discovery === 'plan' ? 'plan' : 'discussion', answers: {}, product: discovery === 'product' }
   if (tasks.length === 1) {
     const inherited = args.criteria?.length || goal.acceptanceLevel === 'L1' ? goal.criteria : []
     const unique = new Map(inherited.map(c => [c.trim().replace(/[。.]$/, '').replace(/\s+/g, ' '), c]))
@@ -168,10 +175,14 @@ export function requestDecision(goal: Goal, task: Task, args: DecisionRequest) {
     throw new Error('Upgrade unavailable or already declined')
   }
   const choices = list(args.choices)
-  const prior = kind === 'question' && goal.approvals.find(a => a.revision === goal.revision && a.status === 'pending' &&
+  const prior = !args.interview && kind === 'question' && goal.approvals.find(a => !a.interview && a.revision === goal.revision && a.status === 'pending' &&
     a.kind === kind && a.question === question && JSON.stringify(a.choices) === JSON.stringify(choices))
   const approval: Approval = prior || { id: randomUUID(), revision: goal.revision, kind, question, choices, taskIds: [],
     status: 'pending', at: Date.now(), authority: kind === 'conflict' || (kind === 'question' && goal.delegate) ? 'parent' : 'user' }
+  if (args.interview) {
+    approval.interview = args.interview
+    approval.authority = 'user'
+  }
   if (!prior) goal.approvals.push(approval)
   approval.taskIds.push(task.id)
   task.approvalId = approval.id
@@ -185,7 +196,7 @@ export function decide(tree: Tree, goal: Goal, args: Decision, actor: Actor) {
   if (!a || a.status !== 'pending' || a.revision !== goal.revision) throw new Error('Stale approval')
   if (actor !== 'user' && (a.authority !== 'parent' || ['upgrade','permission'].includes(a.kind))) throw new Error('User approval required')
   if (args.action === 'delegate') {
-    if (a.kind !== 'question' || actor !== 'user') throw new Error('Not delegatable')
+    if (a.interview || a.kind !== 'question' || actor !== 'user') throw new Error('Not delegatable')
     a.authority = 'parent'
     if (args.future) goal.delegate = true
     record(goal, 'delegated', a.id)
@@ -196,12 +207,13 @@ export function decide(tree: Tree, goal: Goal, args: Decision, actor: Actor) {
   const jobs = a.taskIds.map(id => find(tree, id)).filter(t => unfinished(t) && t.approvalId === a.id)
   if (!jobs.length) throw new Error('No waiting tasks')
   for (const t of jobs) {
+    if (a.interview) applyInterview(goal, t, a, answer)
     if (a.kind === 'permission') t.shellApproved = answer === 'approve'
     if (a.kind === 'upgrade' && answer === 'approve') t.mode = 'standard'
     if (a.kind === 'conflict' && t.replan) (t.resolvedConflicts ??= []).push(t.replan)
     t.answer = { question: a.question, answer, actor }
     delete t.approvalId
-    if (t.park === 'approval') delete t.park
+    if (t.park === 'approval' && !LIVE.has(t.status)) delete t.park
   }
   Object.assign(a, { status: ['upgrade','permission'].includes(a.kind) && answer === 'reject' ? 'rejected' : 'answered', actor, answer, resolvedAt: Date.now() })
   record(goal, a.status, a.id)
@@ -333,6 +345,9 @@ export async function registerPlan(tree: Tree, task: Task, args: Plan, scopes: (
 function expandAnalysis(tree: Tree, goal: Goal, analyst: GoalTask, available: Capabilities | undefined) {
   if (!goal.analysis || !analyst.handoff || analyst.report?.verdict !== 'PASS' || analyst.verdict !== 'INDIVIDUALLY_VERIFIED')
     throw new Error('Missing verified analysis handoff')
+  if (analyst.requirements && !goal.approvals.some(a => a.id === analyst.requirements?.approved &&
+      a.status === 'answered' && a.revision === goal.revision && a.interview?.proposal && a.authority === 'user'))
+    throw new Error('Missing implementation approval')
   const { requiredCapabilities, mode } = goal.analysis
   const missing = requiredCapabilities.find(name => !available || !Object.hasOwn(available, name) || !Reflect.get(available, name))
   if (missing) throw new Error('Missing execution capability: ' + missing)
@@ -341,7 +356,7 @@ function expandAnalysis(tree: Tree, goal: Goal, analyst: GoalTask, available: Ca
   const ids = new Map<string, string>()
   for (const spec of specs) {
     const worker = newTask(data, goal, { title: spec.title, prompt: spec.prompt,
-      criteria: spec.criteria, requiredCapabilities }, 'worker', available)
+      criteria: goal.deliverable === 'clickable-prototype' ? goal.criteria : spec.criteria, requiredCapabilities }, 'worker', available)
     ids.set(spec.id, worker.id)
     if (spec.dependencies.length) {
       worker.dependencies = worker.plannedDependencies = spec.dependencies.map(id => required(ids.get(id)))
@@ -423,7 +438,13 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
     }
     const last = group.at(-1)
     if (!last) continue
-    if (last.role === 'analyst' && last.status === 'completed') {
+    if (last.role === 'analyst' && !last.assessment && last.status === 'completed') {
+      if (discussing(last)) {
+        if (last.report?.verdict !== 'PASS' || last.handoff) throw new Error('Invalid advisory delivery')
+        goal.productVerdict = 'PASS'
+        stage(goal, 'verified')
+        continue
+      }
       try {
         expandAnalysis(tree, goal, last, detect())
       } catch (error) {

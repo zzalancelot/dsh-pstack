@@ -1,3 +1,4 @@
+import { discussing } from './requirements.mjs'
 import { stageUsage } from './stage-limits.mjs'
 import { attachWorkerSession } from './session-links.mjs'
 import type { WorkspaceServices } from './workspace-services.mjs'
@@ -282,7 +283,7 @@ export function createTaskLifecycle({ controller, workspaceRegistry, sessions, r
         const anchor = tree.data.tasks.find(t => t.id === task.continueFrom)
         const goal = tree.data.goals?.find(g => g.id === task.goalId)
         if (!anchor?.sessionId || anchor.goalId !== task.goalId || anchor.sessionId === id ||
-            !SAFE_ID.test(anchor.sessionId) || (task.role === 'worker' ? anchor.role !== 'worker' :
+            !SAFE_ID.test(anchor.sessionId) || (task.role === 'worker' || task.role === 'analyst' ? anchor.role !== task.role :
               (!task.role || !['acceptance', 'repair'].includes(task.role)) || anchor.sessionId !== goal?.sessionId))
           throw new Error('Invalid worker continuation')
         // A revision names the original worker, but the latest owner of the
@@ -450,7 +451,7 @@ export function createTaskLifecycle({ controller, workspaceRegistry, sessions, r
         if (task.goalId && task.verdict === 'PARTIAL') {
           if (!reportOnly(task)) throw new Error('Invalid partial delivery')
           validatePartial(task, task.report?.stages, await projectFingerprint(tree.cwd, task.auditLog, task.writeScopes))
-        } else if (task.goalId && task.verdict !== 'ISSUES') {
+        } else if (task.goalId && task.verdict !== 'ISSUES' && !discussing(task)) {
           if (task.role === 'acceptance' && task.report?.verdict !== 'PASS') throw new Error('Missing integration report')
           const hash = await projectFingerprint(tree.cwd, task.auditLog, task.writeScopes)
           const checks = [...new Map(task.checks?.map(c => [c.suite, c])).values()]

@@ -103,7 +103,7 @@ function finishChild(f, task, verdict = 'VERIFIED', report = 'PASS') {
 const taskArgs = { title: 'Implement thing', prompt: 'Edit source and test.', writeScopes: ['lib'] };
 test('tools default off, durable opt-in, safe identities and unknown sessions', async (t) => {
     const f = await fixture(t);
-    assert.equal(f.definitions.size, 8);
+    assert.equal(f.definitions.size, 9);
     for (const { definition, argumentCount } of f.definitions.values()) {
         assert.equal(typeof definition.output.schema.type, 'string');
         assert.equal(argumentCount, 2);
@@ -126,7 +126,7 @@ test('tools default off, durable opt-in, safe identities and unknown sessions', 
 });
 test('late optional services enable already registered task tools dynamically', async (t) => {
     const f = await fixture(t, { deferServices: ['sessionController', 'sessions'] });
-    assert.deepEqual([...f.definitions.keys()], ['pstack_work', 'pstack_check', ...['create', 'control', 'output', 'status', 'batch'].map(name => `pstack_task_${name}`), 'pstack_resource']);
+    assert.deepEqual([...f.definitions.keys()], ['pstack_clarify', 'pstack_work', 'pstack_check', ...['create', 'control', 'output', 'status', 'batch'].map(name => `pstack_task_${name}`), 'pstack_resource']);
     assert.equal(f.tasks.enabled, false);
     assert.equal(f.tasks.visible(f.root), false);
     for (const { definition } of f.definitions.values()) {
@@ -4547,7 +4547,7 @@ test('Full switches coordinator tools before capture and restores them at turn e
             source: { kind: 'skill-invocation', form: 'instructions', name }, content: [{ type: 'text', text: '创建子任务' }],
         } });
     skill('pstack');
-    assert.deepEqual(allowed, ['ask_user_question']);
+    assert.deepEqual(allowed, ['pstack_task_create']);
     skill('pstack-off');
     assert.equal(allowed, undefined);
 });
@@ -4852,12 +4852,14 @@ test('Full exposes only the requested coordinator operations, including executio
     let allowed = [];
     f.root.ctx = { get: () => ({ restrict({ allow }) { allowed = allow; return () => { allowed = []; }; } }) };
     const cases = [
-        ['聊聊会员系统', ['ask_user_question']],
-        ['先梳理需求边界，怎么实现导出', ['ask_user_question']],
-        ['如何修复这个问题？', ['ask_user_question']],
-        ['先不写代码，讨论方案', ['ask_user_question']],
-        ['修复任务进度条的颜色', ['ask_user_question', 'pstack_task_create']],
-        ['检查仓库，不要修改文件', ['ask_user_question', 'pstack_task_create']],
+        ['你好', []],
+        ['刚才那个记账 APP，增加家庭共享', ['pstack_task_status', 'pstack_task_control', 'ask_user_question']],
+        ['聊聊会员系统', ['pstack_task_create']],
+        ['先梳理需求边界，怎么实现导出', ['pstack_task_create']],
+        ['如何修复这个问题？', ['pstack_task_create']],
+        ['先不写代码，讨论方案', ['pstack_task_create']],
+        ['修复任务进度条的颜色', ['pstack_task_create']],
+        ['检查仓库，不要修改文件', ['pstack_task_create']],
         ['查看任务进度', ['pstack_task_status']],
         ['Show task-1 output', ['pstack_task_status', 'pstack_task_output']],
         ['暂停 G-1', ['pstack_task_status', 'pstack_task_control']],
@@ -4879,110 +4881,77 @@ test('Full exposes only the requested coordinator operations, including executio
     full.observeIntake(session, { type: 'turn/end' });
     assert.deepEqual(allowed, []);
 });
-test('Full switches from scope questions to dispatch only for an explicit start decision', async (t) => {
-    const f = await fullFixture(t);
-    const { session } = f.root, { full } = f.tasks;
-    let allowed = [];
-    f.root.ctx = { get: () => ({ restrict({ allow }) { allowed = allow; return () => { allowed = []; }; } }) };
-    const message = { source: { kind: 'user' }, content: [{ type: 'text', text: '请帮我明确首版需求范围' }] };
+function intakeRequest(f, text) {
+    const message = { source: { kind: 'user' }, content: [{ type: 'text', text }] };
     f.ctx.hooks.get('agent/inbox/claimed')({ agent: f.root, message });
-    assert.match(required(full.notice(f.root, [message])), /exclusions.*acceptance/);
-    const reply = (id, ...selected) => {
-        full.observeIntake(session, { type: 'tool/call', data: { name: 'ask_user_question', callId: 'q' } });
-        full.observeIntake(session, { type: 'tool/result', data: { message: { toolCallId: 'q',
-                    content: [{ type: 'text', text: JSON.stringify({ answers: [{ id, selected }] }) }] } } });
+    return f.tasks.full.notice(f.root, [message]);
+}
+function analystTools(f, analyst) {
+    const agent = f.agents.get(analyst.sessionId);
+    const clarify = (args) => f.definitions.get('pstack_clarify').definition.execute(args, { agent });
+    const listed = (name) => f.definitions.get(name).options.when({ agent });
+    const reply = async (args, choices) => {
+        const asked = deferred();
+        f.services.userQuestions = { ask(request) {
+                asked.resolve(request);
+                return { answers: request.questions.map((q) => ({ id: q.id, selected: [choices[q.id]] })) };
+            } };
+        await clarify(args);
+        f.stop(analyst);
+        await f.sync();
+        const card = await asked.promise;
+        assert.equal(card.agent, f.root);
+        const resumed = await waitForFull(f, g => g.tasks[0].status === 'running' && g.tasks[0]);
+        assert.equal(resumed.sessionId, analyst.sessionId);
+        return card.questions;
     };
-    reply('feature', '实现离线导出');
-    reply('next_step', '继续讨论');
-    reply('next_step', '确认开始实施', '继续讨论');
-    assert.deepEqual(allowed, ['ask_user_question']);
-    await assert.rejects(f.dispatch('premature'), /unavailable during this phase/);
-    reply('next_step', '确认开始实施');
-    assert.deepEqual(allowed, ['pstack_task_create']);
-    assert.match(required(full.takeFollowup(session)), /confirmed scope/);
-    assert.ok(full.denial({ agent: f.root, name: 'ask_user_question' }, session));
-    const task = await f.start('离线导出');
-    const worker = f.agents.get(task.sessionId);
-    assert.equal(full.denial({ agent: worker, name: 'pstack_work', arguments: { action: 'question' } }, worker.session), undefined);
-    assert.match(required(full.denial({ agent: worker, name: 'ask_user_question' }, worker.session)), /pstack_work/);
-    full.observeIntake(session, { type: 'turn/end' });
-    assert.deepEqual(allowed, []);
-});
-test('Full clarifies bare product ideas and keeps an answered plan request in the parent', async (t) => {
+    return { agent, clarify, reply, listed };
+}
+const choice = (id, ...options) => ({ id, question: id, options: options.map(label => ({ label, description: label + ' 说明' })) });
+const confirmScope = { action: 'confirm', prompt: '创建契约、邀请搭子、打卡和结算', criteria: ['完成打卡'] };
+test('Full requirements sends native questions to the parent, then switches the same analyst to read-only technical work', async (t) => {
     const f = await fullFixture(t);
-    const { session } = f.root;
-    const full = f.tasks.full;
-    const message = { source: { kind: 'user' }, content: [{ type: 'text', text: '/pstack 我想做一个APP' }] };
-    const listed = () => f.definitions.get('pstack_task_create').options.when({ agent: f.root });
-    let allowed = [];
-    f.root.ctx = { get: () => ({ restrict({ allow }) { allowed = allow; return () => { allowed = []; }; } }) };
-    session.active = false;
-    f.ctx.hooks.get('agent/inbox/claimed')({ agent: f.root, message });
-    assert.ok(allowed.includes('ask_user_question'));
-    assert.ok(!allowed.includes('bash') && !allowed.includes('read'));
-    assert.match(required(full.notice(f.root, [message])), /ask_user_question/);
-    assert.equal(listed(), false);
-    session.active = true;
-    assert.equal(full.denial({ agent: f.root, name: 'ask_user_question' }, session), undefined);
-    await assert.rejects(f.dispatch('inspect repository'), /unavailable during this phase/);
-    full.observeIntake(session, { type: 'tool/call', data: { name: 'ask_user_question', callId: 'q' } });
-    const answers = [{ id: 'app_type', selected: ['还没定，帮我推荐'] },
-        { id: 'platform', selected: ['双端（Flutter / React Native）'] }, { id: 'deliverable', custom: '计划单' }];
-    full.observeIntake(session, { type: 'tool/result', data: { message: {
-                toolCallId: 'q', content: [{ type: 'text', text: JSON.stringify({ answers }) }]
-            } } });
-    assert.match(required(full.notice(f.root, [])), /plan directly in chat/);
-    assert.equal(listed(), false);
-    assert.equal((await f.view()).goals.length, 0);
-    full.observeIntake(session, { type: 'turn/end' });
-    assert.deepEqual(allowed, []);
-    assert.equal(listed(), true);
-});
-test('Full keeps app ideation in the parent until the user chooses a clickable prototype', async (t) => {
-    const f = await fullFixture(t);
-    const full = f.tasks.full, session = f.root.session;
-    const listed = () => f.definitions.get('pstack_task_create').options.when({ agent: f.root });
-    const question = (callId, answers, isError = false) => {
-        full.observeIntake(session, { type: 'tool/call', data: { name: 'ask_user_question', callId } });
-        full.observeIntake(session, { type: 'tool/result', data: { message: { toolCallId: callId,
-                    isError, content: [{ type: 'text', text: JSON.stringify({ answers }) }] } } });
-    };
-    full.notice(f.root, [{ source: { kind: 'user' }, content: [{ type: 'text', text: '/pstack 我想做一个APP' }] }]);
-    question('q1', [{ id: 'purpose', selected: ['还没想好，先帮我选题'] },
-        { id: 'platform', selected: ['iOS 和 Android 双端'] }, { id: 'scope', selected: ['先出可点击原型'] }]);
-    assert.match(required(full.takeFollowup(session)), /four distinct.*product_direction/);
-    assert.equal(full.takeFollowup(session), undefined);
-    assert.equal(listed(), false);
-    const options = ['同桌 7 天', '借个', '票袋', '药箱'].map(label => ({ label }));
-    const ask = (choices) => full.denial({ agent: f.root, name: 'ask_user_question',
-        arguments: { questions: [{ id: 'product_direction', options: choices }] } }, session);
-    assert.equal(ask(options), undefined);
-    assert.match(required(ask(options.slice(1))), /four distinct/);
-    assert.match(required(full.denial({ agent: f.root, name: 'pstack_task_create' }, session)), /product_direction/);
-    await assert.rejects(f.dispatch('为跨端 App 首版提出可原型化选题', { taskType: 'research' }), /unavailable during this phase/);
-    question('other', [{ id: 'platform', selected: ['Android'] }]);
-    question('skip', [{ id: 'product_direction', selected: [] }]);
-    question('cancelled', [{ id: 'product_direction', selected: ['票袋'] }], true);
-    question('again', [{ id: 'product_direction', custom: '换一批' }]);
-    assert.equal(listed(), false);
-    assert.equal((await f.view()).goals.length, 0);
-    assert.equal(f.calls.length, 0);
-    question('platform-only', [{ id: 'platform', selected: ['iOS 和 Android 双端'] }]);
-    assert.equal(listed(), false);
-    question('q2', [{ id: 'product_direction', selected: ['同桌 7 天'] }]);
-    assert.match(required(full.takeFollowup(session)), /clickable prototype/);
-    assert.equal(listed(), true);
-    await assert.rejects(f.dispatch('产品市场调研', { taskType: 'research' }), /development task/);
-    const task = await f.start('创建契约、邀请搭子、打卡和结算', { taskType: 'development', criteria: ['验证增长实验'] });
-    const data = JSON.parse(await readFile(join(f.cwd, '.pstack/workspace-tasks/root.json'), 'utf8'));
-    const goal = data.goals[0];
-    assert.equal(data.goals.length, 1);
-    assert.equal(data.tasks.length, 1);
+    assert.match(required(intakeRequest(f, '/pstack 我想做一个APP')), /analyst/);
+    const analyst = await f.start('APP', { analysis: 'direct', tasks: analysisRows });
+    assert.equal(analyst.role, 'analyst');
+    const { agent, listed, clarify, reply } = analystTools(f, analyst);
+    assert.equal(listed('pstack_clarify'), true);
+    assert.equal(listed('pstack_work'), false);
+    assert.equal(listed('pstack_check'), false);
+    assert.ok(f.tasks.full.denial({ agent, name: 'read' }, agent.session));
+    await assert.rejects(f.work(analyst, { action: 'report', verdict: 'PASS', evidence: 'skip' }), /Requirements only/);
+    await assert.rejects(clarify(confirmScope), /purpose/);
+    const questions = [choice('purpose', '还没想好，先帮我选题', '记账'), choice('platform', 'iOS 和 Android 双端', 'iOS'), choice('scope', '先出可点击原型', '计划单')];
+    const card = await reply({ action: 'ask', questions }, { purpose: '还没想好，先帮我选题', platform: 'iOS 和 Android 双端', scope: '先出可点击原型' });
+    assert.equal(card.length, 3);
+    assert.equal(card[0].options[0].description, '还没想好，先帮我选题 说明');
+    await assert.rejects(clarify(confirmScope), /unavailable/);
+    await assert.rejects(clarify({ action: 'ask', questions: [choice('product_direction', 'A', 'B')] }), /four/);
+    const options = [choice('product_direction', '同桌 7 天', '借个', '票袋', '药箱')];
+    await reply({ action: 'ask', questions: options }, { product_direction: '同桌 7 天' });
+    assert.equal((await f.view()).goals[0].tasks.length, 1);
+    await reply(confirmScope, { implementation: '确认制作可点击原型' });
+    assert.equal(listed('pstack_clarify'), false);
+    assert.equal(listed('pstack_work'), true);
+    await assert.rejects(clarify(confirmScope), /Inactive/);
+    const previous = f.services.tools.getAll;
+    f.services.tools.getAll = () => [{ name: 'glob' }, { name: 'read' }];
+    await f.work(analyst, { action: 'capabilities', capability: 'filesystem.read' });
+    await f.definitions.get('pstack_check').definition.execute({ suite: 'inventory' }, { agent });
+    f.services.tools.getAll = previous;
+    await f.work(analyst, { action: 'report', verdict: 'PASS', evidence: 'brief', plan: JSON.stringify([
+            { id: 'ui', title: '制作原型', prompt: '实现原型', criteria: ['验证增长实验'] }
+        ]) });
+    f.stop(analyst);
+    await f.sync();
+    const goal = (await f.view()).goals[0];
+    assert.equal(goal.tasks.length, 2);
     assert.equal(goal.deliverable, 'clickable-prototype');
-    assert.equal(goal.taskType, 'development');
     assert.match(goal.objective, /同桌 7 天.*iOS 和 Android 双端/);
     assert.match(goal.criteria.join(''), /主要页面.*可点击.*核心流程/);
+    assert.ok(goal.criteria.includes('完成打卡'));
     assert.doesNotMatch(goal.criteria.join(''), /增长实验/);
+    const task = await f.started(goal.tasks[1]);
     await f.plan(task, 'src');
     await f.finish(task);
     const review = await f.started((await f.view()).goals[0].tasks.at(-1));
@@ -4993,13 +4962,68 @@ test('Full keeps app ideation in the parent until the user chooses a clickable p
     const evidence = withAssignmentEvidence(assignmentEvidence(required(context), [], 'current'), '', {});
     assert.match(evidence, /Product experiments.*outside this scope/);
     assert.match(evidence, /同桌 7 天.*iOS 和 Android 双端/);
-    full.observeIntake(session, { type: 'turn/end' });
-    assert.equal(full.takeFollowup(session), undefined);
+    intakeRequest(f, '给 G-1 增加好友邀请');
+    const amend = () => f.control(goal.id, { action: 'amend', prompt: '修改原型' });
+    f.services.userQuestions = { ask: ({ questions }) => {
+            assert.match(questions[0].detail, /好友邀请/);
+            return { answers: [{ id: questions[0].id, selected: ['取消'] }] };
+        } };
+    await assert.rejects(amend(), /not confirmed/);
+    assert.equal((await f.view()).goals[0].revision, 1);
+    f.services.userQuestions = { ask: ({ questions }) => ({ answers: [{ id: questions[0].id, selected: ['确认更新'] }] }) };
+    await amend();
+    const amended = (await f.view()).goals[0];
+    assert.equal(amended.revision, 2);
+    assert.equal(amended.advisory, true);
+    assert.doesNotMatch(amended.constraints.join(''), /用户确认的需求范围/);
+    const resumed = await f.started(amended.tasks.at(-1));
+    assert.equal(resumed.sessionId, analyst.sessionId);
+    assert.equal(analystTools(f, resumed).listed('pstack_work'), false);
+    assert.match(f.calls.filter(([kind]) => kind === 'prompt').at(-1)?.[1].content[0].text, /好友邀请/);
 });
-test('Full previews implementation tools for a configured entry and unlocks them after clarification', async (t) => {
+test('Full plan remains advisory and an amendment reuses the analyst without prior authorization', async (t) => {
+    const f = await fullFixture(t);
+    intakeRequest(f, '请给我一份开发计划');
+    const task = await f.start('方案', { analysis: 'direct' });
+    const { clarify } = analystTools(f, task);
+    await assert.rejects(clarify(confirmScope), /unavailable/);
+    await clarify({ action: 'deliver', prompt: '计划：先做离线记账' });
+    f.stop(task);
+    await f.sync();
+    const goal = (await f.view()).goals[0];
+    assert.equal(goal.status, 'verified');
+    assert.equal(goal.tasks.length, 1);
+    assert.equal(goal.tasks[0].result, '计划：先做离线记账');
+    intakeRequest(f, 'G-1 增加家庭共享');
+    await f.control(goal.id, { action: 'amend', prompt: '增加家庭共享' });
+    const updated = (await f.view()).goals[0];
+    assert.equal(updated.revision, 2);
+    const resumed = await f.started(updated.tasks[1]);
+    assert.equal(resumed.sessionId, task.sessionId);
+    assert.equal(resumed.role, 'analyst');
+    assert.equal(analystTools(f, resumed).listed('pstack_clarify'), true);
+    assert.match(f.calls.filter(([kind]) => kind === 'prompt').at(-1)?.[1].content[0].text, /家庭共享/);
+});
+test('Full requirements never accept a delegated, incomplete or stale implementation decision', async (t) => {
+    const f = await fullFixture(t);
+    intakeRequest(f, '梳理需求范围');
+    const task = await f.start('需求');
+    const { clarify } = analystTools(f, task);
+    f.services.userQuestions = { ask: () => ({ answers: [{ id: 'implementation', selected: [], custom: '确认开始实施' }] }) };
+    await clarify(confirmScope);
+    f.stop(task);
+    await f.sync();
+    const card = await waitForFull(f, g => g.approvals[0].dismissed && g.approvals[0]);
+    await assert.rejects(f.control(task.goalId, { action: 'decide', approvalId: card.id, answer: 'approve' }), /User approval/);
+    await assert.rejects(f.control(task.goalId, { action: 'delegate', approvalId: card.id }, 'user'), /delegatable/);
+    await f.control(task.goalId, { action: 'cancel-goal' });
+    await assert.rejects(f.control(task.goalId, { action: 'decide', approvalId: card.id, answer: 'approve' }, 'user'), /Stale/);
+    assert.equal((await f.view()).goals[0].tasks.length, 1);
+});
+test('Full previews only intake for configured entries and honors explicit opt-out', async (t) => {
     const f = await fullFixture(t);
     f.settings.aliases = ['work'];
-    const tasks = f.make();
+    f.make();
     const { session } = f.root;
     const listed = () => f.definitions.get('pstack_task_create').options.when({ agent: f.root });
     const claim = (text) => f.ctx.hooks.get('agent/inbox/claimed')({ agent: f.root,
@@ -5012,24 +5036,9 @@ test('Full previews implementation tools for a configured entry and unlocks them
     assert.equal(listed(), false);
     claim('/pstack 我想做一个 APP');
     session.active = true;
-    const reply = (toolCallId, isError = false) => tasks.full.observeIntake(session, { type: 'tool/result',
-        data: { message: { toolCallId, isError, content: [{ type: 'text', text: '{"answers":[{"selected":["实现离线记账"]}]}' }] } } });
-    tasks.full.observeIntake(session, { type: 'tool/call', data: { name: 'ask_user_question', callId: 'q' } });
-    reply('other');
-    assert.equal(listed(), false);
-    reply('q', true);
-    assert.equal(listed(), false);
-    tasks.full.observeIntake(session, { type: 'tool/call', data: { name: 'ask_user_question', callId: 'partial' } });
-    tasks.full.observeIntake(session, { type: 'tool/result', data: { message: { toolCallId: 'partial',
-                content: [{ type: 'text', text: '{"answers":[{"id":"purpose","selected":["离线记账"]}]}' }] } } });
-    assert.equal(listed(), false);
-    tasks.full.observeIntake(session, { type: 'tool/call', data: { name: 'ask_user_question', callId: 'q2' } });
-    reply('q2');
     assert.equal(listed(), true);
     claim('请给我一份开发计划');
-    assert.equal(listed(), false);
-    claim('我想做一个APP，给我一份计划单');
-    assert.equal(listed(), false);
+    assert.equal(listed(), true);
     claim('不要创建子任务，先和我讨论产品方向');
     assert.equal(listed(), false);
     claim('先制定计划，再实现离线记账');
@@ -5193,6 +5202,18 @@ async function analyze(f, title, options = {}) {
     f.services.tools.getAll = previous;
     return task;
 }
+test('Full assessment delivers a read-only analyst report without implementation', async (t) => {
+    const f = await fullFixture(t);
+    intakeRequest(f, '帮我分析一下这个项目');
+    const task = await analyze(f, '检查结构', { analysis: 'parallel' });
+    await assert.rejects(f.plan(task, 'src'), /Read-only/);
+    await f.work(task, { action: 'report', verdict: 'PASS', evidence: '项目结构与清单一致', coverage: ['已核对目录结构'] });
+    f.stop(task);
+    await f.sync();
+    const goal = (await f.view()).goals[0];
+    assert.equal(goal.status, 'verified');
+    assert.equal(goal.tasks.length, 1);
+});
 test('Full analyst is read-only and dispatches once with dependencies before independent review', async (t) => {
     const f = await fullFixture(t);
     const task = await analyze(f, '多模块重构');

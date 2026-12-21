@@ -16,6 +16,7 @@ interface View {
 interface Worker {
   agent: Agent
   native: boolean | undefined
+  clarifying: boolean | undefined
   omit: Set<string>
   allowPurge: boolean
   current(): View | undefined
@@ -322,7 +323,7 @@ export function createWorkerOptimizer(ctx: WorkspaceContext, signal: AbortSignal
     afterMount()
     const session = agent.session
     const omit = new Set([...defaults, ...(selected ? validate({ omit: selected.omit }) : [])])
-    workers.set(session, { agent, native: job?.native, omit, allowPurge, current, known: name => !!pool.known(session, name) })
+    workers.set(session, { agent, clarifying: job?.clarifying, native: job?.native, omit, allowPurge, current, known: name => !!pool.known(session, name) })
     if (job) pool.bind(agent, job, current)
     // DSH refreshes required contexts after pre-step. Use its scoped provider
     // so the host's root-agent routing instructions never reappear on refresh.
@@ -331,10 +332,10 @@ export function createWorkerOptimizer(ctx: WorkspaceContext, signal: AbortSignal
       const order = prompt.getContextOrder('SUBAGENT_DELEGATION')
       if (Number.isFinite(order)) identities.set(session, prompt.context({
         name: 'subagent:identity', order, required: true, interpolate: false,
-        text: () => job?.native ? 'pstack delegate. Return evidence in the final reply.' : 'pstack worker. Report via pstack_work.',
+        text: () => workers.get(session)?.clarifying ? 'Requirements analyst. Use pstack_clarify only.' : job?.native ? 'pstack delegate. Return evidence in the final reply.' : 'pstack worker. Report via pstack_work.',
       }))
     }
-    if (pending.has(session) || session.snapshotEvents().some(e => e.type === 'turn/start')) return
+    if (job?.clarifying || pending.has(session) || session.snapshotEvents().some(e => e.type === 'turn/start')) return
     const scoped = agent.ctx !== ctx ? agent.ctx?.get?.('tools') : undefined
     if (!scoped?.restrict) throw new Error('宿主不支持子会话首步工具隔离')
     if (typeof agent.inject !== 'function' && job) {
