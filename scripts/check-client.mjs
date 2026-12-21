@@ -394,7 +394,10 @@ else if (composerUsageRegistration.spec.priority !== -1)
     if (spec.name !== 'conversation.session.header.actions' || spec.order !== -9)
         failures.push('ledger placement');
     const byId = { here: { title: '创造模式开发' }, other: { title: '修复发版' } };
-    const draw = (sessionId = 'here') => instance.render(component, { sessionId, useSessions: (select) => select({ byId }) });
+    const archivedSessionIds = [];
+    const draw = (sessionId = 'here') => instance.render(component, { sessionId,
+        useSessions: (select) => select({ byId }),
+        useWorkspaces: (select) => select({ archivedSessionIds: [...archivedSessionIds] }) });
     const nodes = (n) => !n || typeof n !== 'object' ? [] : Array.isArray(n) ? n.flatMap(nodes) : [n, ...n.children.flatMap(nodes)];
     const click = (label) => required(nodes(draw()).find(n => n.type === 'button' && n.children.includes(label))).props.onClick();
     click('运行账本');
@@ -438,6 +441,19 @@ else if (composerUsageRegistration.spec.priority !== -1)
         failures.push('model session drill down');
     if (host.runReads !== 1)
         failures.push('ledger views refetched the same data');
+    const allRuns = host.runs;
+    archivedSessionIds.push('other');
+    host.runs = allRuns.filter((run) => run.rootSession !== 'other');
+    draw();
+    await instance.settle();
+    if (entries().length !== 1)
+        failures.push('ledger did not refresh after archive');
+    archivedSessionIds.pop();
+    host.runs = allRuns;
+    draw();
+    await instance.settle();
+    if (entries().length !== 2)
+        failures.push('ledger did not refresh after unarchive');
     host.runs = [];
     click('刷新');
     draw();

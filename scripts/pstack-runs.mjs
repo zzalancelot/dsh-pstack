@@ -2,6 +2,7 @@
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { atomicRun, runDirectory, sumTokens } from '../lib/run-ledger.mjs';
+import { storedArchiveIds, visibleLedgerSessions } from '../lib/ledger-storage.mjs';
 const cwd = process.cwd();
 const dir = runDirectory(cwd);
 // Some package managers forward npm's argument separator to the script.
@@ -96,12 +97,19 @@ function diff(old, next) {
 }
 try {
     if (command === 'list') {
+        const archived = await storedArchiveIds();
         const files = await readdir(dir).catch(error => { if (error.code === 'ENOENT')
             return []; throw error; });
         const runs = [];
         for (const file of files.filter(name => name.endsWith('.json'))) {
             try {
                 const run = await read(file.slice(0, -5));
+                if (archived.has(run.rootSession))
+                    continue;
+                run.sessions = visibleLedgerSessions(run.sessions, archived);
+                if (!run.sessions.length)
+                    continue;
+                run.tokens = sumTokens(run.sessions.flatMap(row => row.calls));
                 runs.push({ time: run.started, line: summary(run) });
             }
             catch {

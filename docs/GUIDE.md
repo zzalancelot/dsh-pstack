@@ -201,6 +201,8 @@ During discussion the analyst has no general engineering tools. Unless you prohi
 
 When a Full task resumes after a restart, the run ledger uses the saved record for the same workspace, parent session and dispatch to combine worker usage and the final summary. This requires the original record to still be available.
 
+The run ledger and CLI `list` exclude archived sessions. Archiving a parent removes its runs from the totals. Archiving one worker excludes that worker and its subagents from session totals and model rankings. Unarchiving restores records that are still within the retention limit.
+
 ### On-demand analysis and handoff
 
 | Route | Example | Workflow |

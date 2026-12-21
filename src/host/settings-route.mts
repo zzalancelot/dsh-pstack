@@ -139,7 +139,8 @@ export function registerConfigRoute(ctx: SettingsContext, settings: Settings, co
       try {
         resolveSession(ctx, url.searchParams.get('session'))
         await runtime?.flushRuns?.()
-        const data = await readRunLedger()
+        const archived = ctx.get('workspaceRegistry')?.archivedSessionIds
+        const data = await readRunLedger(undefined, archived && new Set(archived))
         send(200, data)
       } catch (error) {
         send(statusOf(error) ?? 500, { reason: statusOf(error) ? errorMessage(error) : '无法读取运行账本' })

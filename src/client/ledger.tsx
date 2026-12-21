@@ -30,6 +30,7 @@ interface ModelAggregate extends Total {
 }
 interface LedgerProps {
   sessionId: string
+  useWorkspaces?<T>(select: (state: { archivedSessionIds?: readonly string[] }) => T): T
   useSessions?<T>(select: (state: { byId: Record<string, { title?: string }> }) => T): T
 }
 type LedgerData =
@@ -454,7 +455,7 @@ function modelLedger(
   )
 }
 
-export function RunLedger({ sessionId, useSessions }: LedgerProps) {
+export function RunLedger({ sessionId, useSessions, useWorkspaces }: LedgerProps) {
   const [opened, setOpened] = React.useState<string | null>(null)
   const [selected, select] = React.useState('')
   const [selectedRun, selectRun] = React.useState('')
@@ -465,6 +466,7 @@ export function RunLedger({ sessionId, useSessions }: LedgerProps) {
   // Resolve titles from DSH so renames apply to historical runs without
   // copying conversation titles into ledger files or exported snapshots.
   const byId = useSessions?.((state) => (open ? state.byId : undefined))
+  const archiveVersion = useWorkspaces?.(state => open ? state.archivedSessionIds?.join('\n') : undefined)
   const runTitle: Title = (run) => byId?.[run.rootSession]?.title?.trim() || '未命名会话'
   React.useEffect(() => {
     if (!open) {
@@ -496,7 +498,7 @@ export function RunLedger({ sessionId, useSessions }: LedgerProps) {
     return () => {
       alive = false
     }
-  }, [sessionId, open, version])
+  }, [sessionId, open, version, archiveVersion])
   if (!sessionId) return null
   const trigger = (
     <button

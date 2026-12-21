@@ -2539,7 +2539,7 @@ var pstack = (() => {
       /* @__PURE__ */ React.createElement("small", null, runCount(s.total), " Tokens · ", runCount(s.calls), " 次调用")
     ))));
   }
-  function RunLedger({ sessionId, useSessions }) {
+  function RunLedger({ sessionId, useSessions, useWorkspaces }) {
     const [opened, setOpened] = React.useState(null);
     const [selected, select] = React.useState("");
     const [selectedRun, selectRun] = React.useState("");
@@ -2548,6 +2548,7 @@ var pstack = (() => {
     const [data, setData] = React.useState(null);
     const open = !!sessionId && opened === sessionId;
     const byId = useSessions?.((state) => open ? state.byId : void 0);
+    const archiveVersion = useWorkspaces?.((state) => open ? state.archivedSessionIds?.join("\n") : void 0);
     const runTitle = (run) => byId?.[run.rootSession]?.title?.trim() || "未命名会话";
     React.useEffect(() => {
       if (!open) {
@@ -2577,7 +2578,7 @@ var pstack = (() => {
       return () => {
         alive = false;
       };
-    }, [sessionId, open, version]);
+    }, [sessionId, open, version, archiveVersion]);
     if (!sessionId) return null;
     const trigger = /* @__PURE__ */ React.createElement(
       "button",

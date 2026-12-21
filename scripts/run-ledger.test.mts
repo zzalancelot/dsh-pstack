@@ -21,7 +21,7 @@ async function fixture(t: TestContext) {
   const read = async (key: string) => JSON.parse(await readFile(join(dir, key + '.json'), 'utf8'))
   const cli = (...args: string[]) => spawnSync(process.execPath,
     [fileURLToPath(new URL('./pstack-runs.mjs', import.meta.url)), ...args],
-    { cwd, encoding: 'utf8', env: { ...process.env, PSTACK_RUNS_ROOT: root } })
+    { cwd, encoding: 'utf8', env: { ...process.env, DSH_HOME: base, PSTACK_RUNS_ROOT: root } })
   function open(options = {}) {
     const ledger = createRunLedger({ root, ...options })
     const start = (key: string) => ledger.start(session, cwd, key, [{ kind: 'user', text: 'SECRET' }])
@@ -32,7 +32,7 @@ async function fixture(t: TestContext) {
     }
     return { ledger, start, emit }
   }
-  return { open, session, events, dir, cwd, root, read, cli }
+  return { open, session, events, dir, cwd, root, read, cli, base }
 }
 
 const step = { turn: 2, step: 1 }
@@ -224,6 +224,14 @@ test('ledger API spans workspaces and skips broken records without exposing arbi
   assert.equal(first.models[0].tokens, first.tokens.total)
   assert.equal(first.sessions[0].tokens, first.tokens.total)
   assert.doesNotMatch(JSON.stringify(body), /SECRET/)
+  // Read the live global archive list on every request, including changes
+  // made after the settings route was registered.
+  services.workspaceRegistry = { archivedSessionIds: ['root'] }
+  const filtered = (await get('peer')).body
+  assert.deepEqual(filtered.runs.map((r: Fixture) => r.taskId), ['third'])
+  assert.equal(filtered.unreadable, 1)
+  services.workspaceRegistry.archivedSessionIds = []
+  assert.deepEqual((await get('peer')).body, body)
 })
 
 test('confirmed global clear serializes with pending saves and preserves new runs and exports', async t => {
@@ -286,6 +294,45 @@ test('Full history shows only coordinator runs and counts child usage once', asy
   assert.deepEqual(row.sessions.map((s: Fixture) => s.id), ['root', 'worker'])
   assert.deepEqual(row.tokens, parent.tokens)
   assert.equal(required(row.tokens).total, row.sessions[0].tokens + row.sessions[1].tokens)
+  assert.deepEqual((await readRunLedger(f.root, new Set(['root']))).runs, [],
+    'archived parents cannot expose a standalone child from another workspace')
+})
+
+test('archiving a worker removes its nested usage, models and checks without rewriting history', async t => {
+  const f = await fixture(t)
+  const { ledger, start, emit } = f.open()
+  start('parent')
+  emit('assistant/message', message(20))
+  emit('turn/end', { reason: { kind: 'completed' } })
+  ledger.workers(['keep', 'hide'].map((sessionId, index) => ({
+    coordinatorTaskId: 'parent', sessionId, id: 'task-' + index, status: 'completed',
+    checks: [{ passed: true, durationMs: index + 1 }],
+  })))
+  for (const name of ['keep','hide']) {
+    ledger.event({ id: name }, { type: 'assistant/message', seq: 0, data: message(10) })
+    ledger.event({ id: name }, { type: 'turn/end', seq: 1, data: { reason: { kind: 'completed' } } })
+  }
+  await ledger.flush()
+  const original = await f.read('parent')
+  const hidden = original.sessions.find((s: Fixture) => s.id === 'hide')
+  hidden.calls[0].model = 'archived-only'
+  original.sessions.push({ ...hidden, id: 'nested', parentSession: 'hide', role: 'subagent' })
+  await writeFile(join(f.dir, 'parent.json'), JSON.stringify(original))
+  const { runs, unreadable } = await readRunLedger(f.root, new Set(['hide']))
+  assert.equal(unreadable, 0)
+  const visible = required(runs[0])
+  assert.deepEqual(visible.sessions.map((s: Fixture) => s.id), ['root', 'keep'])
+  assert.deepEqual(visible.tokens, { input: 30, output: 4, cacheRead: 6, cacheWrite: 8, total: 48 })
+  assert.deepEqual(visible.models, [{ name: 'demo/actual/v2', calls: 2, tokens: 48 }])
+  assert.deepEqual(visible.efficiency?.map((item: Fixture) => item.checkMs), [1])
+  await mkdir(join(f.base, 'storages'))
+  const archive = join(f.base, 'storages/workspace.json')
+  await writeFile(archive, JSON.stringify({global: {archivedSessionIds: ['hide']}}))
+  assert.match(f.cli('list').stdout, /48 tokens.*2 sessions/)
+  await writeFile(archive, JSON.stringify({global: {archivedSessionIds: ['root']}}))
+  assert.match(f.cli('list').stdout, /No runs/)
+  assert.equal((await readRunLedger(f.root, new Set())).runs[0]?.tokens?.total, 86)
+  assert.deepEqual(await f.read('parent'), original)
 })
 
 test('ledger isolates corrupt worker rows without hiding old calls or partial metrics', async t => {

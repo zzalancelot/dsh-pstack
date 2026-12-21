@@ -381,7 +381,10 @@ else if (composerUsageRegistration.spec.priority !== -1) failures.push('composer
   const { spec, component } = required(instance.registrations.find(r => r.spec.id === 'pstack-run-ledger'))
   if (spec.name !== 'conversation.session.header.actions' || spec.order !== -9) failures.push('ledger placement')
   const byId: Record<string, { title: string }> = { here: { title: '创造模式开发' }, other: { title: '修复发版' } }
-  const draw = (sessionId = 'here') => instance.render(component, { sessionId, useSessions: (select: (state: Fixture) => unknown) => select({ byId }) })
+  const archivedSessionIds: string[] = []
+  const draw = (sessionId = 'here') => instance.render(component, { sessionId,
+    useSessions: (select: (state: Fixture) => unknown) => select({ byId }),
+    useWorkspaces: (select: (state: Fixture) => unknown) => select({ archivedSessionIds: [...archivedSessionIds] }) })
   const nodes = (n: Fixture | undefined): Fixture[] => !n || typeof n !== 'object' ? [] : Array.isArray(n) ? n.flatMap(nodes) : [n, ...n.children.flatMap(nodes)]
   const click = (label: string) => required(nodes(draw()).find(n => n.type === 'button' && n.children.includes(label))).props.onClick()
   click('运行账本')
@@ -412,6 +415,15 @@ else if (composerUsageRegistration.spec.priority !== -1) failures.push('composer
   required(target).props.onClick()
   if (!entries()[1].props['aria-pressed'] || !JSON.stringify(draw()).includes('用量缺失')) failures.push('model session drill down')
   if (host.runReads !== 1) failures.push('ledger views refetched the same data')
+  const allRuns = host.runs
+  archivedSessionIds.push('other')
+  host.runs = allRuns.filter((run: Fixture) => run.rootSession !== 'other')
+  draw(); await instance.settle()
+  if (entries().length !== 1) failures.push('ledger did not refresh after archive')
+  archivedSessionIds.pop()
+  host.runs = allRuns
+  draw(); await instance.settle()
+  if (entries().length !== 2) failures.push('ledger did not refresh after unarchive')
   host.runs = []
   click('刷新'); draw(); await instance.settle()
   if (!JSON.stringify(draw()).includes('暂无运行记录')) failures.push('empty ledger')

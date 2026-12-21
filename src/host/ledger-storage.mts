@@ -96,6 +96,7 @@ interface StoredRun {
   issues: unknown[]
   sessions: {
     id?: unknown
+    parentSession?: unknown
     role?: unknown
     preset?: unknown
     status?: unknown
@@ -107,7 +108,7 @@ interface StoredRun {
     verification: unknown[]
     closeout: unknown[]
   }[]
-  workers?: { metrics?: StoredMetrics | null }[] | null
+  workers?: { sessionId?: unknown, taskId?: unknown, metrics?: StoredMetrics | null }[] | null
 }
 function validCall(call: unknown) {
   if (!isRecord(call)) return false
@@ -176,17 +177,65 @@ function metrics(raw: StoredMetrics): Metric {
     blocked: valid(raw.blocked),
   }
 }
+// The CLI has no live workspace registry. Read the same DSH profile's
+// persisted archive list, leaving older hosts without the file usable.
+export async function storedArchiveIds(): Promise<ReadonlySet<string>> {
+  const home = process.env.DSH_HOME || join(homedir(), '.dsh')
+  try {
+    const data: unknown = JSON.parse(await readFile(join(home, 'storages', 'workspace.json'), 'utf8'))
+    const ids = isRecord(data) && isRecord(data.global) ? data.global.archivedSessionIds : undefined
+    return new Set(Array.isArray(ids) ? ids.filter((v): v is string => typeof v === 'string') : [])
+  } catch (error) {
+    if (isRecord(error) && error.code === 'ENOENT') return new Set()
+    throw error
+  }
+}
+
+// Parent links, not workspace folder membership, determine which nested
+// agents disappear when a single worker is archived.
+export function visibleLedgerSessions<T extends { id?: unknown, parentSession?: unknown }>(
+  rows: T[], archived: ReadonlySet<string>,
+) {
+  if (!archived.size) return rows
+  const hidden = new Set<string>()
+  for (const row of rows) if (typeof row.id === 'string' && archived.has(row.id)) hidden.add(row.id)
+  if (!hidden.size) return rows
+  let previous
+  do {
+    previous = hidden.size
+    for (const row of rows) {
+      if (typeof row.id === 'string' && typeof row.parentSession === 'string' && hidden.has(row.parentSession))
+        hidden.add(row.id)
+    }
+  } while (hidden.size !== previous)
+  return rows.filter(row => typeof row.id !== 'string' || !hidden.has(row.id))
+}
+
 // Global browser view. Only walk managed workspace directories, never a
 // client-supplied path. Apply child deduplication after all stores are read.
-export async function readRunLedger(root = defaultRoot()) {
+export async function readRunLedger(root = defaultRoot(), archived?: ReadonlySet<string>) {
+  const excluded = archived ?? await storedArchiveIds()
   const runs: Run[] = []
+  const children = new Set<string>()
   let unreadable = 0
   for await (const { path, taskId, workspace } of ledgerFiles(root, () => unreadable++)) {
     try {
       const run: unknown = JSON.parse(await readFile(path, 'utf8'))
       if (!validRun(run, taskId)) throw Error('Invalid run')
+      // Even a hidden coordinator owns its historical standalone worker
+      // records. Never promote those workers to top-level conversations.
+      for (const row of run.sessions) {
+        if (row.role !== 'root' && row.id !== run.rootSession && id(row.id) !== 'unknown') children.add(id(row.id))
+      }
+      if (excluded.has(id(run.rootSession))) continue
+      const rows = visibleLedgerSessions(run.sessions, excluded)
+      if (!rows.length) continue
+      const hiddenTasks = new Set(run.sessions.filter(row => row.role === 'worker' && excluded.has(id(row.id)))
+        .map(row => row.taskId).filter((v): v is string => typeof v === 'string'))
+      const workers = (run.workers ?? []).filter(worker =>
+        !excluded.has(id(worker.sessionId)) && !hiddenTasks.has(id(worker.taskId)))
       const models = new Map<string, StoredCall[]>()
-      const sessions = run.sessions.map((row) => {
+      const sessions = rows.map((row) => {
         for (const call of row.calls) {
           const key = id(call.provider) + '/' + id(call.model) + (call.identity === 'hint' ? ' (推测)' : '')
           if (!models.has(key)) models.set(key, [])
@@ -207,7 +256,7 @@ export async function readRunLedger(root = defaultRoot()) {
           tokens: sumTokens(row.calls)?.total ?? null,
         }
       })
-      const tokens = sumTokens(run.sessions.flatMap((row) => row.calls))
+      const tokens = sumTokens(rows.flatMap((row) => row.calls))
       if (tokens && Object.values(tokens).some((n) => !Number.isSafeInteger(n) || n < 0)) throw Error('Invalid usage')
       runs.push({
         key: workspace + '/' + taskId,
@@ -218,21 +267,13 @@ export async function readRunLedger(root = defaultRoot()) {
         issues: run.issues.map(id),
         tokens,
         sessions,
-        efficiency: (run.workers ?? []).flatMap((worker) => (worker.metrics ? [metrics(worker.metrics)] : [])),
+        efficiency: workers.flatMap((worker) => (worker.metrics ? [metrics(worker.metrics)] : [])),
         models: [...models]
           .map(([name, calls]) => ({ name, calls: calls.length, tokens: sumTokens(calls)?.total ?? null }))
           .sort((a, b) => (b.tokens ?? 0) - (a.tokens ?? 0)),
       })
     } catch {
       unreadable++
-    }
-  }
-  // Historical Full workers may also have a standalone ledger file. The
-  // coordinator already accounts for those sessions, including nested agents.
-  const children = new Set<string>()
-  for (const run of runs) {
-    for (const row of run.sessions) {
-      if (row.role !== 'root' && row.id !== run.rootSession && row.id !== 'unknown') children.add(row.id)
     }
   }
   return {
