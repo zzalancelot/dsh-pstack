@@ -33,6 +33,7 @@ function parseOutput(text: string | undefined): Record<string, unknown> {
 // operation, especially one which may already have changed external state.
 function recoveryHint(name: string | undefined, action: unknown, unavailable: boolean, denied: boolean) {
   if (denied) return 'Respect the denial. Use an authorized alternative or report the blocker. Do not repeat this operation.'
+  if (name === 'read') return 'Check paths with glob before reading. A missing file is not an existing source. Respect access restrictions.'
   if (name === 'pstack_route') return 'Routing failed. For an answer reply directly without a tool. Otherwise correct the action and omit unrelated fields. After exploration choose a workflow.'
   if (unavailable || action === 'capabilities') return 'Check available groups. Request only a supported capability, or report what is missing.'
   if (name === 'pstack_check') return 'Check the suite and arguments against the error. Correct the cause before rerunning. Never claim a failed check passed.'
@@ -76,7 +77,11 @@ export function stageUsage(events: StageEvent[]) {
     const unavailable = capability && parseOutput(msg.content?.[0]?.text).status === 'unavailable'
     // Parallel requests cannot respond to a sibling's failure in the same step.
     if ((failed || unavailable) && call.step != null && call.turn != null) {
-      const cause = String(msg.content?.[0]?.text ?? '').slice(0, 160)
+      const message = String(msg.content?.[0]?.text ?? '')
+      // Sibling reads of absent paths share a cause. Keep permission errors
+      // and subsequent steps separate, and charge every call to the tool cap.
+      const cause = call.name === 'read' && /^Error: cannot read ".*": not found$/.test(message)
+        ? 'missing path' : message.slice(0, 160)
       const batch = JSON.stringify([call.turn, call.step, key, args?.pageId ?? args?.suite, cause])
       if (batches.has(batch)) continue
       batches.add(batch)

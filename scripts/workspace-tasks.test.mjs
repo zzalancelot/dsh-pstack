@@ -4842,6 +4842,22 @@ test('Stage limits count original messages and stop repeated capability failures
     assert.match(stopReason(usage, { role: 'acceptance', acceptanceLevel: 'L3', priorRounds: 19 }, stageLimits), /20\/20/);
     assert.match(stopReason(usage, {}, { ...stageLimits, toolCalls: 3 }), /工具调用/);
 });
+test('Stage limits allow discovery after parallel missing reads but stop a repeated step', async () => {
+    const { stageUsage, stopReason } = await import('../lib/stage-limits.mjs');
+    const { stageLimits } = normalizeConfig({});
+    const missing = (step, callId) => [
+        { type: 'tool/call', data: { turn: 1, step, callId, name: 'read' } },
+        { type: 'tool/result', data: { message: { toolCallId: callId, isError: true,
+                    content: [{ type: 'text', text: 'Error: cannot read "' + callId + '": not found' }] } } },
+    ];
+    const events = [...missing(2, 'a'), ...missing(2, 'b')];
+    const usage = stageUsage(events);
+    assert.equal(usage.tools, 2);
+    assert.equal(usage.failures.read, 1);
+    assert.match(usage.recovery ?? '', /glob/);
+    assert.equal(stopReason(usage, {}, stageLimits), undefined);
+    assert.match(stopReason(stageUsage([...events, ...missing(3, 'c')]), {}, stageLimits), /read/);
+});
 test('Evidence citations bind contiguous ranges across pages and flag gaps', async () => {
     const { citationIndex } = await import('../lib/workspace-evidence.mjs');
     const index = [{ id: 'ev-1', path: 'package.json', from: 41, to: 80, tool: 'read' },
@@ -4900,6 +4916,42 @@ test('Full L1 lets a worker correct omitted stage IDs and delivers the calculati
     const [row] = JSON.parse(prompt.slice(prompt.indexOf('{'))).results;
     assert.equal(row.evidence, report.evidence);
     assert.deepEqual(row.details, [report.coverage.C2, report.coverage.C3, report.coverage.C4]);
+});
+test('Full requests the exact current check ID before accepting a shortened reference', async (t) => {
+    const { f, task, report, stages, submit, ended } = await stockReport(t);
+    const stage = stages[0];
+    const receipt = await submit({ ...report, stages: [{ ...stage, checkId: stage.checkId.slice(0, 8) }] });
+    assert.equal(receipt.status, 'NEEDS_REPORT');
+    assert.equal(receipt.accepted, false);
+    assert.ok(receipt.reason.includes(stage.checkId));
+    assert.equal(ended(), 0);
+    assert.equal((await f.view()).goals[0].tasks[0].report, undefined);
+    await submit({ ...report, stages: [stage] });
+    f.stop(task);
+    await f.sync();
+    assert.equal((await f.view()).goals[0].status, 'verified');
+});
+test('Full can follow up after a rejected report without approving it or inheriting evidence', async (t) => {
+    const { f, task, report, stages, submit } = await stockReport(t);
+    const receipt = await submit({ ...report, stages: [{ ...stages[0], checkId: 'unknown' }] });
+    assert.equal(receipt.verdict, 'BLOCKED');
+    f.stop(task);
+    await f.sync();
+    f.states.get('root').running = false;
+    intakeRequest(f, '解释上次为什么未通过');
+    const next = await forward(f, { followUpOf: 'last' }, 'why');
+    assert.equal(next.sessionId, task.sessionId);
+    const prompt = f.calls.findLast(([name, req]) => name === 'prompt' && req.sessionId === task.sessionId);
+    assert.match(prompt?.[1].content[0].text, /prior report was rejected/);
+    await naturalReply(f, next, '没有提供有效的检查编号。');
+    const view = await f.view();
+    const original = view.goals.find((g) => g.id === task.goalId);
+    assert.equal(original.status, 'failed');
+    assert.equal(original.tasks[0].report, undefined);
+    const follow = view.goals.find((g) => g.id === next.goalId);
+    assert.equal(follow.status, 'verified');
+    assert.equal(original.tasks[0].checks.length, 1);
+    assert.equal(follow.tasks[0].checks, undefined);
 });
 for (const failure of ['unknown', 'stale', 'exhausted'])
     test('Full L1 rejects stage omissions with ' + failure + ' proof or budget', async (t) => {
@@ -4994,6 +5046,9 @@ test('Full exposes only the requested coordinator operations, including executio
     const cases = [
         ['你好', ['pstack_task_create']],
         ['刚才那个记账 APP，增加家庭共享', ['pstack_task_status', 'pstack_task_control', 'ask_user_question']],
+        ['刚才的回答改成三行', ['pstack_task_create']],
+        ['你刚才的解释不够清楚。请补充一个反例。', ['pstack_task_create']],
+        ['对 G-3 的方案有意见。请增加筛选功能。', ['pstack_task_status', 'pstack_task_control', 'ask_user_question']],
         ['聊聊会员系统', ['pstack_task_create']],
         ['先梳理需求边界，怎么实现导出', ['pstack_task_create']],
         ['如何修复这个问题？', ['pstack_task_create']],
@@ -5064,7 +5119,8 @@ async function naturalReply(f, task, answer, legacyCall = false) {
 test('Full forwards verbatim, isolates worker decisions and relays a structured answer once', async (t) => {
     const f = await fullFixture(t);
     const tool = f.definitions.get('pstack_task_create').definition;
-    assert.deepEqual(tool.parameters.properties, {});
+    assert.deepEqual(Object.keys(tool.parameters.properties), ['followUpOf']);
+    assert.deepEqual(tool.parameters.required, []);
     await assert.rejects(tool.execute({}, { agent: f.root }), /Missing user request/);
     const text = '计算净值。只返回 JSON。' + 'x'.repeat(900);
     intakeRequest(f, '/pstack ' + text);
@@ -5100,6 +5156,113 @@ test('Full forwards verbatim, isolates worker decisions and relays a structured 
     assert.equal(sends.length, 1);
     assert.match(sends[0][1].content[0].text, /verbatim/);
     assert.equal((await f.tasks.output(f.root, { taskId: task.id })).text, answer);
+});
+test('Full keeps a topic on one worker across turns, with separate outputs and fresh permissions', async (t) => {
+    const f = await fullFixture(t);
+    const ask = async (request, answer, followUpOf) => {
+        f.states.get('root').running = false;
+        intakeRequest(f, request);
+        const task = await forward(f, { followUpOf }, request);
+        const agent = f.agents.get(task.sessionId);
+        assert.equal(task.status, 'running');
+        for (const name of ['write', 'pstack_check', 'pstack_work'])
+            assert.ok(f.tasks.full.denial({ agent, name }, agent.session));
+        await naturalReply(f, task, answer);
+        return task;
+    };
+    const first = await ask('给画展起名', '远山');
+    const second = await ask('用这个标题写副标题', '山色空蒙', 'last');
+    const third = await ask('把两行合起来', '远山 · 山色空蒙', first.goalId);
+    assert.deepEqual([second.sessionId, third.sessionId], [first.sessionId, first.sessionId]);
+    const other = await ask('计算一加一', '二');
+    assert.notEqual(other.sessionId, first.sessionId);
+    const back = await ask('回到画展，再换个名字', '近水', first.goalId);
+    assert.equal(back.sessionId, first.sessionId);
+    assert.equal(f.calls.filter(([name]) => name === 'create').length, 2);
+    const tasks = [first, second, third, other, back];
+    assert.equal(new Set(tasks.map(task => task.id)).size, 5);
+    assert.equal(new Set(tasks.map(task => task.goalId)).size, 5);
+    assert.deepEqual(await Promise.all(tasks.map(async (task) => (await f.tasks.output(f.root, { taskId: task.id })).text)), ['远山', '山色空蒙', '远山 · 山色空蒙', '二', '近水']);
+    const independent = f.calls.find(([name, req]) => name === 'prompt' && req.sessionId === other.sessionId);
+    assert.doesNotMatch(independent?.[1].content[0].text, /画展|远山|continuation/);
+});
+test('Full does not reclaim a worker from a newer goal when revising an earlier answer', async (t) => {
+    const f = await fullFixture(t);
+    intakeRequest(f, '为展览取名');
+    const first = await forward(f);
+    await naturalReply(f, first, '远山');
+    f.states.get('root').running = false;
+    intakeRequest(f, '围绕展名写一首诗');
+    const active = await forward(f, { followUpOf: first.goalId }, 'poem');
+    assert.equal(first.sessionId, active.sessionId);
+    await f.control(first.goalId, { action: 'revise', taskIds: [first.id], prompt: '给展览取一个三字名字' }, 'user');
+    const replacement = await f.started((await f.view()).goals.find((g) => g.id === first.goalId).tasks.at(-1));
+    assert.equal(replacement.status, 'running');
+    assert.notEqual(replacement.sessionId, active.sessionId);
+    assert.equal(f.tasks.assignment(f.agents.get(active.sessionId).session).taskId, active.id);
+    assert.equal(f.states.get(active.sessionId).running, true);
+});
+test('Full only hands the idle session to one concurrent follow-up', async (t) => {
+    const f = await fullFixture(t);
+    intakeRequest(f, '给城市取名');
+    const first = await forward(f);
+    await naturalReply(f, first, '云城');
+    f.states.get('root').running = false;
+    intakeRequest(f, '为它写一句标语');
+    const follow = (id) => forward(f, { followUpOf: first.goalId }, id);
+    const pair = await Promise.all([follow('left'), follow('right')]);
+    assert.ok(pair.every(t => t.status === 'running'));
+    assert.equal(pair.filter(t => t.sessionId === first.sessionId).length, 1);
+    assert.notEqual(pair[0].sessionId, pair[1].sessionId);
+});
+test('Full keeps busy sessions untouched and limits fallback to two related public replies', async (t) => {
+    const f = await fullFixture(t);
+    const root = f.root.session;
+    let worker = '';
+    for (let i = 1; i <= 4; i++) {
+        const request = '继续讨论第' + i + '项';
+        if (i === 4)
+            f.states.get(worker).running = true;
+        intakeRequest(f, request);
+        const task = await forward(f, { followUpOf: 'last' }, 'forward-' + i);
+        if (i === 1)
+            worker = task.sessionId;
+        assert.equal(task.sessionId === worker, i !== 4);
+        const prompt = f.calls.findLast(([name, req]) => name === 'prompt' && req.sessionId === task.sessionId)?.[1].content[0].text;
+        assert.ok(prompt.includes(request));
+        assert.doesNotMatch(prompt, /private|secret/);
+        for (let j = 1; j < i; j++) {
+            assert.equal(prompt.includes('公开答复' + j), i === 4 && i - j <= 2);
+            assert.equal(prompt.includes('继续讨论第' + j + '项'), i === 4 && i - j <= 2);
+        }
+        await naturalReply(f, task, 'worker private');
+        await f.sync();
+        const rpcId = f.calls.filter(([name, req]) => name === 'prompt' && req.sessionId === 'root').at(-1)?.[1].requestId;
+        assert.ok(rpcId?.includes('/' + task.goalId + '/'));
+        f.states.get('root').running = false;
+        root.append('user/message', { source: { kind: 'user', rpcId }, content: [{ type: 'text', text: 'private' }] });
+        root.append('assistant/message', { message: { content: [{ type: 'reasoning', text: 'secret' }, { type: 'text', text: '公开答复' + i }] } });
+        root.append('turn/end', { reason: { kind: 'completed' } });
+        root.append('user/message', { source: { kind: 'user', rpcId: 'unrelated' } });
+        root.append('assistant/message', { message: { content: [{ type: 'text', text: 'private' }] } });
+        root.append('turn/end', { reason: { kind: 'completed' } });
+    }
+});
+test('Full clears a terminal receipt before running an amended revision', async (t) => {
+    const f = await fullFixture(t);
+    intakeRequest(f, '给画展取名');
+    const first = await forward(f);
+    await naturalReply(f, first, '远山');
+    await f.sync();
+    const goal = async () => JSON.parse(await readFile(join(f.cwd, '.pstack/workspace-tasks/root.json'), 'utf8')).goals[0];
+    assert.match((await goal()).notified, /G-1\/1\/verified/);
+    f.states.get('root').running = false;
+    await f.control(first.goalId, { action: 'amend', prompt: '改成两套方案' }, 'user');
+    const revised = await goal();
+    assert.equal(revised.revision, 2);
+    assert.equal(revised.notified, undefined);
+    assert.equal(revised.notifyParent, true);
+    assert.equal(revised.acceptanceLevel, undefined);
 });
 test('Full supplies actionable recovery once and respects the configured tool failure limit', async (t) => {
     const f = await fullFixture(t);
@@ -5151,6 +5314,32 @@ test('Full 1017 regression: rejected legacy answer + L1 uses the subsequent publ
     assert.equal(goal.acceptanceLevel, 'L0');
     assert.equal(goal.tasks[0].report.evidence, result);
     assert.equal(f.calls.filter(([name]) => name === 'create').length, 1);
+});
+test('Full retries a truncated chat response without using its partial text as evidence', async (t) => {
+    const f = await fullFixture(t);
+    intakeRequest(f, '简述潮汐');
+    const task = await forward(f);
+    const session = f.agents.get(task.sessionId).session;
+    session.append('turn/start', {});
+    session.append('assistant/message', { message: { content: [{ type: 'text', text: 'partial' }] } });
+    session.append('turn/end', { reason: { kind: 'max-tokens' } });
+    f.states.get(task.sessionId).running = false;
+    await f.sync();
+    const next = await waitForFull(f, g => g.tasks[0].status === 'running' && g.tasks[0]);
+    assert.equal(next.sessionId, task.sessionId);
+    assert.match(f.calls.filter(([name]) => name === 'prompt').at(-1)?.[1].content[0].text, /truncated/);
+    await naturalReply(f, next, '潮汐是海水的周期性涨落。');
+    assert.equal((await f.view()).goals[0].tasks[0].report.evidence, '潮汐是海水的周期性涨落。');
+});
+test('Full enforces a requested single question before accepting a chat reply', async (t) => {
+    const f = await fullFixture(t);
+    intakeRequest(f, '先问一个问题，确认展览地点。');
+    const task = await forward(f);
+    await naturalReply(f, task, '在哪里？何时开始？');
+    const next = await waitForFull(f, g => g.tasks[0].status === 'running' && g.tasks[0]);
+    assert.equal(next.sessionId, task.sessionId);
+    await naturalReply(f, next, '在哪里展出？');
+    assert.equal((await f.view()).goals[0].tasks[0].report.evidence, '在哪里展出？');
 });
 test('Full corrects invalid JSON in the same worker and ignores prior text', async (t) => {
     const f = await fullFixture(t);

@@ -1,4 +1,4 @@
-export const coordinatorNotice = 'FULL COORDINATOR. Delegate every new request once via pstack_task_create({}). The host forwards the original text. Only the worker may answer, classify, choose tools, ask for clarification or select an analyst, plan and acceptance level. Never solve, inspect files, poll or wait. End at the receipt.'
+export const coordinatorNotice = 'FULL COORDINATOR. Delegate once via pstack_task_create. For the same topic, a follow-up, or a reply to a question, set followUpOf to "last" or the matching earlier Goal ID. Use {} for a new topic. The host forwards the original text. Only the worker may answer, classify, choose tools, ask for clarification or select an analyst, plan and acceptance level. Never solve, inspect files, poll or wait. End at the receipt.'
 const create = ['pstack_task_create']
 const results = ['pstack_task_status', 'pstack_task_output']
 export const coordinatorPhases: Record<Phase, { tools: string[], notice: string }> = {
@@ -31,7 +31,10 @@ export function intakePhase(text: string) {
   const request = text.trim().replace(/[。！!？?.]+$/, '').trim()
   if (/(?:不要|无需|不用|禁止|别)(?:再)?(?:创建|启动|派发|新建|安排|委派).{0,12}子(?:任务|会话|代理)|\b(?:do not|don't|never) (?:create|launch|dispatch|start) .{0,20}(?:subtask|worker|subagent)/i.test(request)) return 'optOut'
   if (/(?:创建|启动|派发|新建|安排|委派).{0,20}子(?:任务|会话|代理)|(?:create|launch|dispatch|start) .{0,20}(?:subtask|worker|subagent)/i.test(request)) return 'dispatch'
-  if (/^(?:请|麻烦)?(?:你|帮我)?(?:给|为|对)?\s*(?:G-\d+|刚才|上次|之前|原来|这个需求|那个需求).{0,100}(?:增加|追加|补充|修改|变更|新增|加入|改成|加个|还要|调整|add|change|update)|(?:追加|补充|修改|变更|新增|增加|add|change|update).{0,30}G-\d+|^(?:继续|接着).{0,8}G-\d+/i.test(request)) return 'amend'
+  // Edits to an answer are new turns. Explicit Goal changes stay on the
+  // management path, as do amendments to an ongoing product requirement.
+  if (!/G-\d+/i.test(request) && /^(?:请|麻烦)?(?:你|帮我)?(?:给|为|对)?(?:刚才|上次|之前|原来)(?:你|的|那段|那篇|这段|这篇)/.test(request)) return 'intake'
+  if (/^(?:请|麻烦)?(?:你|帮我)?(?:给|为|对)?\s*(?:G-\d+.{0,100}|(?:刚才|上次|之前|原来|这个需求|那个需求)[^。！？!?\n]{0,100})(?:增加|追加|补充|修改|变更|新增|加入|改成|加个|还要|调整|add|change|update)|(?:追加|补充|修改|变更|新增|增加|add|change|update).{0,30}G-\d+|^(?:继续|接着).{0,8}G-\d+/i.test(request)) return 'amend'
   if (request.startsWith('Coordinator decision requested.')) return 'control'
   return managementPhase(request) ?? 'intake'
 }

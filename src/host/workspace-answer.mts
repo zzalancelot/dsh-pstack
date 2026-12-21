@@ -12,6 +12,10 @@ function finalReply(session: Session, task: Task) {
     e.surfaceOp?.op !== 'replace' && session.isOwnSeq?.(e.seq) !== false)
   const last = events.findLastIndex(e => e.type === 'turn/start')
   const end = events.findLastIndex(e => e.type === 'turn/end')
+  // A truncated chat response is never evidence. Only correct an intake
+  // attempt that has made no tool calls, under the existing retry budget.
+  if (last >= 0 && end > last && events[end]?.data.reason?.kind === 'max-tokens' &&
+      !task.exploring && !events.some(e => e.type === 'tool/call' || e.type === 'tool/result')) return undefined
   if (last < 0 || end <= last || events[end]?.data.reason?.kind !== 'completed')
     throw new Error('Missing worker decision via pstack_route or normally completed turn')
   const pending = new Set<string>()
@@ -73,11 +77,16 @@ function needsEvidence(goal: Goal, task: Task, reply: string) {
 
 export function naturalDelivery(session: Session, goal: Goal, task: Task): { answer: string } | { correction: string } {
   const answer = finalReply(session, task)
+  if (answer === undefined)
+    return { correction: 'Output was truncated. Give a short complete answer from scratch. Avoid long derivations. Route external work as usual.' }
   if (needsEvidence(goal, task, answer))
     return { correction: 'Evidence required. Use pstack_route to enter the appropriate workflow. A chat reply cannot verify actions.' }
   if (/^(?:已?完成|已处理|搞定|done|completed)[。.!！]?$/i.test(answer.trim()) && !task.prompt.includes(answer.trim()))
     return { correction: 'A completion claim alone is not a delivery. Provide the requested answer or use pstack_route for external work.' }
   if (!answer.trim()) return { correction: 'No visible answer. Reply directly or use pstack_route for work needing tools.' }
+  if (/(?:(?:请|先|现在|一次|接着|接下来)只问|只先问|先问一个|限一个问题|(?:先|再)确认一个.{0,24}问题|\bask (?:only |just )?one question\b)/i.test(task.prompt) &&
+      !/翻译|translate|原文|例句/i.test(task.prompt) && answer.match(/[？?]+/g)?.length !== 1)
+    return { correction: 'Ask exactly one focused question in chat, with one question mark. No additional questions or proposed solution.' }
   if (/(?:用|写|仅限|只(?:要|需|回|给)|限)一(?:个)?句(?:话|子)/.test(task.prompt) &&
       !/翻译|原文|例句/.test(task.prompt) && /[。！？!?]+[”’」』\s]*[\p{L}\p{N}]/u.test(answer.trim()))
     return { correction: 'Reply in exactly one sentence. Use a comma between clauses and only one final punctuation mark.' }

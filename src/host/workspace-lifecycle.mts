@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url'
 import { join, dirname } from 'node:path'
 import { filePool, resourceIssue } from './workspace-resources.mjs'
 
-import { LIVE, SAFE_ID, TERMINAL, occupied, taskEvents, unfinished } from './workspace-state.mjs'
+import { followUpSource, LIVE, SAFE_ID, TERMINAL, occupied, taskEvents, unfinished } from './workspace-state.mjs'
 export { LIVE, RUNNING, SAFE_ID, TERMINAL, occupied, taskEvents, unfinished, unpausedWork } from './workspace-state.mjs'
 import type { createResourceScheduler } from './workspace-resources.mjs'
 import type { Controller, Lock, Save, Schedule, Session, SessionState, Task, Tree, Warn } from './workspace-domain.mjs'
@@ -34,6 +34,7 @@ interface LifecycleOptions {
   bounded<T>(action: (signal: AbortSignal) => Promise<T>, timeout?: number): Promise<T>
   stateOf(id: string): Promise<SessionState>
   isEnabledNow(): boolean
+  ownsWorker(tree: Tree, task: Task, session: Session): boolean
   prepareWorker(tree: Tree, task: Task, stopped: () => boolean): Promise<{protocol?: string, retained?: boolean} | undefined>
   locked: Lock
   save: Save
@@ -119,7 +120,7 @@ Test the module, reconcile todo_write, log decisions in ${task.auditLog}. Run co
 }
 
 export function createTaskLifecycle({ controller, workspaceRegistry, sessions, runtime, shutdown, bounded, stateOf, isEnabledNow,
-  prepareWorker, locked, save, resources, trees, load, excluded, warn }: LifecycleOptions) {
+  ownsWorker, prepareWorker, locked, save, resources, trees, load, excluded, warn }: LifecycleOptions) {
   // Roots whose turn was aborted are marked synchronously, before the cascade
   // waits for the coordinator lock, so an in-flight refresh can never dispatch
   // a queued replacement once Stop has been requested.
@@ -279,6 +280,62 @@ export function createTaskLifecycle({ controller, workspaceRegistry, sessions, r
         if (task.pauseRequested) finishDeferredStop(tree, task, schedule)
       })
   }
+  async function continueSession(tree: Tree, task: Task, stopped: () => boolean) {
+    const id = tree.session.id
+    const goal = tree.data.goals?.find(g => g.id === task.goalId)
+    let anchor: Task | undefined
+    const optional = !task.continueFrom
+    const prior = optional && goal?.followUpOf ? tree.data.goals?.find(g => g.id === goal.followUpOf) : undefined
+    if (optional) {
+      if (!prior?.sessionId || prior.analysis || !followUpSource(tree, prior) ||
+          task.routing !== 'pending' || task.role !== 'worker' || goal?.primaryTaskId !== task.id || goal.revision !== 1 ||
+          prior.sessionId === id || !SAFE_ID.test(prior.sessionId) || tree.archivedSessions.has(prior.sessionId)) return
+      anchor = tree.data.tasks.find(t => t.id === prior.primaryTaskId && t.goalId === prior.id)
+      if (anchor?.role !== 'worker' || anchor.sessionId !== prior.sessionId || (prior.status === 'verified' && anchor.status !== 'completed')) return
+    } else {
+      anchor = tree.data.tasks.find(t => t.id === task.continueFrom)
+      if (!anchor?.sessionId || anchor.goalId !== task.goalId || anchor.sessionId === id ||
+          !SAFE_ID.test(anchor.sessionId) || (task.role === 'worker' || task.role === 'analyst' ? anchor.role !== task.role :
+            (!task.role || !['acceptance', 'repair'].includes(task.role)) || anchor.sessionId !== goal?.sessionId))
+        throw new Error('Invalid worker continuation')
+    }
+    // A review or repair can be the last owner of the primary worker session.
+    const previousId = anchor.sessionId
+    const previous = tree.data.tasks.findLast(t => t.sessionId === previousId)
+    if (!previous || previous.goalId !== anchor.goalId) {
+      if (optional) return
+      throw new Error('Previous worker session unavailable')
+    }
+    const released = () => previous.eventEnd == null && !launches.has(previous) && !writing(previous) &&
+      (!prior || (followUpSource(tree, prior) && (prior.status === 'verified' ? previous.status === 'completed' : previous === anchor))) &&
+      !tree.data.tasks.some(t => t.sessionId === previousId && (unfinished(t) || (t !== previous && t.eventEnd == null)))
+    const resolve = async () => {
+      if (!released()) throw new Error('Previous worker has not released the session')
+      const { agent } = await bounded(() => controller().resolveAgent(previousId))
+      if (agent?.session?.id !== previousId || (optional && !ownsWorker(tree, previous, agent.session)))
+        throw new Error('Previous worker session unavailable')
+      if (occupied(await stateOf(previousId))) throw new Error('Previous worker is still busy')
+      return agent.session
+    }
+    // Only a new request can fall back. A mandatory stage must fail closed.
+    const session = optional ? await resolve().catch(() => undefined) : await resolve()
+    if (!session) return
+    await locked(id, async () => {
+      if (stopped()) return
+      // A competing launch can have acquired this session during resolve.
+      if (!released() || (optional && !ownsWorker(tree, previous, session))) {
+        if (optional) return
+        throw new Error('Previous worker has not released the session')
+      }
+      const events = session.snapshotEvents()
+      task.eventStart = previous.eventEnd = (events.at(-1)?.seq ?? events.length - 1) + 1
+      task.previousStageId = previous.id
+      task.sessionId = previousId
+      task.auditLog = previous.auditLog
+      await save(tree)
+    })
+  }
+
   async function start(tree: Tree, task: Task, launch: AbortController, schedule: Schedule) {
     const id = tree.session.id
     const signal = AbortSignal.any([launch.signal, shutdown.signal])
@@ -287,35 +344,7 @@ export function createTaskLifecycle({ controller, workspaceRegistry, sessions, r
     try {
       if (stopped()) return
       if (!isEnabledNow()) throw new Error('Session controller unavailable')
-      if (!task.sessionId && task.goalId && task.continueFrom) {
-        const anchor = tree.data.tasks.find(t => t.id === task.continueFrom)
-        const goal = tree.data.goals?.find(g => g.id === task.goalId)
-        if (!anchor?.sessionId || anchor.goalId !== task.goalId || anchor.sessionId === id ||
-            !SAFE_ID.test(anchor.sessionId) || (task.role === 'worker' || task.role === 'analyst' ? anchor.role !== task.role :
-              (!task.role || !['acceptance', 'repair'].includes(task.role)) || anchor.sessionId !== goal?.sessionId))
-          throw new Error('Invalid worker continuation')
-        // A revision names the original worker, but the latest owner of the
-        // transcript may be its acceptance or repair stage.
-        const previous = tree.data.tasks.findLast(t => t.sessionId === anchor.sessionId)
-        if (!previous?.sessionId) throw new Error('Previous worker session unavailable')
-        const previousId = previous.sessionId
-        const { agent } = await bounded(() => controller().resolveAgent(previousId))
-        if (agent?.session?.id !== previous.sessionId) throw new Error('Previous worker session unavailable')
-        if (occupied(await stateOf(previous.sessionId))) throw new Error('Previous worker is still busy')
-        await locked(id, async () => {
-          if (stopped()) return
-          if (launches.has(previous) || writing(previous) || tree.data.tasks.some(t =>
-            t.sessionId === previous.sessionId && (t.goalId !== task.goalId || unfinished(t))))
-            throw new Error('Previous worker has not released the session')
-          const events = agent.session.snapshotEvents()
-          // Bound output and closeout evidence to this task, even after reload.
-          task.eventStart = previous.eventEnd = (events.at(-1)?.seq ?? events.length - 1) + 1
-          task.previousStageId = previous.id
-          task.sessionId = previousId
-          task.auditLog = previous.auditLog
-          await save(tree)
-        })
-      }
+      if (!task.sessionId && task.goalId) await continueSession(tree, task, stopped)
       if (stopped()) return
       if (!task.sessionId) {
         const created = await controller().create({ cwd: tree.cwd,

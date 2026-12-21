@@ -1,4 +1,4 @@
-import type { Agent, Session, SessionState, Task, TaskStatus } from './workspace-domain.mjs'
+import type { Agent, Goal, Session, Tree, SessionState, Task, TaskStatus } from './workspace-domain.mjs'
 
 export { SESSION_ID as SAFE_ID } from '../shared/contracts.mjs'
 export const RUNNING = new Set<TaskStatus>(['running', 'waiting'])
@@ -13,6 +13,15 @@ export const unfinished = (task: Pick<Task, 'status' | 'paused'>) => !TERMINAL.h
 export const unpausedWork = (task: Pick<Task, 'status' | 'paused'>) => unfinished(task) && !task.paused
 export const occupied = (state: SessionState | undefined) => state?.running === true || (state?.queue?.length ?? 0) > 0 || (state?.pendingInput?.length ?? 0) > 0
 
+
+// Rejected delivery is terminal too. The worker can answer a follow-up
+// about its findings, but the failed task never supplies verified evidence.
+export function followUpSource(tree: Tree, goal: Goal | undefined): goal is Goal {
+  if (!goal?.notifyParent || goal.approvals.some(a => a.status === 'pending')) return false
+  if (goal.status === 'verified') return true
+  return goal.status === 'failed' && tree.data.tasks.some(t => t.id === goal.primaryTaskId &&
+    t.goalId === goal.id && t.role === 'worker' && t.status === 'failed' && !!t.reportError && !t.stopReason)
+}
 
 // A completed turn only says that the model stopped normally. Require the
 // latest turn's own closeout receipt and its final public delivery report.

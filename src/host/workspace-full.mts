@@ -1,9 +1,10 @@
 import { analystContext } from './analyst-context.mjs'
+import { recentExchanges } from './workspace-brief.mjs'
 import { parseHandoff } from './analysis-handoff.mjs'
 import { intakePhase, coordinatorPhases, type Phase } from './coordinator-intake.mjs'
 import { discussing, interview, needsConfirmation, clarificationSchema, reopenRequirements } from './requirements.mjs'
 export { coordinatorNotice } from './coordinator-intake.mjs'
-import { isAgent } from './workspace-state.mjs'
+import { followUpSource, isAgent } from './workspace-state.mjs'
 import type { Actor, Agent, Approval, Check, Goal, GoalTask, Part, Session, SessionEvent, Task, Tree } from './workspace-domain.mjs'
 import type { Assignment, Control, FullOptions, TaskExecution, WorkerInput, WorkspaceContext, WorkspaceServices } from './workspace-services.mjs'
 import { errorMessage, isRecord } from '../shared/contracts.mjs'
@@ -101,9 +102,15 @@ function safePath(cwd: string, path: unknown) {
   return true
 }
 
-function continueWorker(goal: Goal, previous: Task, next: Task) {
+function continueWorker(tree: Tree, goal: Goal, previous: Task, next: Task) {
   if (previous.role !== 'worker') return
   if (previous.id === goal.primaryTaskId) goal.primaryTaskId = next.id
+  // A later goal can now own the transcript. Revising a historical goal
+  // must never take that session away from its current assignment.
+  if (previous.sessionId && tree.data.tasks.findLast(t => t.sessionId === previous.sessionId)?.goalId !== goal.id) {
+    if (goal.sessionId === previous.sessionId) delete goal.sessionId
+    return
+  }
   next.continueFrom = previous.sessionId ? previous.id : previous.continueFrom
 }
 
@@ -348,7 +355,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
     if (trees.get(agent.session.id)?.data.tasks.some(t => t.goalId && unfinished(t))) wake(agent.session.id)
     return guidance
   }
-  async function dispatch(agent: Agent, args: Parameters<typeof intake>[1], callId: string) {
+  async function dispatch(agent: Agent, args: Parameters<typeof intake>[1], callId: string, followUpOf?: string) {
     return locked(agent.session.id, async () => {
       const tree = await guard(agent)
       if (!phaseAllows(agent.session, 'create')) throw new Error('Task dispatch unavailable during this phase')
@@ -357,7 +364,8 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
       if (existing) return receipt(existing, current(tree, existing))
       const available = capabilities(tree.cwd, tools(), agent)
       // Direct /pstack activation may precede the intake observer.
-      const raw = agent.session.snapshotEvents?.().findLast(e => e.type === 'user/message' &&
+      const events = agent.session.snapshotEvents?.() ?? []
+      const raw = events.findLast(e => e.type === 'user/message' &&
         e.data?.source?.kind === 'user' && e.surfaceOp?.op !== 'replace' && agent.session.isOwnSeq?.(e.seq) !== false)
       const input = raw?.data.content?.filter(p => p.type === 'text').map(p => p.text).join('\n')
       const original = requests.get(agent.session.id) ?? input
@@ -365,6 +373,19 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
       const request = command && commands.has(command) ? original?.trimStart().slice(command.length).trimStart() : original
       if (!args && (!request?.trim() || request.startsWith(summaryPrefix))) throw new Error('Missing user request')
       const { data, goal, tasks } = intake(tree, args, request, taskId, callId, available)
+      if (!args && followUpOf && phases.get(agent.session) !== 'dispatch') {
+        const goals = tree.data.goals ?? []
+        const related = followUpOf === 'last' ? goals.at(-1) : goals.find(g => g.id === followUpOf)
+        if (followUpSource(tree, related)) {
+          // A reference to the first turn can name a session already advanced
+          // by a later follow-up. Bind only to its current, completed owner.
+          const head = related.sessionId && goals.findLast(g => g.sessionId === related.sessionId)
+          const prior = head && followUpSource(tree, head) ? head : related
+          goal.followUpOf = prior.id
+          const history = recentExchanges(tree, events, prior)
+          if (history) goal.recentExchanges = history
+        }
+      }
       goal.notifyParent = true
       if (purgeRequested(request)) goal.allowPurge = true
       if (goal.analysis) requireAvailable({ id: goal.id, capabilities: available, requiredCapabilities: goal.analysis.requiredCapabilities })
@@ -1115,7 +1136,6 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
         ;(goal.versions ??= []).push({ revision: goal.revision, objective: goal.objective, criteria: goal.criteria, at: Date.now() })
         goal.revision++
         goal.repairs = 0
-        goal.notifyParent = true
         delete goal.productVerdict
         delete goal.acceptanceProof
         delete goal.l1Failure
@@ -1196,7 +1216,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
               if (t.sessionId) replacement.continueFrom = t.id
             }
             replacements.set(t.id, replacement)
-            continueWorker(goal, t, replacement)
+            continueWorker(tree, goal, t, replacement)
             replacement.customCriteria = direct ? !!args.criteria?.length || (!whole && t.customCriteria) : t.customCriteria
             if (!direct) replacement.updatedDependency = changes
           } else {
@@ -1260,7 +1280,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
             next.dependencies = t.dependencies
             next.resumeFrom = { taskId: t.id, plan: t.plan, writeScopes: t.writeScopes, readFiles: t.readFiles }
           }
-          continueWorker(goal, t, next)
+          continueWorker(tree, goal, t, next)
           next.retryOf = t.id
           next.retryCount = (t.retryCount ?? 0) + 1
           t.retriedBy = next.id
@@ -1272,7 +1292,8 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
         } else if (args.action === 'resume' && t.paused) delete t.paused
         else throw new Error('Unsupported task transition')
       }
-      if (args.action === 'revise' || args.action === 'retry') {
+      if (args.action === 'amend' || args.action === 'revise' || args.action === 'retry') {
+        delete goal.notified
         if (goal.acceptanceLevel === 'L0') delete goal.acceptanceLevel
         goal.notifyParent = true
       }

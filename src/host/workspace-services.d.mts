@@ -98,6 +98,7 @@ export interface WorkspaceSettings {
   stageLimits?: { acceptanceRounds?: number, revisions?: number }
 }
 export interface TaskInput {
+  followUpOf?: string
   taskId?: string
   title?: string
   prompt?: string

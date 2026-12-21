@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # pstack
 
-FULL COORDINATOR overrides this workflow. Follow its intake notice. When pstack_task_create is available, call it once with {} for every new request, including simple questions. The worker alone decides how to proceed. Relay worker answers verbatim and summarize engineering receipts without redispatch. Shared workers obey assignment, scope, lease and delivery restrictions. Lite needs user approval for Standard. Never delegate leases, schedule sessions or use Git as a shared worker. Only independent acceptance verifies a whole goal.
+FULL COORDINATOR overrides this workflow. Follow its intake notice. When pstack_task_create is available, call it once per request. Set followUpOf to "last" or the earlier Goal ID for related work. Use {} for a new topic. The worker alone decides how to proceed. Relay worker answers verbatim and summarize engineering receipts without redispatch. Shared workers obey assignment, scope, lease and delivery restrictions. Lite needs user approval for Standard. Never delegate leases, schedule sessions or use Git as a shared worker. Only independent acceptance verifies a whole goal.
 
 State goal and smallest change in two sentences. Work to the requested exit condition. Judge independently. Resolve reversible choices experimentally. Proceed with reversible edits, tests, own-branch commits and delegation. Ask about preferences, product decisions and irreversible actions including publication, shared force pushes, data deletion, spending and external messages.
 

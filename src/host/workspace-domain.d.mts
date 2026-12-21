@@ -208,6 +208,8 @@ export interface Goal {
   approvals: Approval[]
   notifyParent?: boolean
   notified?: string
+  followUpOf?: string
+  recentExchanges?: { user: string, assistant: string }[]
   versions?: {revision: number, criteria: string[], objective: string, at: number}[]
   usage?: {buckets: Record<string, number>, total: number | undefined, incomplete: boolean}
   allowPurge?: boolean
@@ -289,7 +291,7 @@ export interface SessionEvent {
     name?: string
     arguments?: string
     message?: Message
-    source?: {kind: string}
+    source?: {kind: string, rpcId?: string}
     content?: Part[]
     mode?: string
   }

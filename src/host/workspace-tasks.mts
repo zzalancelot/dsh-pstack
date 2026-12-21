@@ -384,6 +384,11 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
   const resources = createResourceScheduler(save, shutdown.signal, locked, trees, withCwdLock, warn)
   const lifecycle = createTaskLifecycle({ controller, sessions, runtime, shutdown, bounded, stateOf, isEnabledNow,
     workspaceRegistry: () => ctx.get('workspaceRegistry'),
+    ownsWorker(tree, task, session) {
+      const job = assignment(session)
+      return cwdOf(session) === tree.cwd && job?.coordinatorSessionId === tree.session.id &&
+        job.cwd === tree.cwd && job.taskId === task.id && job.goalId === task.goalId
+    },
     prepareWorker, locked, save, resources, trees, load, excluded, warn })
   const { abortRequested, cancelTreeOnAbort, cancelTask, observeAll, writing, pinWrite } = lifecycle
   const { schedule, refresh, wake, wakePeers: schedulerWakePeers } = createTaskScheduler({ concurrency, lifecycle, save, locked, trees, visible,
@@ -394,7 +399,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
   function workerContext(tree: Tree, task: Task) {
     const goal = lookup(tree, task.goalId)
     const policy = workerPolicy(goal, task)
-    const protocol = workerProtocol(task, policy)
+    const protocol = workerProtocol(task, policy, goal.recentExchanges)
     const prior = workers.get(task.sessionId ?? '')
     if (prior?.context?.protocolVersion === 2 && prior.context.protocol === protocol &&
         JSON.stringify(prior.context.policy) === JSON.stringify(policy) &&
@@ -474,7 +479,8 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
       }
       const prior = workers.get(task.sessionId ?? '')
       const previous = prior?.context
-      const isolated = task.role !== 'analyst' && isolateHistory(ctx, agent.session, task)
+      const followUp = task.previousStageId && !task.continueFrom && lookup(tree, task.goalId).followUpOf
+      const isolated = !followUp && task.role !== 'analyst' && isolateHistory(ctx, agent.session, task)
       task.permissionMode ??= settings.workerPermissions === 'ask' || settings.workerPermissions === 'strict' ? settings.workerPermissions : 'inherit'
       const latestMode = (session: Session) => {
         const last = session.snapshotEvents?.().findLast(e => e.type === 'sandbox/mode' || e.type === 'permission/preset')
@@ -996,8 +1002,9 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
         if (suffix === 'create' || (suffix === 'control' && args.action === 'amend')) exec.concludeTurn?.()
         return value },
     }, agent => isAgent(agent) && visible(agent, true, full.preview(agent.session)) && full.phaseAllows(agent.session, suffix))
-    register('create', 'Forward the current user message unchanged to a new worker. Call once with {} and end at the receipt.', {}, [],
-      (agent, _args, id) => full.dispatch(agent, undefined, id))
+    register('create', 'Forward the user message unchanged. Reuse the worker for related requests. Call once and end at the receipt.', {
+      followUpOf: { ...string, description: 'Same background: "last" for the preceding request, or an earlier Goal ID (G-1 etc.). Omit for independent work.' },
+    }, [], (agent, args, id) => full.dispatch(agent, undefined, id, args.followUpOf))
     register('control', 'Manage a goal by goalId. Use amend with prompt to send new requirements back to the original analyst. Revise affected taskIds with a complete current prompt (replace obsolete instructions) and current criteria, decide a delegated approvalId with answer. Use taskId for individual controls.', {
       taskId: string, goalId: string, taskIds: { type: 'array', items: string }, approvalId: string, answer: string,
       prompt: string, criteria: { type: 'array', items: string },

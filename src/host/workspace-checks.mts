@@ -124,7 +124,17 @@ export function validateStages(task: Task, stages: Stage[], fingerprint: string)
       missing.push(stage.name)
       continue
     }
-    const check = checks.find(c => c.id === stage.checkId)
+    let check = checks.find(c => c.id === stage.checkId)
+    // A shortened UUID is never proof. For an unambiguous prefix, validate
+    // the underlying check before inviting a bounded report correction.
+    const prefix = stage.checkId
+    if (!check && typeof prefix === 'string' && /^[a-f0-9]{8}$/.test(prefix)) {
+      const matches = checks.filter(c => c.id.startsWith(prefix + '-'))
+      if (matches.length === 1 && matches[0]) {
+        check = matches[0]
+        missing.push(stage.name + ' (use full checkId ' + check.id + ')')
+      }
+    }
     if (!check?.terminal || check.fingerprint !== fingerprint || !check.output?.trim() ||
         (stage.verdict === 'PASS' && !check.passed) ||
         checks.slice(checks.indexOf(check) + 1).some(c => c.suite === check.suite && !c.passed &&
