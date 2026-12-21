@@ -27,8 +27,28 @@ async function fixture(standalone = true) {
         effect: (run) => { const dispose = run(); cleanup.push(dispose); return dispose; },
     };
     required(client).apply(ctx);
-    return { seats, definition: definitions[0], dispose: () => cleanup.forEach(run => run?.()) };
+    return { seats, definition: definitions.find(d => d.kind === 'pstack-collaboration'),
+        notice: definitions.find(d => d.kind === 'pstack-result-notice'), dispose: () => cleanup.forEach(run => run?.()) };
 }
+const resultMessage = (rpcId, text = '[pstack-result] Summarize in the user language. No new tasks. {}') => ({
+    type: 'user/message', surfaceOp: 'append', data: { id: rpcId, role: 'user',
+        source: { kind: 'user', rpcId }, content: [{ type: 'text', text }] },
+});
+test('Chat suppresses only internal pstack result prompts, including failed and multi-task goals', async () => {
+    const notice = required((await fixture()).notice);
+    const match = notice.match['user/message'];
+    const id = 'session-abc/G-1/1/verified/task-1';
+    assert.equal(notice.target, 'chat');
+    assert.equal(match(resultMessage(id)).exclusive, true);
+    assert.equal(match(resultMessage('session-abc/G-12/3/failed/task-12,task-15')).exclusive, true);
+    assert.equal(notice.buildViewNode({}), null);
+    assert.equal(match(resultMessage('user-rpc')), null);
+    assert.equal(match(resultMessage(id, 'Show the [pstack-result] format')), null);
+    assert.equal(match({ ...resultMessage(id), surfaceOp: { op: 'replace' } }), null);
+    const pasted = resultMessage(id);
+    pasted.data.content.push({ type: 'text', text: 'Explain this' });
+    assert.equal(match(pasted), null);
+});
 const call = (id, action = 'start') => ({ type: 'tool/call', seq: 4, time: 4,
     data: { callId: id, name: 'pstack_collaboration', turn: 1, step: 1, arguments: JSON.stringify({ action, title: '接口讨论', groupId: 'round' }) } });
 const result = (id, tagged = true) => ({ type: 'tool/result', seq: 5, time: 5, surfaceOp: 'append',
@@ -36,6 +56,7 @@ const result = (id, tagged = true) => ({ type: 'tool/result', seq: 5, time: 5, s
         ...(tagged ? { meta: { pstackCollaboration: true } } : {}) } });
 test('discussion has its own Chat renderer, claims only its tool lifecycle and stays outside process folding', async () => {
     const { definition, seats } = await fixture();
+    assert.ok(definition);
     assert.equal(typeof seats.get('pstack-collaboration'), 'function');
     const event = call('round');
     assert.equal(definition.match['tool/call'](event).exclusive, true);
@@ -79,6 +100,7 @@ test('unsupported hosts keep the tool panel, and unprojected errors remain visib
     assert.equal(unsupported.definition, undefined);
     assert.ok(unsupported.seats.get('pstack_collaboration')({ phase: 'start', block: { argsRaw: '{"action":"start"}' } }));
     const supported = await fixture();
+    assert.ok(supported.definition);
     assert.ok(supported.seats.get('pstack_collaboration')({ phase: 'result', block: { call: { argsRaw: '{"action":"finish"}' }, isError: true } }));
     const event = call('failed');
     const state = supported.definition.start({}, { event });
@@ -125,7 +147,8 @@ export function createSnapshotStore(value) { const listeners=new Set(); return {
     const { ConversationNodeAssembler } = await native('dsh-client-ui-conversation', 'conversation/assembler.ts');
     const { toolDefinition } = await native('dsh-client-ui-chat', 'conversation-nodes/tool.ts');
     const { processGroupDefinition } = await native('dsh-client-ui-chat', 'conversation-nodes/process-groups.ts');
-    const { definition } = await fixture();
+    const { definition, notice } = await fixture();
+    assert.ok(definition && notice);
     const projected = { ...definition, match: (event) => definition.match[event.type]?.(event) ?? null };
     let rows = [];
     const view = { target: 'chat', create: () => ({ empty: [],
@@ -181,4 +204,29 @@ export function createSnapshotStore(value) { const listeners=new Set(); return {
     engine.replaceWindow(shared, false);
     engine.flush();
     assert.deepEqual(engine.snapshot('chat').filter((node) => node.kind === 'pstack-collaboration').map((node) => node.data.callId).sort(), ['auto-worker-a', 'tasks-retry', 'tasks-shared']);
+    const { messageDefinition } = await native('dsh-client-ui-chat', 'conversation-nodes/message.ts');
+    const { assistantDefinition } = await native('dsh-client-ui-chat', 'conversation-nodes/assistant.ts');
+    const filter = { ...notice, match: (event) => notice.match[event.type]?.(event) ?? null };
+    const chat = new ConversationNodeAssembler({ entries: () => [messageDefinition, filter, assistantDefinition],
+        fallbackEntry: () => undefined }, { entries: () => [view] });
+    const messages = [
+        { type: 'turn/start', data: { turn: 1 } },
+        { type: 'step/start', data: { turn: 1, step: 1 } },
+        resultMessage('user-rpc', '查看任务结果'),
+        resultMessage('session-abc/G-1/1/verified/task-1'),
+        { type: 'assistant/message', surfaceOp: 'append', data: { turn: 1, step: 1,
+                message: { id: 'summary', role: 'assistant', content: [{ type: 'text', text: '方案已完成' }] } } },
+    ].map((event, seq) => ({ event: { ...event, seq, time: seq } }));
+    const visible = () => chat.snapshot('chat').filter((node) => node.visibility === 'visible')
+        .sort((a, b) => a.anchorSeq - b.anchorSeq)
+        .map((node) => [node.kind, node.anchorSeq]);
+    chat.activateTarget('chat');
+    for (const entry of messages) {
+        chat.append(entry);
+        chat.flush();
+    }
+    assert.deepEqual(visible(), [['user', 2], ['assistant-step', 4]]);
+    chat.replaceWindow(messages, false);
+    chat.flush();
+    assert.deepEqual(visible(), [['user', 2], ['assistant-step', 4]]);
 });

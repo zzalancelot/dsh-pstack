@@ -4,6 +4,35 @@ import { runCount } from './ledger'
 import { BASE, React, h, errorMessage } from './host'
 import { S } from './styles'
 
+// notifyTerminal queues the evidence as user input so the parent can
+// summarize it. Claim only that RPC in Chat, including during history replay.
+const resultRequest = /^[^/]+\/G-\d+\/\d+\/(?:verified|failed)\/task-\d+(?:,task-\d+)*$/
+interface ResultEvent {
+  surfaceOp?: unknown
+  data: {
+    id: string
+    source?: { kind?: string; rpcId?: string }
+    content?: { type: string; text?: string }[]
+  }
+}
+export const resultNoticeNode = {
+  kind: 'pstack-result-notice',
+  target: 'chat',
+  match: {
+    'user/message': ({ surfaceOp, data: { id, source, content } }: ResultEvent) => {
+      if (surfaceOp !== 'append' || source?.kind !== 'user' || !source.rpcId || !resultRequest.test(source.rpcId))
+        return null
+      const part = content?.length === 1 && content[0]
+      return part && part.type === 'text' && part.text?.startsWith('[pstack-result] ')
+        ? { id, role: 'start', exclusive: true }
+        : null
+    },
+  },
+  start: () => null,
+  update: () => null,
+  buildViewNode: () => null,
+}
+
 interface Approval {
   id: string
   taskIds: string[]

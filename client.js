@@ -2687,6 +2687,22 @@ var pstack = (() => {
   }
 
   // src/client/tasks.tsx
+  var resultRequest = /^[^/]+\/G-\d+\/\d+\/(?:verified|failed)\/task-\d+(?:,task-\d+)*$/;
+  var resultNoticeNode = {
+    kind: "pstack-result-notice",
+    target: "chat",
+    match: {
+      "user/message": ({ surfaceOp, data: { id, source, content } }) => {
+        if (surfaceOp !== "append" || source?.kind !== "user" || !source.rpcId || !resultRequest.test(source.rpcId))
+          return null;
+        const part = content?.length === 1 && content[0];
+        return part && part.type === "text" && part.text?.startsWith("[pstack-result] ") ? { id, role: "start", exclusive: true } : null;
+      }
+    },
+    start: () => null,
+    update: () => null,
+    buildViewNode: () => null
+  };
   function optionalCounts(data, names) {
     return names.every(
       (key) => data[key] === void 0 || Number.isSafeInteger(data[key]) && Number(data[key]) >= 0
@@ -5310,9 +5326,14 @@ ${result.stderr}`].filter(Boolean).join("\n") || "（无输出）"
       TurnUsagePill
     );
     seat("tool.call.toolview", { name: "tool.call.toolview", key: "pstack_collaboration" }, CollaborationTool);
-    const registerDiscussion = (scope) => {
+    const registerChatNodes = (scope) => {
       const events = scope.get?.("uiConversation")?.events;
       if (typeof events?.register !== "function") return;
+      try {
+        events.register(resultNoticeNode);
+      } catch (error) {
+        console.error("[dsh-pstack] result notice filter unavailable", error);
+      }
       try {
         const dispose = events.register(collaborationNode);
         if (!seat(
@@ -5334,7 +5355,7 @@ ${result.stderr}`].filter(Boolean).join("\n") || "（无输出）"
         console.error("[dsh-pstack] standalone discussion unavailable", error);
       }
     };
-    if (typeof ctx.inject === "function") ctx.inject(["uiConversation"], registerDiscussion);
+    if (typeof ctx.inject === "function") ctx.inject(["uiConversation"], registerChatNodes);
     for (const name of ["pstack_preflight", "pstack_verify", "pstack_closeout"]) {
       seat("tool.call.toolview", { name: "tool.call.toolview", key: name }, AuditTool);
     }

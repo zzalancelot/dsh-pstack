@@ -2,7 +2,7 @@ import { sessionTree, type Catalog, type Workspaces } from './session-tree'
 import type { Pending } from './approval'
 import { SettingsCard } from './settings'
 import { RunLedger } from './ledger'
-import { StopAll, setWorkspace } from './tasks'
+import { StopAll, resultNoticeNode, setWorkspace } from './tasks'
 import { PstackApproval } from './approval'
 import { ModeMark } from './composer'
 import {
@@ -30,7 +30,7 @@ interface Context {
   get?(key: 'sessions'): Catalog | undefined
   get?(key: 'workspaces'): Workspaces | undefined
   get?(key: 'uiWorkspace'): { openSession(id: string): void } | undefined
-  get?(key: 'uiConversation'): { events?: { register(node: typeof collaborationNode): () => void } } | undefined
+  get?(key: 'uiConversation'): { events?: { register(node: typeof collaborationNode | typeof resultNoticeNode): () => void } } | undefined
   slots: {
     inject(slot: string, apply: () => void): void
     register<Props>(spec: Slot, component: (props: Props) => React.ReactNode): void
@@ -155,9 +155,14 @@ export function apply(ctx: Context) {
     TurnUsagePill,
   )
   seat('tool.call.toolview', { name: 'tool.call.toolview', key: 'pstack_collaboration' }, CollaborationTool)
-  const registerDiscussion = (scope: Context) => {
+  const registerChatNodes = (scope: Context) => {
     const events = scope.get?.('uiConversation')?.events
     if (typeof events?.register !== 'function') return
+    try {
+      events.register(resultNoticeNode)
+    } catch (error) {
+      console.error('[dsh-pstack] result notice filter unavailable', error)
+    }
     try {
       const dispose = events.register(collaborationNode)
       if (
@@ -181,7 +186,7 @@ export function apply(ctx: Context) {
       console.error('[dsh-pstack] standalone discussion unavailable', error)
     }
   }
-  if (typeof ctx.inject === 'function') ctx.inject(['uiConversation'], registerDiscussion)
+  if (typeof ctx.inject === 'function') ctx.inject(['uiConversation'], registerChatNodes)
   for (const name of ['pstack_preflight', 'pstack_verify', 'pstack_closeout']) {
     seat('tool.call.toolview', { name: 'tool.call.toolview', key: name }, AuditTool)
   }
