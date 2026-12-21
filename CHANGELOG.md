@@ -19,21 +19,21 @@ Compared with native Agent-SubAgent and the first pstack release, the latest pst
 与原生 Agent-SubAgent 和第一版 pstack 相比，最新 pstack 的 Token 消耗和执行耗时都更低：
 
 ```text
-Token 消耗趋势
-原生 Agent-SubAgent
+Token consumption trend / Token 消耗趋势
+Native Agent-SubAgent / 原生 Agent-SubAgent
 ██████████████████████████████  1,418,258
-第一版 pstack
+First pstack release / 第一版 pstack
 ███████████████████               893,409
-最新 pstack
+Latest pstack / 最新 pstack
 ██████████                        492,133
 
-执行效率对比
-原生 Agent-SubAgent
-███████████████████          133.7 秒
-第一版 pstack
-██████████████████           124.3 秒
-最新 pstack
-██████████████               103.4 秒
+Execution time comparison / 执行效率对比
+Native Agent-SubAgent / 原生 Agent-SubAgent
+███████████████████          133.7 s
+First pstack release / 第一版 pstack
+██████████████████           124.3 s
+Latest pstack / 最新 pstack
+██████████████               103.4 s
 ```
 
 ### Worker permissions and default mode / 子会话权限与默认模式
