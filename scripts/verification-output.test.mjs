@@ -97,7 +97,7 @@ const mode=await readFile(join(process.cwd(),'mode'),'utf8');if(mode==='exit')pr
     const workerScope = createScope(ctx, worker);
     worker.ctx = workerScope.ctx;
     t.after(() => workerScope.dispose());
-    let running = true;
+    let running = true, liteRunning = true;
     const lite = sessions.prepare(new ArraySessionData({ header: { ...buildSessionHeader('lite'), cwd },
         events: [], inheritedEventCount: 0 }, data), { mode: 'create' });
     sessions.enter(lite);
@@ -110,8 +110,12 @@ const mode=await readFile(join(process.cwd(),'mode'),'utf8');if(mode==='exit')pr
     ctx.provide('sessionController', {
         create: async () => ({ sessionId: running ? child.id : lite.id }),
         resolveAgent: async (id) => ({ agent: id === child.id ? worker : id === lite.id ? intakeWorker : agent }),
-        state: async ({ sessionId }) => ({ running: sessionId === lite.id || running && sessionId === child.id, queue: [], pendingInput: [] }),
-        wait() { }, cancel() { }, prompt: async () => ({ accepted: true }),
+        state: async ({ sessionId }) => ({ running: sessionId === lite.id && liteRunning || running && sessionId === child.id, queue: [], pendingInput: [] }),
+        wait() { }, cancel() { }, prompt: async ({ sessionId }) => {
+            if (sessionId === lite.id)
+                liteRunning = true;
+            return { accepted: true };
+        },
     });
     const tasks = registerWorkspaceTasks(ctx, settings, runtime);
     registerDelegation(ctx, runtime);
@@ -218,9 +222,7 @@ const mode=await readFile(join(process.cwd(),'mode'),'utf8');if(mode==='exit')pr
     assert.ok(tools.get('pstack_task_create', agent));
     assert.deepEqual(names(worker), common, 'worker has its own /pstack but cannot schedule sessions');
     const intake = await tools.execute({ agent, signal: new AbortController().signal,
-        calls: [{ type: 'tool-call', id: 'new-goal', name: 'pstack_task_create', arguments: JSON.stringify({
-                    title: 'Full intake', prompt: 'Update module', criteria: ['Integration passes']
-                }) }] });
+        calls: [{ type: 'tool-call', id: 'new-goal', name: 'pstack_task_create', arguments: '{}' }] });
     assert.equal(intake.results[0].result.isError, false);
     assert.equal(intake.concluded, true);
     const dispatched = intake.results[0].result.value;
@@ -230,7 +232,37 @@ const mode=await readFile(join(process.cwd(),'mode'),'utf8');if(mode==='exit')pr
     while ((await run('status', { taskId: dispatched.id })).status === 'starting' && Date.now() < until) {
         await new Promise(resolve => setTimeout(resolve, 10));
     }
-    assert.deepEqual(names(intakeWorker), []);
+    const removeRead = tools.register({ name: 'read', description: 'Local fixture',
+        parameters: { type: 'object', properties: {} },
+        output: { schema: { type: 'string' }, render: () => [] }, execute: async () => 'unused' });
+    lite.append('turn/start', { turn: 1 });
+    assert.deepEqual(names(intakeWorker), ['pstack_route']);
+    // The host freezes tool visibility before pre-step and releases the mask
+    // during execution. A read grant is available only on the next capture.
+    const enter = () => ctx.waterfall('agent/pre-step', { agent: intakeWorker, messages: [], signal: new AbortController().signal }, async () => ({ kind: 'enter', messages: [] }));
+    await enter();
+    const explore = await tools.execute({ agent: intakeWorker, signal: new AbortController().signal,
+        calls: [{ type: 'tool-call', id: 'explore', name: 'pstack_route', arguments: '{"action":"explore"}' }] });
+    assert.deepEqual(explore.results[0].result.value?.tools, ['read']);
+    assert.ok(!explore.concluded);
+    lite.append('step/end', { turn: 1, step: 1 });
+    assert.deepEqual(names(intakeWorker), ['pstack_route', 'read']);
+    await enter();
+    const routed = await tools.execute({ agent: intakeWorker, signal: new AbortController().signal,
+        calls: [{ type: 'tool-call', id: 'route', name: 'pstack_route', arguments: JSON.stringify({
+                    action: 'direct', criteria: ['Integration passes']
+                }) }] });
+    assert.equal(routed.results[0].result.isError, false, JSON.stringify(routed.results[0].result));
+    assert.equal(routed.concluded, true);
+    lite.append('turn/end', { turn: 1, reason: { kind: 'completed' } });
+    liteRunning = false;
+    while (!liteRunning && Date.now() < until) {
+        await run('status', { taskId: dispatched.id });
+        await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.ok(liteRunning);
+    lite.append('turn/start', { turn: 2 });
+    assert.ok(!names(intakeWorker).includes('read'), 'exploration grant must expire on transition');
     const submit = async (id, args) => tools.execute({ agent: intakeWorker, signal: new AbortController().signal,
         calls: [{ type: 'tool-call', id, name: 'pstack_work', arguments: JSON.stringify(args) }] });
     const skills = new (await host('dsh-skill')).SkillRegistry(ctx);
@@ -238,14 +270,11 @@ const mode=await readFile(join(process.cwd(),'mode'),'utf8');if(mode==='exit')pr
         resourceBase: { kind: 'directory', path: cwd } });
     const catalog = { source: { kind: 'skill-catalog', entries: [{ name: 'office', description: 'spreadsheets' }] } };
     const step = await ctx.waterfall('agent/pre-step', { agent: intakeWorker, messages: [], signal: new AbortController().signal }, async () => ({ kind: 'enter', messages: [catalog] }));
-    assert.deepEqual(step.messages.map((m) => m.source.kind), ['pstack-audit']);
-    assert.equal(queued.length, 1);
-    assert.deepEqual(names(intakeWorker), ['pstack_check', 'pstack_work']);
+    assert.ok(!step.messages.some((m) => m.source.kind === 'skill-catalog'));
+    assert.equal(queued.length, 0);
+    assert.deepEqual(names(intakeWorker), ['pstack_check', 'pstack_work', 'read']);
     const unknown = await submit('unknown-tool', { action: 'capabilities', capability: 'mcp__custom__operation' });
     assert.equal(unknown.results[0].result.value.status, 'unavailable');
-    const removeRead = tools.register({ name: 'read', description: 'Local fixture',
-        parameters: { type: 'object', properties: {} },
-        output: { schema: { type: 'string' }, render: () => [] }, execute: async () => 'unused' });
     const read = await submit('need-read', { action: 'capabilities', capability: 'filesystem.read' });
     assert.deepEqual(read.results[0].result.value.tools, ['read']);
     removeRead();
@@ -254,7 +283,7 @@ const mode=await readFile(join(process.cwd(),'mode'),'utf8');if(mode==='exit')pr
     assert.equal(loaded.isError, false, JSON.stringify(loaded));
     assert.equal(loaded.value.skills[0].content, 'Use the sheet template');
     assert.deepEqual(JSON.parse(loaded.content[0].text), loaded.value);
-    lite.append('tool/result', { turn: 1, step: 1, message: createToolResultMessage({
+    lite.append('tool/result', { turn: 2, step: 1, message: createToolResultMessage({
             callId: 'load-office', content: loaded.content, isError: false
         }) }, { surfaceOp: 'append' });
     const reused = (await submit('reuse-office', skillRequest)).results[0].result;

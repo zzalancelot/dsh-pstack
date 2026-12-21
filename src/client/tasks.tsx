@@ -89,6 +89,7 @@ interface Task {
 }
 interface Goal {
   advisory?: boolean
+  answered?: boolean
   id: string
   title: string
   revision: number
@@ -96,7 +97,7 @@ interface Goal {
   sessionId?: string
   approvals: Approval[]
   tasks: Task[]
-  acceptanceLevel?: 'L1' | 'L2' | 'L3'
+  acceptanceLevel?: 'L0' | 'L1' | 'L2' | 'L3'
   productVerdict?: string
   l1Failure?: { reason: string; gaps?: { path: string; from: number; to: number }[]; criteria?: string[] }
   original?: string
@@ -157,6 +158,7 @@ function isGoal(goal: unknown): goal is Goal {
     typeof goal.status !== 'string' ||
     !optionalStrings(goal, ['sessionId', 'original', 'acceptanceLevel', 'productVerdict']) ||
     (goal.acceptanceLevel !== undefined &&
+      goal.acceptanceLevel !== 'L0' &&
       goal.acceptanceLevel !== 'L1' &&
       goal.acceptanceLevel !== 'L2' &&
       goal.acceptanceLevel !== 'L3') ||
@@ -651,9 +653,11 @@ export function TaskCenter({ session }: { session: string }) {
               g.title +
               ' · ' +
               (g.acceptanceLevel && !g.advisory
-                ? { L1: 'L1 自检与程序校验', L2: 'L2 重点验收', L3: 'L3 严格验收' }[g.acceptanceLevel] + ' · '
+                ? { L0: 'L0 自然交付', L1: 'L1 自检与程序校验', L2: 'L2 重点验收', L3: 'L3 严格验收' }[g.acceptanceLevel] + ' · '
                 : '') +
-              (g.advisory && g.status === 'verified'
+              (g.answered && g.status === 'verified'
+                ? '工作会话已回答'
+                : g.advisory && g.status === 'verified'
                 ? '方案已交付'
                 : g.status === 'verified' && g.productVerdict === 'PARTIAL'
                 ? '报告已验收 · 部分完成'

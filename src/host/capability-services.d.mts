@@ -34,12 +34,13 @@ export interface CapabilityContext {
     Promise<(Entry & { invocation?: { modelInvocable?: boolean }; whenToUse?: string })[]> } | undefined
   get(key: 'systemPrompt'): { assemble?(options: { scope: Agent | undefined; signal: AbortSignal }): Promise<Prompt> } | undefined
 }
-export interface Job { clarifying?: boolean; taskId: string; native?: boolean; mode?: string | undefined }
+export interface Job { routing?: boolean; clarifying?: boolean; taskId: string; native?: boolean; mode?: string | undefined }
 export interface TaskView {
   readOnly?: boolean | undefined
   task?: {
     id: string
     status?: string
+    exploring?: boolean
     granted?: boolean
     role?: string
     park?: string

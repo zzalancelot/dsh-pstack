@@ -202,7 +202,7 @@ async function approvals(stage: string, load: LoadModule, normalizeConfig: Norma
   const session = (id: string) => ({
     id, header: { cwd, agentPreset: 'fixture' },
     append(type: string, data: Fixture) { events.push({ seq: events.length, type, data }) },
-    snapshotEvents: () => id === 'worker' ? events : [],
+    snapshotEvents: () => id === 'worker' ? events : [{ type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'review' }] } }],
   })
   const tools = new Map(), disposers: Cleanup[] = []
   const root = { session: session('root') }
@@ -244,6 +244,13 @@ async function approvals(stage: string, load: LoadModule, normalizeConfig: Norma
       const task = await started(receipt.id)
       assert.equal(task.status, 'running')
       assert.equal(task.mode, 'lite')
+      if (tools.has('pstack_route')) {
+        await tools.get('pstack_route').execute({ action: 'direct' }, { agent: worker, signal })
+        worker.session.append('turn/end', { reason: { kind: 'completed' } })
+        state.running = false
+        await tasks.list(root)
+        assert.equal((await started(receipt.id)).status, 'running')
+      }
       await tools.get('pstack_work').execute({ action: 'upgrade', question: 'Need review' }, { agent: worker, signal })
       worker.session.append('turn/end', { reason: { kind: 'completed' } })
       state.running = false

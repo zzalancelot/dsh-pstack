@@ -1,5 +1,7 @@
 # 用户路径验收
 
+[通用任务对比基准与 1017 订单题实测](acceptance/task-benchmark.md)
+
 最新回归：[0.63.0 CLI 评审与并发写入](acceptance/2026-12-14-review-and-attribution.md)。
 
 真实模型与返回通道记录：[QUICK-063 实测及 0.63.1 JSON 修复](acceptance/2026-12-14-quick063.md)。

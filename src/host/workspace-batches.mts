@@ -20,7 +20,9 @@ export function recovery(task: Task) {
 export function summary(task: Task, detail = false) {
   const { id, status, sessionId, title, verdict, verificationId, error, retryOf, retriedBy, updatedAt, writeScopes, result, model, auditLog } = task
   return clone({ id, status, goalId: task.goalId, revision: task.revision, mode: task.mode, phase: task.phase, role: task.role, sessionId, title: title?.slice(0, 120), verdict, model, retryOf, retriedBy, updatedAt,
-    taskType: task.taskType, executionStatus: task.status, reportVerdict: task.report?.verdict,
+    taskType: task.routing ? undefined : task.taskType, routing: task.routing, executionStatus: task.status, reportVerdict: task.report?.verdict,
+    ...(task.goalId && task.paused ? { paused: true } : {}),
+    ...(task.goalId && task.blockers?.length ? { blockers: task.blockers } : {}),
     outcome: verdict === 'PARTIAL' && task.status === 'completed' ? 'partial' : verdict === 'ISSUES' ? 'issues' : task.status === 'failed' ? 'failed' : undefined,
     capabilities: task.capabilities, recovery: recovery(task), resource: resourceStatus(task), error: error?.slice(0, detail ? 700 : 180), ...(detail ? { diagnostics: task.diagnostics, resourcePools: task.resourcePools, writeScopes, preemptiveFiles: task.preemptiveFiles, batchId: task.batchId, auditLog, verificationId, result: result?.slice(0, 1200) } : {}) })
 }

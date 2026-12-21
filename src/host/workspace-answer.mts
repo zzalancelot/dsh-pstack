@@ -1,0 +1,88 @@
+import type { Goal, Session, Task } from './workspace-domain.mjs'
+import { taskEvents } from './workspace-state.mjs'
+import { acceptanceFloor } from './workspace-policy.mjs'
+
+// L0 is a delivery receipt, never a way to certify external work. A failed
+// legacy answer call can be followed by a public reply. Never use its args,
+// a reasoning block, a prior attempt or a compaction replacement as output.
+function finalReply(session: Session, task: Task) {
+  const start = task.intakeStart
+  if (start == null) throw new Error('Missing worker decision via pstack_route or fresh reply')
+  const events = taskEvents(session, task).filter((e, i) => (e.seq ?? i + (task.eventStart ?? 0)) >= start &&
+    e.surfaceOp?.op !== 'replace' && session.isOwnSeq?.(e.seq) !== false)
+  const last = events.findLastIndex(e => e.type === 'turn/start')
+  const end = events.findLastIndex(e => e.type === 'turn/end')
+  if (last < 0 || end <= last || events[end]?.data.reason?.kind !== 'completed')
+    throw new Error('Missing worker decision via pstack_route or normally completed turn')
+  const pending = new Set<string>()
+  let text = ''
+  for (const [i, { type, data }] of events.entries()) {
+    const msg = data.message
+    if (type === 'tool/call') {
+      if (!data.callId || (data.name !== 'pstack_route' && !task.exploring))
+        throw new Error('External tool use requires an evidence workflow')
+      pending.add(data.callId)
+      text = ''
+    }
+    if (type === 'tool/result') {
+      const id = msg?.toolCallId ?? msg?.source?.callId
+      if (!id || !pending.delete(id) || (!task.exploring && !msg?.isError && !msg?.content.some(p => p.isError)))
+        throw new Error('Tool activity requires an evidence workflow')
+      text = ''
+    }
+    if (type === 'assistant/message' && i > last && i < end) {
+      text = !msg || msg.content.some(p => p.type === 'tool-call') ? '' :
+        msg.content.filter(p => p.type === 'text').map(p => p.text).join('')
+    }
+  }
+  if (pending.size) throw new Error('Unresolved tool calls cannot be delivered')
+  return text
+}
+
+// These are evidence requirements, not a choice of implementation strategy.
+// The worker still chooses how to investigate and which workflow to use.
+function needsEvidence(goal: Goal, task: Task, reply: string) {
+  if (task.exploring || task.granted || task.writeScopes.length || task.resourcePools?.length ||
+      task.requiredCapabilities?.length || task.mandatorySuites?.length || task.checks?.length ||
+      task.writingEvidence?.length || goal.analysis || goal.requestedLevel === 'L1' ||
+      goal.acceptanceLevel || acceptanceFloor(goal, [task])) return true
+  const request = [goal.original, task.prompt, ...(goal.changes ?? [])].join('\n')
+  if (/\bL1\b/i.test(request)) return true
+  // Do not interpret a quoted translation source as an instruction to act.
+  const instructions = request.replace(/“[^”\n]*”|「[^」\n]*」|"[^"\n]*"/g, part =>
+    /[\w-]+\.[a-z0-9]{1,8}\b|https?:\/\//i.test(part) ? part : '…')
+  const external = /文件|目录|仓库|项目|代码|模块|脚本|命令|测试|网站|网页|首页|页面|页[，。]|浏览器|手机|设备|日志|分支|依赖|[\w-]+\.[a-z]{1,8}\b|https?:\/\//i
+  const actions = [
+    /(?:读取|查看|核对|查找|获取|分析|检查).{0,16}(?:数据|资料|配置)\s*(?:[，。]|并|$)/,
+    /(?:添加|新增|修改|更新|实现|导出|创建|拆[到分]).{0,36}(?:函数|单测|集成测试|导出|文档|回归测试)/,
+    /^(?:请|麻烦)?(?:你)?(?:帮我|直接|实际|务必)?(?:实现|开发|修复|改动|重构|部署|联网|上网|执行|提交|打包|编译|运行测试)/im,
+    /(?:读取|打开|访问|浏览|扫描|运行|执行)(?:指定|本地|当前|项目)?(?:数据|商品数据|接口|系统|服务|应用)/,
+    /\b(?:edit|modify|create|write to|delete|fix|refactor|inspect|read|review|scan|check|open|visit|search|run|execute|build|implement|deploy|commit)\b.{0,48}(?:\b(?:files?|repos?|repository|codebase|project|tests?|scripts?|app|bug|module|commands?|website|browser|logs?)\b|[\w-]+\.[a-z]{1,8}\b|https?:\/\/)/i,
+    /^(?:please )?(?:fix|refactor|implement|deploy|commit|run|execute)\b/im,
+  ]
+  const operation = /实现|补.{0,8}测试|修改|改成|改为|更新|新建|创建|新增|添加|删除|写入|保存到|编辑|修复|重构|安装|提交|部署|读取|查看|检查|审查|分析|扫描|打开|访问|运行|执行|查询|搜索|查找|找出|核对|补测试|拆到/
+  const asksHow = /^(?:请问|想知道)?(?:如何|怎样|怎么|为什么|what is |how (?:do|can) I |explain )/i
+  const lines = instructions.split(/[。！？\n]/).filter(line => !asksHow.test(line.trim()))
+  if (lines.some(line => external.test(line) && operation.test(line))) return true
+  const claims = [
+    /(?:已(?:经)?|成功)(?:完成)?(?:修改|写入|更新|创建|删除|部署|提交|修复|运行|执行|读取|检查|访问)(?:了)?(?:文件|代码|测试|命令|仓库|项目|脚本|网页|网站|日志|[a-z0-9_-]+\.[a-z]{1,8}\b|[，。！.!]|$)/i,
+    /(?:测试|构建|编译)(?:全部|已)?通过|\b(?:I|we) (?:have )?(?:edited|modified|deployed|committed|ran|executed|inspected)\b|\b(?:tests|build) (?:have )?passed\b/i,
+  ]
+  return lines.some(line => actions.some(rule => rule.test(line))) || claims.some(rule => rule.test(reply))
+}
+
+export function naturalDelivery(session: Session, goal: Goal, task: Task): { answer: string } | { correction: string } {
+  const answer = finalReply(session, task)
+  if (needsEvidence(goal, task, answer))
+    return { correction: 'Evidence required. Use pstack_route to enter the appropriate workflow. A chat reply cannot verify actions.' }
+  if (/^(?:已?完成|已处理|搞定|done|completed)[。.!！]?$/i.test(answer.trim()) && !task.prompt.includes(answer.trim()))
+    return { correction: 'A completion claim alone is not a delivery. Provide the requested answer or use pstack_route for external work.' }
+  if (!answer.trim()) return { correction: 'No visible answer. Reply directly or use pstack_route for work needing tools.' }
+  if (answer.length > 16000) return { correction: 'Return a complete answer within 16000 characters.' }
+  if (/(?:只|仅)(?:输出|返回|回复|给出)一行(?:合法|有效)?\s*JSON\b/i.test(task.prompt) && /[\r\n]/.test(answer.trim()))
+    return { correction: 'Return one line of valid JSON only.' }
+  if (/(?:只|仅)(?:输出|返回|回复|给出)(?:一行)?(?:合法|有效)?\s*JSON\b|\bJSON only\b|\b(?:return|output) only (?:valid )?JSON\b/i.test(task.prompt)) {
+    try { JSON.parse(answer) } catch { return { correction: 'Reply with valid JSON only, without Markdown or commentary.' } }
+  }
+  return { answer }
+}

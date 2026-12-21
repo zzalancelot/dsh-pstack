@@ -29,14 +29,27 @@ function parseOutput(text: string | undefined): Record<string, unknown> {
   return {}
 }
 
+// Only host-authored hints reach the next request. Never replay a failed
+// operation, especially one which may already have changed external state.
+function recoveryHint(name: string | undefined, action: unknown, unavailable: boolean, denied: boolean) {
+  if (denied) return 'Respect the denial. Use an authorized alternative or report the blocker. Do not repeat this operation.'
+  if (name === 'pstack_route') return 'Routing failed. For an answer reply directly without a tool. Otherwise correct the action and omit unrelated fields. After exploration choose a workflow.'
+  if (unavailable || action === 'capabilities') return 'Check available groups. Request only a supported capability, or report what is missing.'
+  if (name === 'pstack_check') return 'Check the suite and arguments against the error. Correct the cause before rerunning. Never claim a failed check passed.'
+  if (name === 'pstack_work' || name === 'pstack_clarify') return 'Correct the rejected fields for this action. Retain valid evidence and do not repeat completed work.'
+  return 'Check the error and whether the operation took effect before retrying. Correct the arguments or use an authorized alternative.'
+}
+
 // Inspect original host records only. Compaction appends replacement results;
 // counting those would charge the same request or failure a second time.
 export function stageUsage(events: StageEvent[]) {
   const calls = new Map<string, EventData>(), failures = new Map<string, number>(), batches = new Set<string>()
+  let recovery: string | undefined
   let tokens = 0, models = 0, tools = 0, rounds = 0
   const counts = { inputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0 }
   for (const { type, data, surfaceOp } of events) {
     if (surfaceOp?.op === 'replace') continue
+    if (type === 'turn/start' || type === 'turn/end' || type === 'assistant/message') recovery = undefined
     if (type === 'assistant/message' || type === 'assistant/attempt') {
       models++
       if (type === 'assistant/message') rounds++
@@ -66,6 +79,10 @@ export function stageUsage(events: StageEvent[]) {
       if (batches.has(batch)) continue
       batches.add(batch)
     }
+    if (failed || unavailable) {
+      const denied = /permission denied|approval required|not authorized|forbidden|权限不足|拒绝授权/i.test(msg.content?.[0]?.text ?? '')
+      recovery = recoveryHint(call.name, args.action, unavailable, denied)
+    }
     if (call.name === 'pstack_check') {
       const text = msg.content?.[0]?.text ?? ''
       const category = /no sandbox backend|sandbox.*unavailable/i.test(text) ? 'sandbox' :
@@ -79,7 +96,7 @@ export function stageUsage(events: StageEvent[]) {
     } else if (failed || unavailable) failures.set(key, (failures.get(key) ?? 0) + 1)
     else failures.delete(key)
   }
-  return { tokens, ...counts, rounds, models, tools, failures: Object.fromEntries(failures) }
+  return { ...(recovery ? { recovery } : {}), tokens, ...counts, rounds, models, tools, failures: Object.fromEntries(failures) }
 }
 
 export function stopReason(usage: ReturnType<typeof stageUsage>, task: BudgetTask, limits: Partial<StageLimits>) {

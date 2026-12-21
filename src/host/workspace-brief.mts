@@ -46,15 +46,16 @@ export function acceptanceContext(prompt: string) {
 }
 
 export function workerProtocol(task: Partial<Task>, policy: Partial<ReturnType<typeof workerPolicy>>) {
+  if (task.routing === 'pending') return 'Answer self-contained requests directly in chat, in the exact requested format. No tool call for an answer. Use pstack_route only for tools, external evidence, execution or clarification. Never claim unperformed actions. Follow any host correction.'
   if (discussing(task)) return requirementsProtocol + (task.requirements?.product ? ' ' + productProtocol : '')
   if (task.role === 'analyst' && !task.assessment) return analystProtocol
   const research = allowsInventory(task)
-  const skills = (research ? ' Request filesystem.read. Call pstack_check({"suite":"inventory"}) first. pstack_work inventory query=top/tests, summaryOnly for counts. No shell for counts. Cite lines, read only gaps. BLOCKED if proof missing. Never claim PASS after rejection.' : '') + ' Need a skill? Ask parent via pstack_work(action="skills", capability="…").'
+  const skills = (research ? ' First pstack_work(action="capabilities", capability="filesystem.read") even after explore. Then pstack_check({"suite":"inventory"}). pstack_work inventory query=top/tests, summaryOnly for counts. No shell for counts. Cite lines, read only gaps. BLOCKED if proof missing. Follow correction receipts. Never claim success for a rejected report.' : '') + ' Need a skill? Ask parent via pstack_work(action="skills", capability="…").'
   if (task.role === 'acceptance' && task.acceptanceLevel === 'L2') return 'L2 read-only. pstack_work details by delivery taskId. Check critical claims via evidenceId. Read only changes/gaps. Run mandatory suites + targeted pstack_check. PASS covers all criteria, no blocked stages. ISSUES names owner. Stop if parked. pstack_work report → pstack_verify → pstack_closeout last.' + skills
   if (task.role === 'acceptance') return (task.acceptanceLevel === 'L3' ? 'L3: recheck all criteria and suites from scratch. Require fresh independent verification. ' : '') + (task.continueFrom ? 'Switch to read-only Standard acceptance. Recheck from scratch, ignoring prior role and grants.' : 'Read-only independent review.') + skills + ' pstack_work details for evidence (taskId selects delivery). PASS covers criteria, never blocked stages. ISSUES names owner. Stop if parked. pstack_check → pstack_work report → pstack_verify → pstack_closeout last.'
   const role = task.mode === 'lite' ? 'Lite. No delegation or /pstack.' :
     (policy.noDelegation ? 'No delegation.' : 'pstack_collaboration before delegation.') + ' Verify and close out last.'
-  const rule = reportOnly(task) ? 'ISSUES for findings, PARTIAL for mixed stages. No deployment.' + (research ? ' Self-check every criterion. coverage maps C1,C2,… to evidence, not stage numbers.' : '') :
+  const rule = reportOnly(task) ? 'ISSUES for findings, PARTIAL for mixed stages. No deployment.' + (research ? ' Self-check every criterion. Put the complete answer in evidence. coverage maps C1,C2,… to evidence, not stage numbers. Omit stages for calculation steps.' : '') :
     'Register edits, re-read on grant. Coordinate concurrent edits. Review final diff and test. Lease pools together; release before yield.'
   const shellPolicy = task.permissionMode === 'ask' && !task.shellApproved
     ? (policy.noEscalation || task.shellApproved === false ? ' No shell requests.' :
@@ -96,6 +97,7 @@ export function goalBrief(tree: Tree, task: Task, environment?: {protocol?: stri
   const goal = lookup(tree, task.goalId)
   const protocol = environment?.protocol ?? workerProtocol(task, workerPolicy(goal, task))
   const prefix = environment?.retained ? '' : protocol + '\n'
+  if (task.routing === 'pending') return prefix + JSON.stringify({ request: task.prompt, constraints: goal.constraints, correction: task.intakeCorrection })
   if (task.requirements && discussing(task)) return prefix + JSON.stringify({
     goalId: goal.id, revision: goal.revision, request: task.prompt, constraints: goal.constraints,
     answers: task.requirements.answers, delivery: task.requirements.delivery,

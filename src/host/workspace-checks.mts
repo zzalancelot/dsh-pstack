@@ -112,11 +112,17 @@ export function validatePartial(task: Task, stages: Stage[] | undefined, fingerp
 export function validateStages(task: Task, stages: Stage[], fingerprint: string) {
   const names = new Set<string>()
   const checks = task.checks ?? []
+  const missing: string[] = []
   for (const stage of stages) {
     if (!stage?.name?.trim() || names.has(stage.name.trim()) || !stage.evidence?.trim() ||
         !['PASS','BLOCKED','ISSUES'].includes(stage.verdict)) throw new Error('Invalid or duplicate stage')
     names.add(stage.name.trim())
     if (stage.verdict === 'BLOCKED' && !stage.checkId) continue
+    // Check every supplied ID before treating omissions as a correctable report.
+    if (stage.verdict === 'PASS' && !stage.checkId) {
+      missing.push(stage.name)
+      continue
+    }
     const check = checks.find(c => c.id === stage.checkId)
     if (!check?.terminal || check.fingerprint !== fingerprint || !check.output?.trim() ||
         (stage.verdict === 'PASS' && !check.passed) ||
@@ -124,6 +130,8 @@ export function validateStages(task: Task, stages: Stage[], fingerprint: string)
           (!c.commandHash || c.commandHash === check.commandHash)))
       throw new Error('Missing, failed or stale stage check: ' + stage.name)
   }
+  if (missing.length) throw Object.assign(new Error('Missing stage checkId: ' + missing.join(', ')),
+    { code: 'PSTACK_MISSING_STAGE_CHECK' })
 }
 
 export function hasReportEvidence(task: Task, fingerprint: string) {

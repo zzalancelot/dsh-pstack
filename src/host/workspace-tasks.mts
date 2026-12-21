@@ -33,7 +33,7 @@ import { isolateHistory } from './worker-history.mjs'
 import { createWorkerOptimizer } from './worker-optimizer.mjs'
 import { requiredSuites } from './workspace-checks.mjs'
 import { goalSessionId, workerPolicy, workerProtocol, lookup } from './workspace-goals.mjs'
-import { fullService, intakeProperties } from './workspace-full.mjs'
+import { fullService } from './workspace-full.mjs'
 import { createTaskLifecycle, taskEvents, LIVE, RUNNING, SAFE_ID, TERMINAL, occupied, unfinished, unpausedWork } from './workspace-lifecycle.mjs'
 import { createTaskScheduler } from './workspace-scheduler.mjs'
 import { allTasks, checkCapacity, find, manageBatch, recovered, recovery, restoreBatches, snapshot, summary } from './workspace-batches.mjs'
@@ -411,7 +411,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
   async function updateWorker(tree: Tree, task: Task) {
     if (!task.sessionId) throw new Error('Worker session unavailable')
     const previous = workers.get(task.sessionId ?? '')
-    const info: Assignment = { clarifying: discussing(task), sessionId: task.sessionId, coordinatorSessionId: tree.session.id, taskId: task.id,
+    const info: Assignment = { routing: task.routing === 'pending', clarifying: discussing(task), sessionId: task.sessionId, coordinatorSessionId: tree.session.id, taskId: task.id,
       reportVersion: task.report?.version, acceptanceLevel: task.acceptanceLevel, sandboxOverride: task.sandboxOverride,
       allowPurge: lookup(tree, task.goalId).allowPurge === true,
       optimization: previous ? previous.optimization : optimizer.profile(),
@@ -495,6 +495,10 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
       const job = assignment(agent.session)
       if (!job?.context) throw new Error('Worker context unavailable')
       const context = job.context
+      if (task.routing === 'pending') {
+        const events = agent.session.snapshotEvents()
+        task.intakeStart = (events.at(-1)?.seq ?? events.length - 1) + 1
+      }
       if (task.mode === 'standard') {
         appendModeInstruction(agent.session, 'pstack', 'Standard /pstack')
       }
@@ -992,10 +996,8 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
         if (suffix === 'create' || (suffix === 'control' && args.action === 'amend')) exec.concludeTurn?.()
         return value },
     }, agent => isAgent(agent) && visible(agent, true, full.preview(agent.session)) && full.phaseAllows(agent.session, suffix))
-    register('create', 'Route a request to the analyst for clarification or planning, or dispatch clear work. Put read-only restrictions in constraints. Returns goal and task IDs and ends intake. Do not poll.', intakeProperties, ['title','prompt'], (agent, args, id) => {
-      if (typeof args.title !== 'string' || typeof args.prompt !== 'string') throw new Error('title and prompt are required')
-      return full.dispatch(agent, { ...args, title: args.title, prompt: args.prompt }, id)
-    })
+    register('create', 'Forward the current user message unchanged to a new worker. Call once with {} and end at the receipt.', {}, [],
+      (agent, _args, id) => full.dispatch(agent, undefined, id))
     register('control', 'Manage a goal by goalId. Use amend with prompt to send new requirements back to the original analyst. Revise affected taskIds with a complete current prompt (replace obsolete instructions) and current criteria, decide a delegated approvalId with answer. Use taskId for individual controls.', {
       taskId: string, goalId: string, taskIds: { type: 'array', items: string }, approvalId: string, answer: string,
       prompt: string, criteria: { type: 'array', items: string },
@@ -1034,7 +1036,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
       if (!isAgent(agent)) return false
       const job = resourceJob(agent)
       if (!job?.goalId && !(runtime.canList?.(agent.session) ?? runtime.isActive(agent.session))) return false
-      if (!job || job.clarifying) return false
+      if (!job || job.routing || job.clarifying) return false
       const tree = trees.get(job.coordinatorSessionId)
       return !tree || tree.data.tasks.some(task => task.id === job.taskId && task.sessionId === job.sessionId && LIVE.has(task.status))
     })
@@ -1080,15 +1082,17 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
           if (source?.kind !== 'skill-invocation' || source.form !== 'instructions' ||
               !source.name || !['pstack', ...(settings.aliases ?? [])].includes(source.name)) return m
           // Preserve the invocation identity for mode activation and replay.
-          return { ...m, content: [{ type: 'text', text: 'Full pstack coordinator. Follow the current phase instructions. Never execute engineering work yourself.' }] }
+          return { ...m, content: [{ type: 'text', text: 'Full pstack coordinator. Follow the current phase instructions. Forward every new request unchanged. Never classify or solve it yourself.' }] }
         })
         return { ...decision, messages }
       }
       const tree = trees.get(job.coordinatorSessionId)
       const task = tree?.data.tasks.find(t => t.id === job.taskId && t.sessionId === payload.agent.session.id)
+      let correction: string | undefined
       if (tree && task && settings.stageLimits && RUNNING.has(task.status)) {
         const usage = stageUsage(taskEvents(payload.agent.session, task))
         task.stageUsage = usage
+        correction = usage.recovery
         const reason = task.finalAttempt?.reason ?? stopReason(usage, task, settings.stageLimits)
         // One bounded delivery step on repeated tool failures only. Hard ceilings,
         // cancellations, approval holds and explicit stop requests always win.
@@ -1125,6 +1129,11 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
         }
       }
       const decision = await optimizer.preStep(payload, async () => full.filterSkills(payload.agent, await next()), task)
+      if (decision.kind === 'enter' && correction) {
+        decision.messages = [...decision.messages, { id: randomUUID(), role: 'user',
+          source: { kind: 'pstack-audit', form: 'notice', summary: '工具调用修正' },
+          content: [{ type: 'text', text: correction }] }]
+      }
       const limit = settings.stageLimits?.acceptanceRounds ?? 20
       if (decision.kind === 'enter' && task?.role === 'acceptance' && limit) {
         const remaining = limit - (task.priorRounds ?? 0) - (task.stageUsage?.rounds ?? 0)

@@ -69,6 +69,11 @@ export interface Citation {
 }
 
 export interface Task extends ResourceAssignment {
+  intakeStart?: number
+  intakeCorrection?: string
+  intakeRetries?: number
+  exploring?: boolean
+  routing?: 'pending' | 'selected' | 'answered'
   assessment?: boolean
   requirements?: import('./requirements.mjs').Requirements
   handoff?: import('./analysis-handoff.mjs').AssignmentPlan[]
@@ -128,7 +133,7 @@ export interface Task extends ResourceAssignment {
   result?: string
   verificationId?: string
   model?: string
-  verdict?: 'VERIFIED' | 'VERIFIED_WITH_DEGRADATION' | 'INDIVIDUALLY_VERIFIED' | 'BLOCKED' | 'ISSUES' | 'PARTIAL'
+  verdict?: 'VERIFIED' | 'VERIFIED_WITH_DEGRADATION' | 'INDIVIDUALLY_VERIFIED' | 'ANSWERED' | 'BLOCKED' | 'ISSUES' | 'PARTIAL'
   stageUsage?: {rounds: number}
   stopReason?: string
   baseline?: {fingerprint: string, capturedAt: number, files: [string, string][]}
@@ -221,7 +226,7 @@ export interface Goal {
   delegate?: boolean
   primaryTaskId?: string
   requestedLevel?: 'auto' | Level
-  acceptanceLevel?: Level
+  acceptanceLevel?: Level | 'L0'
   acceptanceProof?: {checkId:string, fingerprint:string, at:number, criteria:number, counts:unknown}
   l1Failure?: {reason:string, detail?:string, gaps?: unknown[], criteria?: string[]}
   productVerdict?: 'PASS' | 'ISSUES' | 'PARTIAL'

@@ -1,7 +1,8 @@
 import { applyInterview, discussing, initialRequirements, needsConfirmation } from './requirements.mjs'
 import { parseHandoff, route, type Route } from './analysis-handoff.mjs'
+import type { WorkerInput } from './workspace-services.mjs'
 import type { Actor, Approval, Capabilities, Goal, GoalStatus, GoalTask, Level, Role, Task, Tree, Workspace } from './workspace-domain.mjs'
-import { capabilityPlan, current, lookup, reportOnly, taskType, workerPolicy, type Spec } from './workspace-policy.mjs'
+import { acceptanceFloor, capabilityPlan, current, lookup, reportOnly, taskType, workerPolicy, type Spec } from './workspace-policy.mjs'
 import { errorMessage } from '../shared/contracts.mjs'
 export { acceptanceContext, goalBrief, workerProtocol } from './workspace-brief.mjs'
 export { allowsInventory, capabilityPlan, current, goalStatus, lookup, reportOnly, taskType, taskTypes, workerPolicy } from './workspace-policy.mjs'
@@ -74,14 +75,9 @@ export function newTask(data: Workspace, goal: Goal, spec: Spec, role: Role, cap
 // can skip model review. Never infer read-only authority from a delivery.
 export const acceptanceLevels: (Level | 'auto')[] = ['auto', 'L1', 'L2', 'L3']
 function selectLevel(goal: Goal, tasks: GoalTask[]): Level {
-  const text = [goal.original, goal.title, goal.objective, ...goal.constraints, ...goal.criteria, ...(goal.changes ?? []),
-    ...tasks.flatMap(t => [t.title, t.prompt, ...t.criteria, ...t.writeScopes])].join('\n')
-  const sensitive = /(?:^|\/)(?:auth|security|permissions|migrations|crypto)(?:[.\/]|$)/i
-  if (goal.requestedLevel === 'L3' || goal.acceptanceLevel === 'L3' ||
-      tasks.some(t => t.writeScopes.some(p => sensitive.test(p))) ||
-      /\bL3\b|严格验收|强模型验收|高风险|核心重构|重构核心|权限变更|安全审计|数据迁移|生产部署|strict (?:review|acceptance)|high[- ]risk|core refactor|security audit|database migration|production deployment/i.test(text)) return 'L3'
+  const floor = acceptanceFloor(goal, tasks)
+  if (floor) return floor
   const [task] = tasks
-  if (goal.requestedLevel === 'L2' || /\bL2\b|标准验收|独立(?:验收|评审|验证)|independent (?:review|verification|acceptance)/i.test(text)) return 'L2'
   return tasks.length === 1 && task && (task.role === 'worker' || task.assessment) && task.mode === 'lite' && task.taskType === 'research' &&
     workerPolicy(goal, task).readOnly && !task.requiredCapabilities?.length && !task.writeScopes.length &&
     !task.resourcePools?.length && !task.mandatorySuites?.length && !goal.repairs && goal.revision === 1 ? 'L1' : 'L2'
@@ -111,8 +107,9 @@ async function lightweightProof(tree: Tree, goal: Goal, task: GoalTask) {
     counts: JSON.parse(fresh.output), criteria: report.coverage.length, at: Date.now() }
 }
 
-export function intake(tree: Tree, args: Intake, request: string | undefined, taskId: string | undefined, callId: string, available: Capabilities) {
+export function intake(tree: Tree, spec: Intake | undefined, request: string | undefined, taskId: string | undefined, callId: string, available: Capabilities) {
   const data = { ...tree.data, tasks: [...tree.data.tasks], goals: [...(tree.data.goals ?? [])] }
+  const args = spec ?? { title: required(request).slice(0, 80), prompt: required(request), taskType: 'development' }
   const goal: Goal = { id: 'G-' + (data.nextGoalId ?? 1), revision: 1, taskType: taskType(args), title: required(args.title),
     original: request || required(args.prompt), objective: required(args.prompt), constraints: list(args.constraints),
     criteria: list(args.criteria ?? [args.prompt]), coordinatorTaskId: taskId, callId, status: 'dispatched',
@@ -120,6 +117,21 @@ export function intake(tree: Tree, args: Intake, request: string | undefined, ta
   if (!goal.criteria.length) throw new Error('Acceptance criteria required')
   data.nextGoalId = (data.nextGoalId ?? 1) + 1
   data.goals.push(goal)
+  // A fresh request has no workflow until its own worker chooses one.
+  const tasks = spec ? configure(data, goal, spec, available) : [newTask(data, goal, args, 'worker', available)]
+  const first = tasks[0]
+  if (!first) throw new Error('Missing worker task')
+  if (!spec) {
+    first.routing = 'pending'
+    first.prompt = goal.original
+    goal.objective = goal.original
+  }
+  goal.primaryTaskId = first.id
+  record(goal, 'dispatched', tasks.map(t => t.id))
+  return { data, goal, tasks }
+}
+
+function configure(data: Workspace, goal: Goal, args: Intake, available: Capabilities) {
   const discovery = args.discovery ?? (args.analysis === 'requirements' ? 'discussion' : undefined)
   const mode = args.analysis === 'requirements' || discovery ? 'parallel' : route(goal, args.analysis ?? (args.tasks?.length ? 'direct' : undefined))
   if (mode !== 'direct') {
@@ -149,9 +161,42 @@ export function intake(tree: Tree, args: Intake, request: string | undefined, ta
     }
     first.criteria = list([...inherited, ...unique.values()])
   }
-  goal.primaryTaskId = first.id
-  record(goal, 'dispatched', tasks.map(t => t.id))
-  return { data, goal, tasks }
+  return tasks
+}
+
+export const workerRoutes = ['research', 'assessment', 'diagnosis', 'test', 'review',
+  'direct', 'single', 'parallel', 'discussion', 'plan', 'product']
+
+// Prepare the transition off-tree. Invalid input must leave the original
+// worker able to retry. Keep its session, task identity and permission ceiling.
+export function routeWorker(tree: Tree, goal: Goal, task: GoalTask, args: WorkerInput) {
+  if (task.routing !== 'pending' || !task.capabilities || !workerRoutes.includes(args.action))
+    throw new Error('Invalid worker route')
+  const action = args.action
+  const discovery = action === 'discussion' || action === 'plan' || action === 'product' ? action : undefined
+  const kind = action === 'research' || action === 'assessment' ? 'research' :
+    action === 'diagnosis' || action === 'test' || action === 'review' ? action : 'development'
+  const constraints = args.constraints ?? []
+  const limits = list([...goal.constraints, ...constraints.filter(s => !discovery || goal.original.includes(s)),
+    ...(kind === 'research' ? ['全程只读'] : [])])
+  const criteria = discovery ? goal.criteria : list(args.criteria ?? goal.criteria)
+  if (!criteria.length) throw new Error('Acceptance criteria required')
+  const selected: Goal = { ...goal, taskType: kind, constraints: limits, criteria }
+  const spec: Intake = { title: goal.title, prompt: task.prompt, taskType: kind, criteria,
+    requiredCapabilities: args.requiredCapabilities, acceptanceLevel: args.acceptanceLevel ?? 'auto',
+    analysis: action === 'single' || action === 'parallel' ? action : 'direct',
+    assessment: action === 'assessment', ...(discovery ? { discovery } : {}) }
+  const [next] = configure({ ...tree.data, tasks: [] }, selected, spec, task.capabilities)
+  if (!next) throw new Error('Missing worker workflow')
+  const missing = [...(selected.analysis?.requiredCapabilities ?? []), ...(next.requiredCapabilities ?? [])]
+    .find(name => (name !== 'remoteInventory' && name !== 'isolatedShell') || !task.capabilities?.[name])
+  if (missing) throw new Error('Missing execution capability: ' + missing)
+  Object.assign(goal, selected)
+  Object.assign(task, next, { id: task.id, createdAt: task.createdAt, status: task.status })
+  delete task.exploring
+  delete task.intakeCorrection
+  task.routing = 'selected'
+  record(goal, 'worker-route', action)
 }
 
 // Old stores created a worker per revision. Bind the goal to the latest
@@ -438,6 +483,11 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
     }
     const last = group.at(-1)
     if (!last) continue
+    if (last.routing === 'answered' && last.status === 'completed' && last.report?.verdict === 'PASS') {
+      goal.acceptanceLevel = 'L0'
+      stage(goal, 'verified')
+      continue
+    }
     if (last.role === 'analyst' && !last.assessment && last.status === 'completed') {
       if (discussing(last)) {
         if (last.requirements && needsConfirmation(last.requirements)) {
@@ -497,7 +547,7 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
     const first = deliverables[0], latest = deliverables.at(-1)
     if (!first || !latest) { stage(goal, 'cancelled'); continue }
     // Existing saved workflows retain their original model review.
-    if (goal.requestedLevel) {
+    if (goal.requestedLevel || goal.acceptanceLevel === 'L0') {
       goal.acceptanceLevel = selectLevel(goal, group)
       if (goal.acceptanceLevel === 'L1') {
         let proof

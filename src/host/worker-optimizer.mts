@@ -16,6 +16,7 @@ interface View {
 interface Worker {
   agent: Agent
   native: boolean | undefined
+  routing: boolean | undefined
   clarifying: boolean | undefined
   omit: Set<string>
   allowPurge: boolean
@@ -61,8 +62,9 @@ const schema = { type: 'object', additionalProperties: false, required: ['omit']
 const instructions = [
   '你是 pstack 子会话启动提示词优化 Agent。只做抽取式压缩，不调用工具、不读文件、不委派。',
   '从下列可选提示段选择要移除的名称。删除冗余、无关或互相矛盾的指令。工作流冲突一律以 pstack 为准，保留宿主权限和安全要求。',
-  '首步只理解任务，无工具。之后仅按授权执行。父会话负责任务调度、用户审批和最终展示。浏览器指引只允许在没有浏览器权限时移除。',
+  '新需求可直接回答，只有需要工具、证据或澄清时才调用 pstack_route。之后仅按授权执行。父会话负责任务调度、用户审批和最终展示。浏览器指引只允许在没有浏览器权限时移除。',
   '工作协议：' + JSON.stringify([
+    workerProtocol({ routing: 'pending' }, {}),
     ...(['lite', 'standard'] as const).flatMap(mode => (['development', 'research'] as const).map(taskType =>
       workerProtocol({ role: 'worker', mode, taskType }, {}))),
     workerProtocol({ role: 'acceptance' }, {}),
@@ -323,7 +325,7 @@ export function createWorkerOptimizer(ctx: WorkspaceContext, signal: AbortSignal
     afterMount()
     const session = agent.session
     const omit = new Set([...defaults, ...(selected ? validate({ omit: selected.omit }) : [])])
-    workers.set(session, { agent, clarifying: job?.clarifying, native: job?.native, omit, allowPurge, current, known: name => !!pool.known(session, name) })
+    workers.set(session, { agent, routing: job?.routing, clarifying: job?.clarifying, native: job?.native, omit, allowPurge, current, known: name => !!pool.known(session, name) })
     if (job) pool.bind(agent, job, current)
     // DSH refreshes required contexts after pre-step. Use its scoped provider
     // so the host's root-agent routing instructions never reappear on refresh.
@@ -332,10 +334,11 @@ export function createWorkerOptimizer(ctx: WorkspaceContext, signal: AbortSignal
       const order = prompt.getContextOrder('SUBAGENT_DELEGATION')
       if (Number.isFinite(order)) identities.set(session, prompt.context({
         name: 'subagent:identity', order, required: true, interpolate: false,
-        text: () => workers.get(session)?.clarifying ? 'Requirements analyst. Use pstack_clarify only.' : job?.native ? 'pstack delegate. Return evidence in the final reply.' : 'pstack worker. Report via pstack_work.',
+        text: () => workers.get(session)?.routing ? 'Independent worker. Answer directly or request a workflow.' :
+          workers.get(session)?.clarifying ? 'Requirements analyst. Use pstack_clarify only.' : job?.native ? 'pstack delegate. Return evidence in the final reply.' : 'pstack worker. Report via pstack_work.',
       }))
     }
-    if (job?.clarifying || pending.has(session) || session.snapshotEvents().some(e => e.type === 'turn/start')) return
+    if (job?.routing || job?.clarifying || pending.has(session) || session.snapshotEvents().some(e => e.type === 'turn/start')) return
     const scoped = agent.ctx !== ctx ? agent.ctx?.get?.('tools') : undefined
     if (!scoped?.restrict) throw new Error('宿主不支持子会话首步工具隔离')
     if (typeof agent.inject !== 'function' && job) {
@@ -391,7 +394,7 @@ export function createWorkerOptimizer(ctx: WorkspaceContext, signal: AbortSignal
       if (decision.kind !== 'enter') return decision
       const messages = decision.messages.flatMap(m => {
         const source = m.source
-        if (['ptc-mode','time-context'].includes(source?.kind ?? '') || (source?.kind === 'skill-catalog' && (fallback || first))) return []
+        if (['ptc-mode','time-context'].includes(source?.kind ?? '') || (source?.kind === 'skill-catalog' && (fallback || first || workers.get(session)?.routing))) return []
         if (source?.kind !== 'runtime-context' || !Array.isArray(source.sections)) return [m]
         const sections = source.sections.filter(s => s.name !== 'subagent:identity')
         if (sections.length === source.sections.length) return [m]

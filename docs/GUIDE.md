@@ -90,7 +90,7 @@ A Standard native pool delegation can switch once after a transport failure to a
 
 Standard and Full filter new dsh-purge prompt sections for coordinators and workers by default. Start a request with “Enable dsh-purge,” to opt in for that task. Existing history and unrelated sessions remain unchanged.
 
-Workers automatically omit generic identities, desktop instructions and guidance for unavailable tools. Host sandbox and approval policies stay in effect. Standard preflight runs in full and only sends warnings to workers. The strong pool can select additional omissions for new sessions. The first request omits tools and tool instructions. The first reply selects groups. The next request includes protocol tools and the authorized selection, with one short file lookup hint. Write instructions require a grant and browser guidance requires a resource lease. Workers omit generic delegation and presentation rules. Keywords in task titles, objectives and criteria determine whether to include DSH source or Web GUI guidance. The extra request means net savings depend on prompt content and model caching.
+Workers automatically omit generic identities, desktop instructions and guidance for unavailable tools. Host sandbox and approval policies stay in effect. Standard preflight runs in full and only sends warnings to workers. The strong pool can select additional omissions for new sessions. A new Full worker can answer immediately. Workers with preassigned engineering tasks can start with a tool-free request to select groups. The next request includes protocol tools and the authorized selection, with one short file lookup hint. Write instructions require a grant and browser guidance requires a resource lease. Workers omit generic delegation and presentation rules. Keywords in task titles, objectives and criteria determine whether to include DSH source or Web GUI guidance. The extra request means net savings depend on prompt content and model caching.
 
 ### Worker capabilities
 
@@ -102,7 +102,7 @@ The next request omits expired declarations and their guidance. Request them aga
 
 Each step filters both inherited and agent-local tools such as `cua_run_code`. The extra filter applies only during tool capture. Global registrations and execution guards remain intact. If isolation fails, pstack blocks the request and reports the remaining tool names. Rescan in “子会话能力管理” to see the latest additional filtering or failure for this plugin run.
 
-- Workers can reply with `{"needs":["filesystem.read"]}` and request further groups through `pstack_work(action="capabilities", capability="filesystem.read")`. Invalid JSON adds no on-demand tools. Hosts with scoped restrictions but no message injection start with only `pstack_work`.
+- Preassigned workers can reply with `{"needs":["filesystem.read"]}` and request further groups through `pstack_work(action="capabilities", capability="filesystem.read")`. Invalid JSON adds no on-demand tools. Hosts with scoped restrictions but no message injection start with only `pstack_work`.
 - Choose on-demand, automatic after authorization, or hidden for file reads, file changes, browser, mobile and remote inspection. A pending request requires a write scope or resource lease. Unavailable tools stay hidden. Each new task starts with a fresh selection even in a reused session.
 - New MCP providers enter the inventory. Only tools supported by Full execution policy can be exposed. Explicit strong-pool optimization can classify up to 64 unmatched tools with recognizable features per run using indices and fixed vocabulary tags. Suggestions affect the inventory only.
 - Under the DSH user directory, `pstack/capabilities.json` stores names, categories, lengths and fingerprints. `pstack/capability-overrides.json` stores local policy. The cache excludes raw prompts and schemas. Unchanged entries reuse classifications. Live grants and tool availability are checked separately.
@@ -113,7 +113,7 @@ Read-only restrictions apply to task actions. DSH and pstack still persist sessi
 
 The sidebar lists pstack workers under their parent session, collapsed by default. Use the arrow beside the parent to toggle the list and select a child title to open it. New workers in the same directory join the parent's DSH workspace, so uninstalling the plugin leaves them alongside the parent in that folder. Existing sessions use the saved project assignments and keep their original workspace membership. Archiving the parent also archives its finished workers in DSH. Active workers follow when their tasks finish. On startup, pstack checks for workers missed by earlier archives. Workers keep their original entry if the parent or assignment is missing.
 
-Full coordinators dispatch explicit worker requests directly. Once all work on a new goal ends in verification or failure, the plugin queues a summary when the parent is idle. This can use an additional model call. Verified L1 reports fit in one notification when the serialized result is within 12,288 characters. For truncated evidence, continue from `nextOffset` with `pstack_task_output`. Revising or retrying a legacy goal enables notifications. Dormant goals stay silent. A rejected Lite PASS ends the turn with a recorded reason.
+Full coordinators forward every new request to a worker. Once all work on a new goal ends in verification or failure, the plugin queues a summary when the parent is idle. This can use an additional model call. Verified L1 reports fit in one notification when the serialized result is within 12,288 characters. For truncated evidence, continue from `nextOffset` with `pstack_task_output`. Revising or retrying a legacy goal enables notifications. Dormant goals stay silent. A rejected Lite PASS ends the turn with a recorded reason.
 
 Research workers with directory listing access can use `pstack_check(suite="inventory")` for fingerprinted counts of regular files, top-level entries, lib extensions and common test paths. It skips .git, node_modules, .pstack and symlinks, with a limit of 20,000 entries. Read source files for implementation claims and run any required suites separately.
 
@@ -191,7 +191,11 @@ Use `pstack_subagent` for read-only research and review. Its isolated preset ref
 
 With pstack off, the host handles ordinary conversations. With `/pstack` active, Standard uses the configured workflow. Enable **Multi-session task mode** in the conversation status menu for Full. Existing explicit limits of 1–8 sessions are preserved. New configurations use `taskConcurrency=0` for unlimited admission subject to host capacity. The per-stage `discussionAgents` setting is independent.
 
-In Full mode the parent receives requests, schedules work, presents questions and returns results. Each request has a goal ID. When the scope is unclear, the parent forwards the original request to that goal’s analyst. You answer native DSH questions in the parent session. Your answers go straight back to the same analyst.
+In Full mode the parent receives requests, schedules work, relays questions and returns results. For each new goal the parent calls `pstack_task_create({})`. The host forwards the original text to a dedicated worker. Only that worker chooses the workflow and acceptance level. Host permissions and required checks still apply.
+
+For a self-contained request, the worker replies in chat without a tool call. The parent relays the answer verbatim. The task center labels it L0. For tools, evidence or clarification the same worker calls `pstack_route`. It can request temporary authorized file reads with `explore` before choosing a workflow.
+
+L0 accepts the latest public answer of a normally completed turn for this assignment, up to 16,000 characters. Reasoning, earlier turns and rejected arguments are excluded. For explicit JSON-only requests the host checks JSON syntax and any single-line requirement. These checks cannot establish factual accuracy. Action and verification requirements still need evidence. Invalid deliveries get up to two correction requests in the same worker. Tool failures get targeted hints within existing failure and budget limits. Writes are never blindly replayed.
 
 For example, “I want to build an app” prompts the analyst to ask about purpose, platform and deliverable through `pstack_clarify`. If you need help choosing an idea, it offers four options with tradeoffs and a recommendation. The analyst normally collects essentials in one or two rounds and proposes defaults for details like layout and sorting. After two rounds with the basics settled, each further question must identify a single blocker and explain why it matters.
 
@@ -207,7 +211,11 @@ The run ledger and CLI `list` exclude archived sessions. Archiving a parent remo
 
 | Route | Example | Workflow |
 | --- | --- | --- |
-| `requirements` | Scope discussion, ideation or planning | The analyst clarifies the request and delivers advice or, after your approval, continues with read-only technical analysis |
+| Direct reply | Translation or calculation | L0 delivery without engineering review |
+| `explore` | Inspect files before deciding | Request temporary file reads, then select the workflow |
+| `research`, `assessment` | Static review or project analysis | Read-only inventory and file evidence |
+| `diagnosis`, `test`, `review` | Executable checks | Gather evidence within the permitted environment |
+| `discussion`, `product`, `plan` | Scope discussion, ideation or planning | The analyst clarifies the request and delivers advice or, after your approval, continues with read-only technical analysis |
 | `direct` | Button color change | Workers inspect and implement |
 | `single` | Module refactor requiring exploration | Read-only analysis followed by one worker |
 | `parallel` | Cross-module change | Read-only analysis followed by 1–8 tasks, with independent tasks eligible to run concurrently |
@@ -216,7 +224,9 @@ For a repository analysis request alone, the analyst inspects the project in rea
 
 To change a goal, say “Add family sharing to G-1” or send the change to the analyst from the task center. Updating the goal stops unfinished tasks in its old revision and preserves existing edits. The new revision reuses the analyst session and previous answers when available. Implementation requires fresh confirmation. For a change to an individual assignment, use the task’s revision action instead.
 
-Full dispatches one versioned goal per intake with `pstack_task_create`. It can include several tasks. The saved receipt ends the turn so the parent can take the next request. Watch the task center for the outcome. A normal intake stop leaves existing goals running. Cancel an individual task or goal in the task center. **StopAll** appears to the right of Send while this parent has tasks to pause, including queued tasks and tasks awaiting approval. Paused goals have their own count and do not count as active. StopAll opens a DSH warning dialog. Cancel or close it to leave work running. The red confirmation button pauses the remaining active or waiting tasks in the confirmed scope. Resume tasks individually in the task center. When only paused work remains, StopAll stays visible and disabled with a resume hint. It disappears when all work has ended. A pause interrupts the current worker and resumes it from its saved plan. It cannot undo previous edits. Existing 32-attempt batches remain accessible through `pstack_task_batch`.
+A worker may split a goal into several tasks after parallel analysis. The saved receipt ends the turn so the parent can take the next request. Watch the task center for the outcome. A normal intake stop leaves existing goals running. Cancel an individual task or goal in the task center. **StopAll** appears to the right of Send while this parent has tasks to pause, including queued tasks and tasks awaiting approval. Paused goals have their own count and do not count as active. StopAll opens a DSH warning dialog. Cancel or close it to leave work running. The red confirmation button pauses the remaining active or waiting tasks in the confirmed scope. Resume tasks individually in the task center. When only paused work remains, StopAll stays visible and disabled with a resume hint. It disappears when all work has ended. A pause interrupts the current worker and resumes it from its saved plan. It cannot undo previous edits. Existing 32-attempt batches remain accessible through `pstack_task_batch`.
+
+The parent can inspect `pstack_task_status` for blocking task IDs in `blockers` and for `paused: true` on manually paused tasks. To give an urgent edit priority on the same file, ask to pause the current task and resume it after the urgent change passes acceptance. The resumed worker should reread the file and preserve intervening edits.
 
 Development and repair workers begin in Lite. Only the user can approve Standard via DSH’s native approval card. DSH presents ordinary questions in its question interface with options to answer or delegate one question or future questions on the goal. The native card takes the place of the composer until answered. Other workers continue. If delivery fails or the card is dismissed without an answer, the task remains pending and the task center can reopen the request. Technical conflicts go to the parent. Use the task center for approval history, retries, amendments, progress and test evidence. All workers are barred from creating sessions. Standard must open a `pstack_collaboration` stage before delegating one level under its configured participant limit. Subagents cannot delegate.
 
@@ -226,7 +236,7 @@ Workers design with read tools and call `pstack_work` with action `register` and
 
 ### Full acceptance levels
 
-Ask for “L2 standard acceptance” or “L3 strict acceptance” when submitting a task. The `acceptanceLevel` field of `pstack_task_create` accepts `auto` (default), `L1`, `L2` or `L3`. The requested level sets a minimum. The task center shows the effective level.
+Ask for “L2 standard acceptance” or “L3 strict acceptance” when submitting a task. The `acceptanceLevel` field of the worker tool `pstack_route` accepts `auto` (default), `L1`, `L2` or `L3`. The requested level sets a minimum. The task center shows the effective level.
 
 - **L1** applies to a single explicitly read-only Lite research assignment with inventory checks, PASS and coverage for each criterion. The plugin walks the directory again and compares the path digest, counts and project fingerprint. The worker checks prose and line references without an independent reviewer. Missing lightweight proof escalates to L2. Existing delivery gates still reject stale or failed evidence.
 - **L2** focuses the acceptance stage on key claims, changes and missing evidence. Inspect the delivery index, run targeted checks and retain mandatory suites and configured review.
@@ -235,6 +245,8 @@ Ask for “L2 standard acceptance” or “L3 strict acceptance” when submitti
 #### Evidence and revisions
 
 Criterion IDs are stable within a task revision. Submit `coverage` by criterion, for example `{"C1":["ev-12","ev-18"],"C2":["Inventory counts checked"]}`. Stages can include `evidenceIds` alongside the required check ID. Positional arrays remain supported. Repeated rows tagged with the same ID, such as `C1:`, are grouped locally.
+
+For L1 read-only tasks, put the full answer in `evidence` and map `coverage` to each criterion. Omit `stages` for a single calculation. If missing stage IDs trigger `NEEDS_REPORT`, resubmit the full report with `action="report"` in the same worker. For distinct stages, cite a valid `checkId` for each passing stage. Resubmission shares the remapping revision budget. Invalid or stale checks still fail.
 
 For L1 `NEEDS_MAPPING`, send `action="remap"`, the returned `draftId` and coverage only. Use one-based source rows, for example `{"C1":[1,2],"C2":[3]}`. Include every source row or supply replacement text. Stage budgets and revision limits still apply. Invalid checks cannot pass through remapping. Parents can page through rejected drafts marked UNVERIFIED using `pstack_task_output`. Older tasks require the original tool call log.
 

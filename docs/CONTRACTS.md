@@ -17,7 +17,7 @@ GET goals 读取指定会话。POST goals 需要 x-pstack-action 为 task-center
 | collaboration、collaboration/select、audit | 只查询指定会话和分组。用户选择必须匹配当前组及实际参与者。重放展示事件不能代替任务验证或授权。 |
 | usage、runs、runs/clear | 分别按会话和账本记录聚合，详情缺失时保留未知值。清除账本需要显式确认。 |
 | capabilities、skills、optimize-workers、actions、actions/run | 能力列表和操作显示不授予新权限。由宿主验证会话、动作、工作区与当前权限。 |
-| pstack_task_create、pstack_work、pstack_check | 需求带任务类型、约束和标准。工作会话按 assignment 申报计划、文件范围、依赖与证据。超出任务区间的事件不能作为当前工作证明。 |
+| pstack_task_create、pstack_route、pstack_work、pstack_check | 父会话只提交空对象，宿主转交用户原文。工作会话可在无外部操作和核验要求时直接回复（L0），按需调用 pstack_route 做只读探索或选择后续流程。工作会话按 assignment 申报计划、文件范围、依赖与证据。超出任务区间的事件不能作为当前工作证明。 |
 | pstack_resource、pstack_verify、pstack_closeout | 资源按租约标识释放，验证以当前报告版本及源码绑定，最终交付独立核对。 |
 
 `src/shared` 维护通用契约、模型身份与账本。各端还保留专属输入校验及兼容投影，如客户端任务摘要和宿主完整任务树。新增字段应允许旧读取方忽略，新增枚举值先定义拒绝或降级策略。HTTP 错误保留原有状态码、reason 和业务错误前缀。处理可重试错误时重新读取当前版本，不把异常当作允许、成功或空闲。

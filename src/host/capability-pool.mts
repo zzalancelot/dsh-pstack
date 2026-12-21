@@ -132,12 +132,15 @@ export function createCapabilityPool(ctx: CapabilityContext, dir: string, signal
   let preview: { name: string; chars: number }[] | undefined
   function bind(agent: Agent, job: Job, current: State['current']) {
     const prior = sessions.get(agent.session)
-    if (prior && prior.id === job.taskId && prior.agent === agent && prior.job.clarifying === job.clarifying) return
+    if (prior && prior.id === job.taskId && prior.agent === agent && prior.job.clarifying === job.clarifying && prior.job.routing === job.routing) return
     release(agent.session)
     sessions.set(agent.session, { id: job.taskId, agent, current, job, needs: new Map(),
       visible: new Set(), running: new Map(), expired: new Set() })
   }
   function admits(state: State, name: string, view?: TaskView) {
+    if (state.job.routing) return name === 'pstack_route' || (!!view?.task?.exploring &&
+      view.task.id === state.id && !view.task.paused && !view.task.park && name !== 'todo_write' &&
+      readers.has(name) && mode('filesystem.read') !== 'disabled' && state.needs.has('filesystem.read'))
     if (state.job.clarifying) return name === 'pstack_clarify'
     if (state.job.native) {
       if (name === 'pstack_worker') return true

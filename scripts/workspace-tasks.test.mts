@@ -1,3 +1,6 @@
+import { preemption } from '../tests/task-cases.mjs'
+import { fixture as shopFixture } from './task-benchmark.mjs'
+import { pathToFileURL } from 'node:url'
 import { required } from './fixture-values.mjs'
 import type { Fixture, Cleanup, TestContext, Hook, ToolSpec } from './fixtures.mjs'
 import test from 'node:test'
@@ -105,7 +108,7 @@ const taskArgs = { title: 'Implement thing', prompt: 'Edit source and test.', wr
 
 test('tools default off, durable opt-in, safe identities and unknown sessions', async t => {
   const f = await fixture(t)
-  assert.equal(f.definitions.size, 9)
+  assert.equal(f.definitions.size, 10)
   for (const { definition, argumentCount } of f.definitions.values()) {
     assert.equal(typeof definition.output.schema.type, 'string')
     assert.equal(argumentCount, 2)
@@ -128,7 +131,7 @@ test('tools default off, durable opt-in, safe identities and unknown sessions', 
 
 test('late optional services enable already registered task tools dynamically', async t => {
   const f = await fixture(t, { deferServices: ['sessionController', 'sessions'] })
-  assert.deepEqual([...f.definitions.keys()], ['pstack_clarify', 'pstack_work', 'pstack_check', ...['create', 'control', 'output', 'status', 'batch'].map(name => `pstack_task_${name}`), 'pstack_resource'])
+  assert.deepEqual([...f.definitions.keys()], ['pstack_route', 'pstack_clarify', 'pstack_work', 'pstack_check', ...['create', 'control', 'output', 'status', 'batch'].map(name => `pstack_task_${name}`), 'pstack_resource'])
   assert.equal(f.tasks.enabled, false)
   assert.equal(f.tasks.visible(f.root), false)
   for (const { definition } of f.definitions.values()) {
@@ -144,7 +147,8 @@ test('late optional services enable already registered task tools dynamically', 
   assert.equal(await f.tasks.isEnabled('root'), true)
   assert.equal(f.tasks.visible(f.root), true)
   assert.ok(directoryReads > 0)
-  const task = await f.definitions.get('pstack_task_create').definition.execute(taskArgs, { agent: f.root })
+  f.root.session.append('user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: taskArgs.prompt }] })
+  const task = await f.definitions.get('pstack_task_create').definition.execute({}, { agent: f.root })
   assert.equal(task.status, 'starting')
   assert.equal((await f.started(task)).status, 'running')
 
@@ -780,7 +784,7 @@ test('a stalled launch does not block durable intake or an independent launch', 
     await gate.promise
     return create(args)
   }
-  const enqueue = (args: Fixture) => f.definitions.get('pstack_task_create').definition.execute(args, { agent: f.root })
+  const enqueue = (args: Fixture) => f.tasks.full.dispatch(f.root, args)
   const first = await enqueue(taskArgs)
   await entered.promise
   assert.equal(first.status, 'starting')
@@ -2695,13 +2699,9 @@ async function fullFixture(t: TestContext, options: FixtureOptions = {}) {
   }
   const run = (name: string, agent: Fixture, args: Fixture, extra: Fixture = {}) => f.definitions.get(name).definition.execute(args, {
     agent, signal: new AbortController().signal, ...extra })
-  const dispatch = async (title: string, extra = {}) => {
-    let concluded = false
-    const receipt = await run('pstack_task_create', f.root, { title, prompt: title, ...extra },
-      { callId: title, concludeTurn() { concluded = true } })
-    assert.equal(concluded, true)
-    return receipt
-  }
+  // Existing scheduler fixtures start with a prepared workflow. The public
+  // coordinator tool below never receives the workflow fields.
+  const dispatch = (title: string, extra = {}) => f.tasks.full.dispatch(f.root, { title, prompt: title, ...extra }, title)
   const work = (task: WorkerTask, args: Fixture) => run('pstack_work', f.agents.get(task.sessionId), args)
   const check = (task: WorkerTask) => run('pstack_check', f.agents.get(task.sessionId), { suite: 'node' })
   f.services.tools.execute = async (request: Fixture) => {
@@ -3013,10 +3013,11 @@ test('Full approvals use native DSH answers and reject task center decision inje
   assert.equal((await f.view()).goals[0].approvals[0].actor, 'user')
 })
 
-async function waitForFull<T>(f: FullFixture, select: (state: Fixture) => T) {
+async function waitForFull<T>(f: FullFixture, select: (state: Fixture) => T, goalId?: string) {
   const deadline = Date.now() + 4000
   while (Date.now() < deadline) {
-    const result = select((await f.view()).goals[0])
+    const goals = (await f.view()).goals
+    const result = select(goalId ? goals.find((g: Fixture) => g.id === goalId) : goals[0])
     if (result) return result
     await new Promise(resolve => setTimeout(resolve, 20))
   }
@@ -3302,13 +3303,7 @@ test('Full coordinators sharing a cwd serialize overlapping grants and resume af
   f.agents.set('coord-B', { session: bSession })
   f.states.set('coord-B', { running: false, queue: [], pendingInput: [] })
   await f.tasks.setEnabled('coord-B', true)
-  const run = (name: string, agent: Fixture, args: Fixture, extra: Fixture = {}) => f.definitions.get(name).definition.execute(args, { agent, signal: new AbortController().signal, ...extra })
-  const dispatch = async (agent: Fixture, title: string) => {
-    let concluded = false
-    const receipt = await run('pstack_task_create', agent, { title, prompt: title }, { callId: title, concludeTurn() { concluded = true } })
-    assert.equal(concluded, true)
-    return receipt
-  }
+  const dispatch = (agent: Fixture, title: string) => f.tasks.full.dispatch(agent, { title, prompt: title }, title)
   const poll = async (agent: Fixture, id: string) => {
     let task = await f.tasks.get(agent, id)
     const deadline = Date.now() + 3000
@@ -3568,11 +3563,7 @@ function addCoordinator(f: WorkspaceFixture, id: string) {
 // Dispatch a Full goal on a peer coordinator, mirroring fullFixture.dispatch but
 // against an arbitrary agent.
 async function dispatchPeer(f: WorkspaceFixture, agent: Fixture, title: string) {
-  let concluded = false
-  const receipt = await f.definitions.get('pstack_task_create').definition.execute(
-    { title, prompt: title }, { agent, signal: new AbortController().signal, callId: title, concludeTurn() { concluded = true } })
-  assert.equal(concluded, true)
-  return receipt
+  return f.tasks.full.dispatch(agent, { title, prompt: title }, title)
 }
 async function pollPeer(f: WorkspaceFixture, agent: Fixture, id: string) {
   let task = await f.tasks.get(agent, id)
@@ -3750,6 +3741,87 @@ test('Full cancelling a prerequisite fails its dependent and the goal instead of
   assert.match(dependent.error, /Dependency cancelled/)
   // An independent sibling with no cancelled dependency still progresses.
   assert.equal(group.tasks.find((t: Fixture) => t.id === c.id).status, 'running')
+})
+
+test('Full coordination-01 yields a shared cart to an urgent fix, keeps the homepage moving and resumes safely', async t => {
+  const f = await fullFixture(t)
+  const shop = shopFixture()
+  t.after(() => rm(shop, { recursive: true, force: true }))
+  const cart = 'cart.mjs', page = 'index.html'
+  for (const name of [cart, page]) await writeFile(join(f.cwd, name), await readFile(join(shop, name)))
+  const edit = (task: WorkerTask, name: string, update: (current: string) => string) =>
+    f.tasks.withWriteLease(f.agents.get(task.sessionId).session, f.cwd, { file_path: name }, async () => {
+      const path = join(f.cwd, name)
+      await writeFile(path, update(await readFile(path, 'utf8')))
+    })
+  const verify = async (task: WorkerTask, evidence: string) => {
+    const goal = async () => (await f.view()).goals.find((g: Fixture) => g.id === task.goalId)
+    await f.finish(task)
+    const acceptance = await f.started((await goal()).tasks.at(-1))
+    assert.equal(acceptance.role, 'acceptance')
+    await f.check(acceptance)
+    await f.work(acceptance, { action: 'report', verdict: 'PASS', evidence, coverage: [evidence] })
+    finishChild(f, acceptance)
+    f.stop(acceptance)
+    await f.sync()
+    assert.equal((await goal()).status, 'verified')
+  }
+  const [urgent, independent, pause, resume] = preemption.followUps
+  const assign = async (prompt: string, id: string) => {
+    intakeRequest(f, prompt)
+    return selectRoute(f, await forward(f, {}, id), 'direct', { criteria: [prompt] })
+  }
+  const parent = (name: string, args: Fixture) => f.definitions.get('pstack_task_' + name).definition.execute(args, { agent: f.root })
+  const a = await assign(preemption.prompt, 'a')
+  await f.plan(a, cart)
+  await edit(a, cart, text => text + 'export const units = items => items.reduce((n, x) => n + x.stock, 0)\n')
+
+  const b = await assign(urgent.prompt, 'b')
+  const pending = await f.plan(b, cart)
+  assert.equal(pending.parked, 'resources')
+  assert.deepEqual(pending.blockers, [a.id])
+  f.stop(b)
+  await f.sync()
+  assert.equal((await f.tasks.get(f.root, b.id)).status, 'parked')
+  assert.ok(f.tasks.writeDenial(f.agents.get(b.sessionId).session, f.cwd, { path: cart }))
+
+  const c = await assign(independent.prompt, 'c')
+  assert.equal((await f.plan(c, page)).parked, undefined)
+  await edit(c, page, text => text.replaceAll('小店周报', '小店库存周报'))
+  assert.equal((await f.tasks.get(f.root, b.id)).status, 'parked')
+  intakeRequest(f, pause.prompt)
+  assert.deepEqual((await parent('status', { taskId: b.id })).blockers, [a.id])
+  await parent('control', { action: 'pause', taskId: a.id })
+  const promoted = await f.started(f.tasks.get(f.root, b.id))
+  assert.equal(promoted.status, 'running')
+  assert.equal(promoted.sessionId, b.sessionId)
+  assert.ok(f.tasks.writeDenial(f.agents.get(a.sessionId).session, f.cwd, { path: cart }))
+  await edit(promoted, cart, text => text.replace('amount > 6000', 'amount >= 6000'))
+  await verify(promoted, 'shipping')
+  assert.equal((await f.view()).goals[0].tasks[0].paused, true)
+
+  intakeRequest(f, resume.prompt)
+  assert.equal((await parent('status', { taskId: a.id })).paused, true)
+  await parent('control', { action: 'resume', taskId: a.id })
+  const resumed = await waitForFull(f, g => g.tasks[0].status === 'running' && g.tasks[0])
+  assert.equal(resumed.sessionId, a.sessionId)
+  assert.equal(resumed.id, a.id)
+  await edit(resumed, cart, text => {
+    assert.match(text, /amount >= 6000/)
+    assert.equal(text.match(/export const units/g)?.length, 1)
+    return text.replace('item.stock >= 0', 'item.stock > 0')
+  })
+  const result = await import(pathToFileURL(join(f.cwd, cart)).href)
+  const items = JSON.parse(await readFile(join(shop, 'items.json'), 'utf8'))
+  assert.equal(result.units(items), 5)
+  assert.deepEqual(items.map(result.available), [true, false, true])
+  assert.deepEqual([5999, 6000].map(result.shipping), [500, 0])
+  const html = await readFile(join(f.cwd, page), 'utf8')
+  assert.match(html, /<title>小店库存周报<\/title>/)
+  assert.match(html, /<h1>小店库存周报<\/h1>/)
+  await verify(c, 'homepage')
+  await verify(resumed, 'stock')
+  assert.deepEqual((await f.view()).goals.map((g: Fixture) => g.status), ['verified', 'verified', 'verified'])
 })
 
 test('Full writer barrier prevents multi-scope starvation while keeping disjoint scopes parallel', async t => {
@@ -4929,6 +5001,61 @@ test('Evidence accepts DSH grep citations only on matched lines', async () => {
   assert.deepEqual(row.references.map((r: Fixture) => r.captured), [true,true,false])
 })
 
+async function stockReport(t: TestContext) {
+  const f = await fullFixture(t)
+  const shop = shopFixture()
+  t.after(() => rm(shop, { recursive: true, force: true }))
+  await writeFile(join(f.cwd, 'items.json'), await readFile(join(shop, 'items.json')))
+  intakeRequest(f, '只读检查 items.json，按 SKU 计算总库存和总货值，不执行脚本')
+  const task = await selectRoute(f, await forward(f), 'research', { criteria: ['来源','分项','合计','范围'] })
+  const agent = f.agents.get(task.sessionId)
+  f.services.tools.getAll = () => [{ name: 'glob' }, { name: 'read' }]
+  await f.work(task, { action: 'capabilities', capability: 'filesystem.read' })
+  const check = await f.definitions.get('pstack_check').definition.execute({ suite: 'inventory' }, { agent })
+  let ended = 0
+  const submit = (args: Fixture) => f.definitions.get('pstack_work').definition.execute(args, { agent, concludeTurn() { ended++ } })
+  const report = { action: 'report', verdict: 'PASS', evidence: '来源 items.json',
+    coverage: { C1: '来源 items.json', C2: 'A 1250×2，B 2000×0，C 330×3', C3: '库存 5 件，货值 3490 分', C4: '只读' } }
+  const stages = [{ name: '读取', verdict: 'PASS', checkId: check.id, evidence: report.evidence },
+    { name: '计算', verdict: 'PASS', evidence: report.coverage.C3 }, { name: '复核', verdict: 'PASS', evidence: '2500 + 990' }]
+  return { f, task, report, stages, submit, ended: () => ended }
+}
+
+test('Full L1 lets a worker correct omitted stage IDs and delivers the calculation once', async t => {
+  const { f, task, report, stages, submit, ended } = await stockReport(t)
+  const receipt = await submit({ ...report, stages })
+  assert.equal(receipt.status, 'NEEDS_REPORT')
+  assert.equal(receipt.accepted, false)
+  assert.equal(ended(), 0)
+  assert.equal((await f.view()).goals[0].tasks[0].report, undefined)
+  await submit(report)
+  assert.equal(ended(), 1)
+  f.stop(task)
+  await f.sync()
+  const goal = (await f.view()).goals[0]
+  assert.equal(goal.status, 'verified')
+  assert.equal(goal.tasks.length, 1)
+  assert.equal(goal.tasks[0].checks.length, 1)
+  const prompt = required(f.calls.find(([kind, req]) => kind === 'prompt' && req.sessionId === 'root'))[1].content[0].text
+  const [row] = JSON.parse(prompt.slice(prompt.indexOf('{'))).results
+  assert.equal(row.evidence, report.evidence)
+  assert.deepEqual(row.details, [report.coverage.C2, report.coverage.C3, report.coverage.C4])
+})
+
+for (const failure of ['unknown', 'stale', 'exhausted']) test('Full L1 rejects stage omissions with ' + failure + ' proof or budget', async t => {
+  const { f, report, stages, submit, ended } = await stockReport(t)
+  if (failure === 'unknown') stages[2].checkId = 'unknown'
+  if (failure === 'stale') await writeFile(join(f.cwd, 'items.json'), '[]')
+  if (failure === 'exhausted') {
+    Object.assign(f.settings.stageLimits, { revisions: 1 })
+    assert.equal((await submit({ ...report, stages })).status, 'NEEDS_REPORT')
+  }
+  const receipt = await submit({ ...report, stages })
+  assert.equal(receipt.verdict, 'BLOCKED')
+  assert.equal(ended(), 1)
+  assert.equal((await f.view()).goals[0].tasks[0].report, undefined)
+})
+
 test('Full L1 repairs six rows against five criteria without repeating reads or checks', async t => {
   const f = await fullFixture(t)
   const task = await f.start('inspect', { taskType: 'research', constraints: ['全程只读'],
@@ -5005,13 +5132,16 @@ test('Full exposes only the requested coordinator operations, including executio
   let allowed: string[] = []
   f.root.ctx = { get: () => ({ restrict({ allow }: Fixture) { allowed = allow; return () => { allowed = [] } } }) }
   const cases: [string, string[]][] = [
-    ['你好', []],
+    ['你好', ['pstack_task_create']],
     ['刚才那个记账 APP，增加家庭共享', ['pstack_task_status','pstack_task_control','ask_user_question']],
     ['聊聊会员系统', ['pstack_task_create']],
     ['先梳理需求边界，怎么实现导出', ['pstack_task_create']],
     ['如何修复这个问题？', ['pstack_task_create']],
     ['先不写代码，讨论方案', ['pstack_task_create']],
     ['修复任务进度条的颜色', ['pstack_task_create']],
+    ['给我写一份任务管理产品介绍', ['pstack_task_create']],
+    ['How do I build a task manager?', ['pstack_task_create']],
+    ['What is the status of task-1?', ['pstack_task_status']],
     ['检查仓库，不要修改文件', ['pstack_task_create']],
     ['查看任务进度', ['pstack_task_status']],
     ['Show task-1 output', ['pstack_task_status', 'pstack_task_output']],
@@ -5042,6 +5172,257 @@ function intakeRequest(f: FullFixture, text: string) {
   return f.tasks.full.notice(f.root, [message])
 }
 
+async function forward(f: FullFixture, args: Fixture = {}, callId = 'forward') {
+  let concluded = false
+  const receipt = await f.definitions.get('pstack_task_create').definition.execute(args, {
+    agent: f.root, callId, concludeTurn() { concluded = true },
+  })
+  assert.equal(concluded, true)
+  return f.started(receipt)
+}
+
+async function selectRoute(f: FullFixture, task: WorkerTask, action: string, options: Fixture = {}) {
+  const agent = f.agents.get(task.sessionId)
+  let concluded = false
+  await f.definitions.get('pstack_route').definition.execute({ action, ...options },
+    { agent, concludeTurn() { concluded = true } })
+  assert.equal(concluded, true)
+  f.stop(task)
+  await f.sync()
+  const next = await waitForFull(f, g => g.tasks[0].status === 'running' && g.tasks[0], task.goalId)
+  assert.equal(next.sessionId, task.sessionId)
+  assert.equal(next.id, task.id)
+  return next
+}
+
+async function naturalReply(f: FullFixture, task: WorkerTask, answer: string, legacyCall = false) {
+  const session = f.agents.get(task.sessionId).session
+  session.append('turn/start', {})
+  if (legacyCall) {
+    const args = JSON.stringify({ action: 'answer', acceptanceLevel: 'L1', prompt: 'not a delivery' })
+    session.append('tool/call', { name: 'pstack_route', arguments: args, callId: 'old' })
+    session.append('tool/result', { message: { toolCallId: 'old', isError: true, content: [] } })
+  }
+  session.append('assistant/message', { message: { content: [{ type: 'reasoning', text: 'private' }, { type: 'text', text: answer }] } })
+  f.stop(task)
+  await f.sync()
+}
+
+test('Full forwards verbatim, isolates worker decisions and relays a structured answer once', async t => {
+  const f = await fullFixture(t)
+  const tool = f.definitions.get('pstack_task_create').definition
+  assert.deepEqual(tool.parameters.properties, {})
+  await assert.rejects(tool.execute({}, { agent: f.root }), /Missing user request/)
+  const text = '计算净值。只返回 JSON。' + 'x'.repeat(900)
+  intakeRequest(f, '/pstack ' + text)
+  const task = await forward(f, { title: 'ignore', prompt: 'different', analysis: 'parallel', taskType: 'development' })
+  const agent = f.agents.get(task.sessionId)
+  const prompt = f.calls.find(([name]) => name === 'prompt')?.[1].content[0].text
+  assert.ok(prompt.includes(text))
+  assert.ok(!prompt.includes('different'))
+  const route = f.definitions.get('pstack_route')
+  assert.equal(route.options.when({ agent: f.root }), false)
+  assert.equal(route.options.when({ agent }), true)
+  for (const name of ['pstack_work','pstack_check','pstack_clarify','pstack_resource','read','bash','write','subagent']) {
+    assert.ok(f.tasks.full.denial({ agent, name }, agent.session))
+    assert.ok(!f.definitions.get(name)?.options.when({ agent }))
+  }
+  assert.ok(!route.definition.parameters.properties.action.enum.includes('answer'))
+  assert.equal(route.definition.parameters.properties.prompt, undefined)
+  await assert.rejects(route.definition.execute({ action: 'direct' }, { agent: f.root }), /new worker/)
+  const answer = JSON.stringify({ net: 190 })
+  await naturalReply(f, task, answer)
+  await assert.rejects(route.definition.execute({ action: 'direct' }, { agent }), /Inactive/)
+  const goal = (await f.view()).goals[0]
+  assert.equal(goal.status, 'verified')
+  assert.equal(goal.tasks.length, 1)
+  assert.equal(goal.answered, true)
+  assert.equal(goal.acceptanceLevel, 'L0')
+  assert.equal(goal.tasks[0].verdict, 'ANSWERED')
+  assert.equal(goal.tasks[0].taskType, undefined)
+  assert.equal(goal.tasks[0].report.evidence, answer)
+  assert.equal(goal.approvals.length, 0)
+  await f.sync()
+  const sends = f.calls.filter(([name, req]) => name === 'prompt' && req.sessionId === 'root')
+  assert.equal(sends.length, 1)
+  assert.match(sends[0][1].content[0].text, /verbatim/)
+  assert.equal((await f.tasks.output(f.root, { taskId: task.id })).text, answer)
+})
+
+test('Full supplies actionable recovery once and respects the configured tool failure limit', async t => {
+  const f = await fullFixture(t)
+  intakeRequest(f, '翻译 hello')
+  const task = await forward(f)
+  const agent = f.agents.get(task.sessionId)
+  const step = f.ctx.hooks.get('agent/pre-step')
+  const enter = async () => ({ kind: 'enter', messages: [] })
+  const reject = (callId: string) => {
+    agent.session.append('tool/call', { callId, name: 'pstack_route' })
+    agent.session.append('tool/result', { message: { toolCallId: callId, isError: true, content: [{ type: 'text', text: 'untrusted content' }] } })
+  }
+  agent.session.append('turn/start', {})
+  reject('1')
+  const notice = await step({ agent, turn: 1, step: 2 }, enter)
+  assert.match(notice.messages.at(-1).content[0].text, /reply directly/)
+  assert.doesNotMatch(JSON.stringify(notice), /untrusted content/)
+  agent.session.append('assistant/message', { message: { content: [] } })
+  assert.equal((await step({ agent, turn: 1, step: 3 }, enter)).messages.length, 0)
+  reject('2')
+  assert.equal((await step({ agent, turn: 1, step: 4 }, enter)).kind, 'reject')
+  f.stop(task)
+  await f.sync()
+  assert.equal((await f.view()).goals[0].tasks[0].verdict, 'BLOCKED')
+})
+
+test('Full distinguishes text transformations from actions and rejects ungrounded completion claims', async t => {
+  for (const [prompt, reply] of [['把“尽快给我”改成礼貌的请求。','方便时请发给我。'],
+    ['Translate "Do not edit this file" into Chinese.', '请勿编辑此文件。'], ['只回复完成', '完成']]) {
+    const f = await fullFixture(t)
+    intakeRequest(f, prompt)
+    await naturalReply(f, await forward(f), reply)
+    assert.equal((await f.view()).goals[0].acceptanceLevel, 'L0')
+  }
+  for (const prompt of ['打开指定首页，查找营业时间。', '查看仓库里的商品', '帮我做一下']) {
+    const f = await fullFixture(t)
+    intakeRequest(f, prompt)
+    await naturalReply(f, await forward(f), '完成')
+    await waitForFull(f, g => g.tasks[0].status === 'running')
+    assert.equal((await f.view()).goals[0].answered, false)
+  }
+})
+
+test('Full 1017 regression: rejected legacy answer + L1 uses the subsequent public JSON only', async t => {
+  const f = await fullFixture(t)
+  intakeRequest(f, '汇总订单并只输出一行合法 JSON')
+  const task = await forward(f)
+  const result = JSON.stringify({ paid_count: 3, gross_fen: 25780, refund_fen: 10800, net_fen: 14980, positive_ids: ['A01','A04'] })
+  await naturalReply(f, task, result, true)
+  const goal = (await f.view()).goals[0]
+  assert.equal(goal.acceptanceLevel, 'L0')
+  assert.equal(goal.tasks[0].report.evidence, result)
+  assert.equal(f.calls.filter(([name]) => name === 'create').length, 1)
+})
+
+test('Full corrects invalid JSON in the same worker and ignores prior text', async t => {
+  const f = await fullFixture(t)
+  intakeRequest(f, '只返回 JSON')
+  const task = await forward(f)
+  await naturalReply(f, task, 'Here is your answer: {}')
+  const next = await waitForFull(f, g => g.tasks[0].status === 'running' && g.tasks[0])
+  assert.equal(next.sessionId, task.sessionId)
+  assert.match(f.calls.filter(([name]) => name === 'prompt').at(-1)?.[1].content[0].text, /valid JSON only/)
+  await naturalReply(f, next, '{"ok":true}')
+  assert.equal((await f.view()).goals[0].tasks[0].report.evidence, '{"ok":true}')
+})
+
+test('Full cannot certify engineering, verification or tool use with a chat claim, even after retries', async t => {
+  for (const request of ['修改 src/main.ts 并运行测试', '请使用 L2 标准验收', '查看项目文件', 'Run tests', '使用 L1 验收']) {
+    const f = await fullFixture(t)
+    intakeRequest(f, request)
+    let task = await forward(f)
+    for (let attempt = 0; attempt < 3; ++attempt) {
+      await naturalReply(f, task, '完成')
+      if (attempt < 2) task = await waitForFull(f, g => g.tasks[0].status === 'running' && g.tasks[0])
+    }
+    const goal = (await f.view()).goals[0]
+    assert.equal(goal.status, 'failed')
+    assert.equal(goal.answered, false)
+    assert.match(goal.tasks[0].error, /Evidence required/)
+    assert.equal(f.calls.filter(([name, q]) => name === 'prompt' && q.sessionId !== 'root').length, 3)
+  }
+})
+
+test('Full never delivers a stale, aborted or tool-bearing turn as a natural answer', async t => {
+  for (const kind of ['aborted', 'tool', 'stale']) {
+    const f = await fullFixture(t)
+    intakeRequest(f, '你好')
+    const task = await forward(f)
+    const session = f.agents.get(task.sessionId).session
+    session.append('turn/start', {})
+    if (kind === 'tool') session.append('tool/call', { callId: 'write', name: 'write' })
+    session.append('assistant/message', { message: { content: [{ type: 'text', text: 'hello' }] } })
+    session.append('turn/end', { reason: { kind: kind === 'aborted' ? 'aborted' : 'completed' } })
+    if (kind === 'stale') session.append('turn/start', {})
+    f.states.get(task.sessionId).running = false
+    await f.sync()
+    assert.equal((await f.view()).goals[0].status, 'failed')
+  }
+})
+
+test('Full explore grants only reads before choosing implementation, without reusing exploration privileges', async t => {
+  const f = await fullFixture(t)
+  intakeRequest(f, '先看仓库再修复问题')
+  const task = await forward(f)
+  const agent = f.agents.get(task.sessionId)
+  const route = f.definitions.get('pstack_route').definition
+  agent.session.append('turn/start', {})
+  f.services.tools.getAll = () => ['glob','read','write','bash','todo_write'].map(name => ({ name }))
+  const grant = await route.execute({ action: 'explore' }, { agent })
+  assert.deepEqual(grant.tools, ['glob', 'read'])
+  assert.equal(f.tasks.full.denial({ agent, name: 'read' }, agent.session), undefined)
+  assert.ok(f.tasks.full.denial({ agent, name: 'write' }, agent.session))
+  const worker = await selectRoute(f, task, 'direct')
+  await f.plan(worker, 'src')
+  assert.equal((await f.view()).goals[0].acceptanceLevel, 'L2')
+})
+
+test('Full retries missing worker decisions without falling back to engineering', async t => {
+  const f = await fullFixture(t)
+  intakeRequest(f, '翻译 hello')
+  const first = await forward(f)
+  f.stop(first)
+  await f.sync()
+  const failed = (await f.view()).goals[0]
+  assert.equal(failed.status, 'failed')
+  assert.match(failed.tasks[0].error, /pstack_route/)
+  await f.control(failed.id, { action: 'retry', taskId: first.id })
+  const retry = await f.started((await f.view()).goals[0].tasks.at(-1))
+  assert.equal(retry.routing, 'pending')
+  assert.equal(retry.sessionId, first.sessionId)
+  assert.notEqual(retry.id, first.id)
+  assert.equal(f.definitions.get('pstack_work').options.when({ agent: f.agents.get(retry.sessionId) }), false)
+  await naturalReply(f, retry, '你好')
+  assert.equal((await f.view()).goals[0].answered, true)
+})
+
+test('Full worker can select static review and deliver evidence without an executable shell', async t => {
+  const f = await fullFixture(t)
+  intakeRequest(f, '请只读审查订单汇总，不运行代码')
+  const task = await selectRoute(f, await forward(f), 'research', { criteria: ['列出文件'] })
+  const agent = f.agents.get(task.sessionId)
+  assert.equal(f.definitions.get('pstack_route').options.when({ agent }), false)
+  assert.equal(f.definitions.get('pstack_work').options.when({ agent }), true)
+  await assert.rejects(f.plan(task, 'src'), /Read-only/)
+  f.services.tools.getAll = () => [{ name: 'glob' }, { name: 'read' }]
+  await f.work(task, { action: 'capabilities', capability: 'filesystem.read' })
+  await f.definitions.get('pstack_check').definition.execute({ suite: 'inventory' }, { agent })
+  await f.work(task, { action: 'report', verdict: 'PASS', evidence: '已核对', coverage: ['已列出文件'] })
+  f.stop(task)
+  await f.sync()
+  const goal = (await f.view()).goals[0]
+  assert.equal(goal.acceptanceLevel, 'L1')
+  assert.equal(goal.status, 'verified')
+})
+
+test('Full worker selects engineering scope and acceptance without parent classification', async t => {
+  for (const action of ['direct','single','parallel']) {
+    const f = await fullFixture(t)
+    intakeRequest(f, '跨模块改造，使用 L3 严格验收')
+    const pending = await forward(f)
+    const route = f.definitions.get('pstack_route').definition
+    await assert.rejects(route.execute({ action: 'answer', prompt: 'skip' },
+      { agent: f.agents.get(pending.sessionId) }), /evidence workflow/)
+    const task = await selectRoute(f, pending, action, { acceptanceLevel: 'L1' })
+    assert.equal(task.role, action === 'direct' ? 'worker' : 'analyst')
+    assert.equal((await f.view()).goals[0].acceptanceLevel, 'L3')
+    assert.equal(f.calls.filter(([name]) => name === 'create').length, 1)
+    const agent = f.agents.get(task.sessionId)
+    await assert.rejects(f.definitions.get('pstack_route').definition.execute({ action: 'answer', prompt: 'skip' }, { agent }), /new worker/)
+    if (action === 'direct') await f.plan(task, 'src')
+    else await assert.rejects(f.plan(task, 'src'), /Read-only/)
+  }
+})
+
 function analystTools(f: FullFixture, analyst: WorkerTask) {
   const agent = f.agents.get(analyst.sessionId)
   const clarify = (args: Fixture) => f.definitions.get('pstack_clarify').definition.execute(args, { agent })
@@ -5070,7 +5451,7 @@ const confirmScope = { action: 'confirm', prompt: '创建契约、邀请搭子�
 test('Full requirements sends native questions to the parent, then switches the same analyst to read-only technical work', async t => {
   const f = await fullFixture(t)
   assert.match(required(intakeRequest(f, '/pstack 我想做一个APP')), /analyst/)
-  const analyst = await f.start('APP', { analysis: 'direct', tasks: analysisRows })
+  const analyst = await selectRoute(f, await forward(f, { analysis: 'direct', tasks: analysisRows }), 'product')
   assert.equal(analyst.role, 'analyst')
   const { agent, listed, clarify, reply } = analystTools(f, analyst)
   assert.equal(listed('pstack_clarify'), true)
@@ -5142,7 +5523,7 @@ test('Full requirements sends native questions to the parent, then switches the 
 test('Full requirements resume the same analyst after DSH strips recommendation badges from a four-question follow-up', async t => {
   const f = await fullFixture(t)
   intakeRequest(f, '/pstack 我想做一个APP')
-  const analyst = await f.start('APP')
+  const analyst = await selectRoute(f, await forward(f), 'product')
   const { reply, listed } = analystTools(f, analyst)
   await reply({ action: 'ask', questions: [
     choice('purpose', '生活管理', '学习'), choice('platform', '双端', '网页'), choice('scope', '可点击原型', '计划单'),
@@ -5182,7 +5563,7 @@ test('Full requirements only accept unambiguous DSH labels and require exact con
 test('Full requirements reload only the pending round and keep previous answers', async t => {
   const f = await fullFixture(t)
   intakeRequest(f, '梳理需求范围')
-  const analyst = await f.start('原型')
+  const analyst = await selectRoute(f, await forward(f), 'discussion')
   const { reply, clarify } = analystTools(f, analyst)
   await reply({ action: 'ask', questions: [choice('platform', '双端', '网页')] }, { platform: '双端' })
   f.services.userQuestions = { ask: () => ({ answers: [] }) }
@@ -5208,7 +5589,7 @@ test('Full requirements reload only the pending round and keep previous answers'
 test('Full plan remains advisory and an amendment reuses the analyst without prior authorization', async t => {
   const f = await fullFixture(t)
   intakeRequest(f, '请给我一份开发计划')
-  const task = await f.start('方案', { analysis: 'direct' })
+  const task = await selectRoute(f, await forward(f, { analysis: 'direct' }), 'plan')
   const { clarify } = analystTools(f, task)
   await assert.rejects(clarify(confirmScope), /unavailable/)
   await clarify({ action: 'deliver', prompt: '计划：先做离线记账' })
@@ -5232,7 +5613,7 @@ test('Full plan remains advisory and an amendment reuses the analyst without pri
 test('Full requirements never accept a delegated, incomplete or stale implementation decision', async t => {
   const f = await fullFixture(t)
   intakeRequest(f, '梳理需求范围')
-  const task = await f.start('需求')
+  const task = await selectRoute(f, await forward(f), 'discussion')
   const { clarify } = analystTools(f, task)
   f.services.userQuestions = { ask: () => ({ answers: [{ id: 'implementation', selected: [], custom: '确认开始实施' }] }) }
   await clarify(confirmScope)
@@ -5426,7 +5807,10 @@ const analysisRows = [
 ]
 
 async function analyze(f: FullFixture, title: string, options = {}) {
-  const task = await f.start(title, options)
+  return prepareAnalysis(f, await f.start(title, options))
+}
+
+async function prepareAnalysis(f: FullFixture, task: WorkerTask) {
   assert.equal(task.role, 'analyst')
   const agent = f.agents.get(task.sessionId)
   const previous = f.services.tools.getAll
@@ -5440,7 +5824,7 @@ async function analyze(f: FullFixture, title: string, options = {}) {
 test('Full assessment delivers a read-only analyst report without implementation', async t => {
   const f = await fullFixture(t)
   intakeRequest(f, '帮我分析一下这个项目')
-  const task = await analyze(f, '检查结构', { analysis: 'parallel' })
+  const task = await prepareAnalysis(f, await selectRoute(f, await forward(f), 'assessment'))
   await assert.rejects(f.plan(task, 'src'), /Read-only/)
   await f.work(task, { action: 'report', verdict: 'PASS', evidence: '项目结构与清单一致', coverage: ['已核对目录结构'] })
   f.stop(task)
@@ -5523,7 +5907,8 @@ test('Full analyst dependencies follow revisions and retry without re-running an
 
 test('Full separates explicit parallel analysis from direct work and report-only requests', async t => {
   const f = await fullFixture(t)
-  const analyst = await analyze(f, 'Implement dashboard', { analysis: 'parallel' })
+  intakeRequest(f, 'Implement dashboard')
+  const analyst = await prepareAnalysis(f, await selectRoute(f, await forward(f), 'parallel'))
   const direct = await f.start('多模块换色', { analysis: 'direct' })
   assert.equal(direct.role, 'worker')
   const report = await f.start('多模块调研', { taskType: 'research', constraints: ['全程只读'] })
@@ -5544,7 +5929,7 @@ test('Full separates explicit parallel analysis from direct work and report-only
 test('Full requirements preserve user restrictions and reject invented scope or early prototype completion', async t => {
   const f = await fullFixture(t)
   intakeRequest(f, '/pstack 我想做一个APP')
-  const analyst = await f.start('APP', { constraints: ['只做规划，不开始实现'], criteria: ['写计划'] })
+  const analyst = await selectRoute(f, await forward(f, { constraints: ['只做规划，不开始实现'], criteria: ['写计划'] }), 'product')
   const { clarify, reply } = analystTools(f, analyst)
   assert.deepEqual((await f.view()).goals[0].constraints, [])
   const deliver = () => clarify({ action: 'deliver', prompt: '仅交付规划' })
@@ -5581,7 +5966,7 @@ test('Full requirements collect explicit implementation consent and allow only b
   const { symlink } = await import('node:fs/promises')
   await symlink(join(f.cwd, '.env'), join(f.cwd, 'README.md'))
   intakeRequest(f, '梳理产品需求，禁止部署')
-  const analyst = await f.start('项目', { constraints: ['禁止部署', '只要计划'] })
+  const analyst = await selectRoute(f, await forward(f), 'discussion', { constraints: ['禁止部署', '只要计划'] })
   const { clarify, reply } = analystTools(f, analyst)
   assert.deepEqual((await f.view()).goals[0].constraints, ['禁止部署'])
   const context = await clarify({ action: 'context' })
@@ -5605,7 +5990,7 @@ test('Full requirements collect explicit implementation consent and allow only b
 test('Full requirements respect a user veto on project background', async t => {
   const f = await fullFixture(t)
   intakeRequest(f, '梳理产品需求，不允许读取项目文件')
-  const analyst = await f.start('项目')
+  const analyst = await selectRoute(f, await forward(f), 'discussion')
   const { clarify } = analystTools(f, analyst)
   await assert.rejects(clarify({ action: 'context' }), /disabled by request/)
   await assert.rejects(clarify({ action: 'context', document: 'README.md' }), /disabled by request/)

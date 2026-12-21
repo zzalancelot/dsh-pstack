@@ -2735,7 +2735,7 @@ var pstack = (() => {
     ]);
   }
   function isGoal(goal) {
-    if (!isRecord(goal) || typeof goal.id !== "string" || !Number.isSafeInteger(goal.revision) || typeof goal.title !== "string" || typeof goal.status !== "string" || !optionalStrings(goal, ["sessionId", "original", "acceptanceLevel", "productVerdict"]) || goal.acceptanceLevel !== void 0 && goal.acceptanceLevel !== "L1" && goal.acceptanceLevel !== "L2" && goal.acceptanceLevel !== "L3" || !optionalCounts(goal, ["createdAt", "updatedAt"]) || goal.l1Failure !== void 0 && !validFailure(goal.l1Failure) || goal.usage !== void 0 && !validUsage(goal.usage) || !strings(goal.criteria))
+    if (!isRecord(goal) || typeof goal.id !== "string" || !Number.isSafeInteger(goal.revision) || typeof goal.title !== "string" || typeof goal.status !== "string" || !optionalStrings(goal, ["sessionId", "original", "acceptanceLevel", "productVerdict"]) || goal.acceptanceLevel !== void 0 && goal.acceptanceLevel !== "L0" && goal.acceptanceLevel !== "L1" && goal.acceptanceLevel !== "L2" && goal.acceptanceLevel !== "L3" || !optionalCounts(goal, ["createdAt", "updatedAt"]) || goal.l1Failure !== void 0 && !validFailure(goal.l1Failure) || goal.usage !== void 0 && !validUsage(goal.usage) || !strings(goal.criteria))
       return false;
     if (!Array.isArray(goal.approvals) || !goal.approvals.every(
       (approval) => isRecord(approval) && typeof approval.id === "string" && typeof approval.question === "string" && typeof approval.status === "string" && typeof approval.kind === "string" && optionalStrings(approval, ["answer"]) && (approval.dismissed === void 0 || typeof approval.dismissed === "boolean") && (approval.authority === void 0 || approval.authority === "user" || approval.authority === "parent") && strings(approval.taskIds)
@@ -3001,7 +3001,7 @@ var pstack = (() => {
         (g) => h(
           "article",
           { key: g.id, style: { borderTop: "1px solid #8884", marginTop: 10, paddingTop: 8 } },
-          /* @__PURE__ */ React.createElement("strong", null, g.id + " · " + g.title + " · " + (g.acceptanceLevel && !g.advisory ? { L1: "L1 自检与程序校验", L2: "L2 重点验收", L3: "L3 严格验收" }[g.acceptanceLevel] + " · " : "") + (g.advisory && g.status === "verified" ? "方案已交付" : g.status === "verified" && g.productVerdict === "PARTIAL" ? "报告已验收 · 部分完成" : g.status === "verified" && g.productVerdict === "ISSUES" ? "报告已验收 · 发现问题" : goalLabels[g.status] || g.status)),
+          /* @__PURE__ */ React.createElement("strong", null, g.id + " · " + g.title + " · " + (g.acceptanceLevel && !g.advisory ? { L0: "L0 自然交付", L1: "L1 自检与程序校验", L2: "L2 重点验收", L3: "L3 严格验收" }[g.acceptanceLevel] + " · " : "") + (g.answered && g.status === "verified" ? "工作会话已回答" : g.advisory && g.status === "verified" ? "方案已交付" : g.status === "verified" && g.productVerdict === "PARTIAL" ? "报告已验收 · 部分完成" : g.status === "verified" && g.productVerdict === "ISSUES" ? "报告已验收 · 发现问题" : goalLabels[g.status] || g.status)),
           g.sessionId && /* @__PURE__ */ React.createElement("div", { style: S.muted, title: g.sessionId }, workspace?.openSession ? button("打开会话", () => g.sessionId && workspace?.openSession(g.sessionId)) : g.sessionId),
           ...g.approvals.filter((a) => a.status === "pending").map((a) => question(g, a)),
           ...turns(g),

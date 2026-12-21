@@ -66,7 +66,9 @@ async function measure(config, profile) {
     const collaboration = { ...settings, runtime };
     registerCollaboration(ctx, collaboration);
     registerPillTool(ctx);
-    const catalog = () => JSON.stringify([...definitions.values()].filter(({ options }) => options.when({ agent }))
+    const denied = new Set();
+    const visible = (owner) => [...definitions.values()].filter(({ options, definition }) => options.when({ agent: owner }) && (owner === agent || !denied.has(definition.name)));
+    const catalog = (owner = agent) => JSON.stringify(visible(owner)
         .map(({ definition: { name, description, parameters } }) => ({ name, description, parameters })));
     samples[profile + 'Tools'] = catalog();
     if (profile !== 'configured')
@@ -87,8 +89,13 @@ async function measure(config, profile) {
         samples['receipt' + n] = verify.output.render({}, receipt)[0].text;
     }
     const calls = [];
+    services.tools.getAll = (owner = agent) => visible(owner).map(({ definition }) => definition);
+    const scoped = { restrict({ deny = [] }) {
+            deny.forEach(name => denied.add(name));
+            return () => denied.clear();
+        } };
     const child = { session: worker, inject() { },
-        ctx: { get: (name) => name === 'tools' ? { restrict: () => () => { } } : undefined } };
+        ctx: { get: (name) => name === 'tools' ? scoped : undefined } };
     services.sessionController = {
         create: () => { calls.push('create'); return { sessionId: worker.id }; }, resolveAgent: () => ({ agent: child }),
         state: ({ sessionId }) => ({ running: sessionId === worker.id, queue: [], pendingInput: [] }), cancel() { }, wait() { },
@@ -98,13 +105,17 @@ async function measure(config, profile) {
     await tasks.setEnabled('root', true);
     samples.taskModeTools = catalog();
     const start = performance.now();
-    let task = await tasks.full.dispatch(agent, { title: 'Update', prompt: 'Update src/main.js and test it.' }, 'measure');
+    tasks.full.notice(agent, [{ source: { kind: 'user' }, content: [{ type: 'text', text: 'Update src/main.js and test it.' }] }]);
+    let task = await definitions.get('pstack_task_create').definition.execute({}, { agent, callId: 'measure', signal });
     timings.receiptMs = performance.now() - start;
     const deadline = Date.now() + 3000;
     while (task.status === 'starting' && Date.now() < deadline) {
         await delay(10);
         task = await tasks.get(agent, task.id);
     }
+    hooks.get('session/event')(worker, { type: 'turn/start', data: { turn: 1 } });
+    samples.workerIntakeTools = catalog(child);
+    assert.deepEqual(visible(child).map(({ definition }) => definition.name), ['pstack_route']);
     if (calls.join(',') !== 'create,prompt')
         throw new Error('Unexpected worker calls: ' + calls);
     if (task.status !== 'running' || !samples.workerKickoff)

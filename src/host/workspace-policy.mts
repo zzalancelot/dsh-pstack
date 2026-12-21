@@ -1,4 +1,4 @@
-import type { Goal, GoalTask, Task, TaskType, Tree, Role } from './workspace-domain.mjs'
+import type { Level, Goal, GoalTask, Task, TaskType, Tree, Role } from './workspace-domain.mjs'
 import { unfinished } from './workspace-state.mjs'
 
 export interface Spec {
@@ -83,7 +83,7 @@ export function capabilityPlan(goal: Goal, spec: Spec, role: Role) {
 export function workerPolicy(goal: Goal, task: Pick<Task, 'role' | 'parentReadOnly'>) {
   const limits = goal.constraints ?? []
   return {
-    readOnly: task.role === 'analyst' || !!task.parentReadOnly || task.role === 'acceptance' || /(?:全程只读|禁止创建、修改、删除|^read[- ]only\b)/im.test(goal.original) || limits.some(s => /(?:执行|进行|做(?:完整)?)只读检查|禁止创建、修改、删除|^(?:全程|仅限)?只读(?:[：:，。 ]|$)|^read[- ]only(?=[:. ,]|$)/i.test(s)),
+    readOnly: task.role === 'analyst' || !!task.parentReadOnly || task.role === 'acceptance' || /(?:全程只读|(?:禁止|不要|不得)(?:修改|写入|编辑|删除)(?:任何|项目|源)?(?:文件|代码)|只读(?:检查|审查|分析|调研|操作)|禁止创建、修改、删除|^read[- ]only\b)/im.test(goal.original) || limits.some(s => /(?:执行|进行|做(?:完整)?)只读检查|禁止创建、修改、删除|^(?:全程|仅限)?只读(?:[：:，。 ]|$)|^read[- ]only(?=[:. ,]|$)/i.test(s)),
     noDelegation: task.role === 'analyst' || limits.some(s => /^(?:不得|禁止|不要)(?:创建|启动|使用)(?:新的)?子(?:代理|任务|会话)|^no (?:delegation|subagents?)\b/i.test(s)),
     noEscalation: task.role === 'analyst' || /(?:不得|禁止|不要)(?:申请)?(?:提权|沙箱升级)|no (?:privilege |sandbox )?escalation/i.test(goal.original) || limits.some(s => /^(?:不得|禁止|不要)(?:申请)?(?:提权|沙箱升级)|^no (?:privilege |sandbox )?escalation\b/i.test(s)),
   }
@@ -92,4 +92,15 @@ export function workerPolicy(goal: Goal, task: Pick<Task, 'role' | 'parentReadOn
 export function allowsInventory(task: Partial<Task>) {
   return task.taskType === 'research' && !task.shellRequired && !task.requiredCapabilities?.includes('isolatedShell') &&
     (reportOnly(task) || task.reportsOnly)
+}
+
+export function acceptanceFloor(goal: Goal, tasks: Task[]): Level | undefined {
+  const text = [goal.original, goal.title, goal.objective, ...goal.constraints, ...goal.criteria, ...(goal.changes ?? []),
+    ...tasks.flatMap(t => [t.title, t.prompt, ...(t.criteria ?? []), ...t.writeScopes])].join('\n')
+  const sensitive = /(?:^|\/)(?:auth|security|permissions|migrations|crypto)(?:[.\/]|$)/i
+  if (goal.requestedLevel === 'L3' || goal.acceptanceLevel === 'L3' ||
+      tasks.some(t => t.writeScopes.some(p => sensitive.test(p))) ||
+      /\bL3\b|严格验收|强模型验收|高风险|核心重构|重构核心|权限变更|安全审计|数据迁移|生产部署|strict (?:review|acceptance)|high[- ]risk|core refactor|security audit|database migration|production deployment/i.test(text)) return 'L3'
+  if (goal.requestedLevel === 'L2' || /\bL2\b|标准验收|独立(?:验收|评审|验证)|independent (?:review|verification|acceptance)/i.test(text)) return 'L2'
+  return undefined
 }
