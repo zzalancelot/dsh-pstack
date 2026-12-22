@@ -107,7 +107,7 @@ const taskArgs = { title: 'Implement thing', prompt: 'Edit source and test.', wr
 
 test('tools default off, durable opt-in, safe identities and unknown sessions', async t => {
   const f = await fixture(t)
-  assert.equal(f.definitions.size, 10)
+  assert.equal(f.definitions.size, 11)
   for (const { definition, argumentCount } of f.definitions.values()) {
     assert.equal(typeof definition.output.schema.type, 'string')
     assert.equal(argumentCount, 2)
@@ -130,7 +130,7 @@ test('tools default off, durable opt-in, safe identities and unknown sessions', 
 
 test('late optional services enable already registered task tools dynamically', async t => {
   const f = await fixture(t, { deferServices: ['sessionController', 'sessions'] })
-  assert.deepEqual([...f.definitions.keys()], ['pstack_route', 'pstack_clarify', 'pstack_work', 'pstack_check', ...['create', 'control', 'output', 'status', 'batch'].map(name => `pstack_task_${name}`), 'pstack_resource'])
+  assert.deepEqual([...f.definitions.keys()], ['pstack_route', 'pstack_clarify', 'pstack_work', 'pstack_check', ...['parallel', 'create', 'control', 'output', 'status', 'batch'].map(name => `pstack_task_${name}`), 'pstack_resource'])
   assert.equal(f.tasks.enabled, false)
   assert.equal(f.tasks.visible(f.root), false)
   for (const { definition } of f.definitions.values()) {
@@ -5230,6 +5230,9 @@ test('Full exposes only the requested coordinator operations, including executio
   f.root.ctx = { get: () => ({ restrict({ allow }: Fixture) { allowed = allow; return () => { allowed = [] } } }) }
   const cases: [string, string[]][] = [
     ['你好', ['pstack_task_create']],
+    ['并行派两个工作者各自检查一个模块', ['pstack_task_parallel']],
+    ['解释并行执行任务的原理', ['pstack_task_create']],
+    ['不要启动子任务，并行检查目录', []],
     ['刚才那个记账 APP，增加家庭共享', ['pstack_task_status','pstack_task_control','ask_user_question']],
     ['刚才的回答改成三行', ['pstack_task_create']],
     ['你刚才的解释不够清楚。请补充一个反例。', ['pstack_task_create']],
@@ -5254,7 +5257,7 @@ test('Full exposes only the requested coordinator operations, including executio
     full.notice(f.root, [message])
     assert.deepEqual(allowed, expected, text)
     for (const name of ['read', 'glob', 'todo_write', 'pstack_pill', 'bash', 'ask_user_question',
-      'pstack_task_status', 'pstack_task_output', 'pstack_task_create', 'pstack_task_control', 'pstack_task_batch']) {
+      'pstack_task_status', 'pstack_task_output', 'pstack_task_create', 'pstack_task_parallel', 'pstack_task_control', 'pstack_task_batch']) {
       assert.equal(!full.denial({ agent: f.root, name }, session), expected.includes(name), text + name)
       if (name.startsWith('pstack_task_'))
         assert.equal(f.definitions.get(name).options.when({ agent: f.root }), expected.includes(name), text + name)
@@ -6531,4 +6534,92 @@ test('Full does not prompt a worker whose DSH default provider is disabled', asy
   assert.match(task.error, /disabled 已禁用/)
   // The coordinator still receives the failure notification.
   assert.deepEqual(f.calls.filter(([name]) => name === 'prompt').map(([, input]) => input.sessionId), ['root'])
+})
+
+async function coordinated(f: FullFixture) {
+  const message = { source: { kind: 'user' }, content: [{ type: 'text', text: '并发派两个独立任务，另一个等待保存后再竞争写权' }] }
+  f.ctx.hooks.get('agent/inbox/claimed')({ agent: f.root, message })
+  const dispatch = (tasks: Fixture[]) => f.definitions.get('pstack_task_parallel').definition.execute(
+    { tasks }, { agent: f.root, callId: 'parallel' })
+  const job = (id: string) => ({ id, title: id, prompt: 'Perform ' + id, criteria: ['checked'] })
+  await assert.rejects(dispatch([job('a'), { ...job('b'), dependencies: ['future'] }]), /earlier/)
+  await assert.rejects(dispatch([{ ...job('a'), granted: true }]), /Unexpected/)
+  await assert.rejects(dispatch([{ ...job('a'), afterCheckpoint: 'a' }]), /earlier/)
+  assert.equal((await f.view()).goals.length, 0)
+  const receipt = await dispatch([job('a'), { ...job('b'), readOnly: true }, { ...job('c'), afterCheckpoint: 'a' }])
+  const [first, second, waiter] = receipt.tasks
+  const a = await f.started(first), b = await f.started(second)
+  assert.notEqual(a.sessionId, b.sessionId)
+  assert.equal(waiter.status, 'parked')
+  assert.equal(waiter.sessionId, undefined)
+  await assert.rejects(f.plan(b, 'a'), /Read-only/)
+  await assert.rejects(f.work(a, { action: 'checkpoint', hold: true, evidence: 'saved' }), /granted/)
+  await f.plan(a, 'a')
+  await f.work(a, { action: 'checkpoint', hold: true, evidence: 'saved' })
+  assert.ok(f.tasks.writeDenial(f.agents.get(a.sessionId).session, f.cwd, { path: 'a' }))
+  f.stop(a)
+  await f.sync()
+  const c = await f.started(f.tasks.get(f.root, waiter.id))
+  assert.equal((await f.plan(c, 'a')).parked, 'resources')
+  f.stop(c)
+  await f.sync()
+  assert.equal(f.calls.filter(([k, r]) => k === 'prompt' && r.sessionId === 'root').length, 0)
+  const held = await f.tasks.get(f.root, a.id)
+  assert.equal(held.paused, true)
+  assert.deepEqual(held.held, ['a'])
+  assert.deepEqual((await f.tasks.get(f.root, c.id)).blockers, [a.id])
+  f.tasks.full.observeIntake(f.root.session, { type: 'turn/end' })
+  f.ctx.hooks.get('agent/inbox/claimed')({ agent: f.root,
+    message: { source: { kind: 'user' }, content: [{ type: 'text', text: '接着做下一步' }] } })
+  assert.equal(f.tasks.full.phaseAllows(f.root.session, 'control'), true)
+  return { a, b, c, goal: receipt.goalId }
+}
+
+test('Parallel checkpoint survives an idle worker and resumes ahead of its own waiters', async t => {
+  const f = await fullFixture(t)
+  const { a, b, c, goal } = await coordinated(f)
+  await f.control(goal, { action: 'cancel', taskId: b.id })
+  await f.sync()
+  await f.sync()
+  const notices = f.calls.filter(([k, r]) => k === 'prompt' && r.sessionId === 'root')
+  assert.equal(notices.length, 1)
+  assert.match(notices[0]![1].content[0].text, /checkpoint .*unfinished/)
+  await f.control(goal, { action: 'resume', taskId: a.id, prompt: 'finish remaining edits' })
+  const resumed = await f.started(f.tasks.get(f.root, a.id))
+  assert.equal(resumed.sessionId, a.sessionId)
+  assert.equal(resumed.status, 'running')
+  assert.equal((await f.tasks.get(f.root, c.id)).status, 'parked')
+  assert.match(f.calls.findLast(([k, r]) => k === 'prompt' && r.sessionId === a.sessionId)![1].content[0].text, /finish remaining edits/)
+  await f.finish(resumed)
+  assert.equal((await f.started(f.tasks.get(f.root, c.id))).status, 'running')
+})
+
+for (const action of ['cancel','release']) test('Parallel ' + action + ' drops held scopes and wakes the waiter', async t => {
+  const f = await fullFixture(t)
+  const { a, c, goal } = await coordinated(f)
+  await f.control(goal, { action, taskId: a.id })
+  const prior = await f.tasks.get(f.root, a.id)
+  assert.equal(prior.status, action === 'cancel' ? 'cancelled' : 'parked')
+  assert.deepEqual(prior.held, [])
+  assert.ok(prior.timeline.some((row: Fixture) => row.paused && row.held.includes('a')))
+  const next = await f.started(f.tasks.get(f.root, c.id))
+  assert.equal(next.status, 'running')
+  assert.deepEqual(next.held, ['a'])
+})
+
+test('A cancelled checkpoint waiter stays cancelled when its owner exits without saving', async t => {
+  const f = await fullFixture(t)
+  const message = { source: { kind: 'user' }, content: [{ type: 'text', text: '并行派两个工作者' }] }
+  f.ctx.hooks.get('agent/inbox/claimed')({ agent: f.root, message })
+  const owner = { id: 'owner', title: 'owner', prompt: 'Save', criteria: ['saved'] }
+  const waiter = { ...owner, id: 'waiter', afterCheckpoint: owner.id }
+  const result = await f.definitions.get('pstack_task_parallel').definition.execute(
+    { tasks: [owner, waiter] }, { agent: f.root, callId: 'pair' })
+  const task = await f.started(result.tasks[0])
+  await f.control(result.goalId, { action: 'cancel', taskId: result.tasks[1].id })
+  await f.control(result.goalId, { action: 'cancel', taskId: task.id })
+  await f.sync()
+  const last = await f.tasks.get(f.root, result.tasks[1].id)
+  assert.equal(last.status, 'cancelled')
+  assert.equal(last.sessionId, undefined)
 })

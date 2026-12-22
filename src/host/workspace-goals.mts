@@ -1,3 +1,4 @@
+import { parallelPlan } from "./parallel-work.mjs"
 import { applyInterview, discussing, initialRequirements, needsConfirmation } from './requirements.mjs'
 import { parseHandoff, route, type Route } from './analysis-handoff.mjs'
 import type { WorkerInput } from './workspace-services.mjs'
@@ -129,6 +130,29 @@ export function intake(tree: Tree, spec: Intake | undefined, request: string | u
   goal.primaryTaskId = first.id
   record(goal, 'dispatched', tasks.map(t => t.id))
   return { data, goal, tasks }
+}
+
+export function parallelIntake(tree: Tree, input: unknown, request: string | undefined, taskId: string | undefined, callId: string, available: Capabilities) {
+  const original = required(request)
+  const plan = parallelPlan(input)
+  const result = intake(tree, { title: original.slice(0, 80), prompt: original, analysis: 'direct',
+    tasks: plan.map(row => ({ title: row.title, prompt: row.prompt, criteria: row.criteria,
+      taskType: row.readOnly ? 'research' : 'development' })) }, original, taskId, callId, available)
+  result.goal.parallel = true
+  const ids = new Map<string, string>()
+  for (const [index, task] of result.tasks.entries()) {
+    const row = plan[index]!
+    task.parallelId = row.id
+    if (row.readOnly) task.parentReadOnly = true
+    if (row.afterCheckpoint) task.afterCheckpoint = required(ids.get(row.afterCheckpoint))
+    if (row.dependencies.length) task.dependencies = task.plannedDependencies = row.dependencies.map(id => required(ids.get(id)))
+    if (task.afterCheckpoint || task.dependencies?.length) {
+      task.blockers = [...task.dependencies ?? [], ...task.afterCheckpoint ? [task.afterCheckpoint] : []]
+      task.status = 'parked'
+    }
+    ids.set(row.id, task.id)
+  }
+  return result
 }
 
 function configure(data: Workspace, goal: Goal, args: Intake, available: Capabilities) {
@@ -329,7 +353,7 @@ function blockedBy(tree: Tree, task: Task, cwdPeers: Task[] = []) {
     if (!active && !barrier) continue
     if (scopedConflict(task, peer)) blocked.push(peer.id)
   }
-  return blocked
+  return [...new Set(blocked)]
 }
 function reserveAcceptance(tree: Tree, task: GoalTask, cwdPeers: Task[]) {
   task.blockers = blockedBy(tree, task, cwdPeers)
@@ -402,6 +426,7 @@ function expandAnalysis(tree: Tree, goal: Goal, analyst: GoalTask, available: Ca
   for (const spec of specs) {
     const worker = newTask(data, goal, { title: spec.title, prompt: spec.prompt,
       criteria: goal.deliverable === 'clickable-prototype' ? goal.criteria : spec.criteria, requiredCapabilities }, 'worker', available)
+    if (mode === 'parallel') worker.parallelId = spec.id
     ids.set(spec.id, worker.id)
     if (spec.dependencies.length) {
       worker.dependencies = worker.plannedDependencies = spec.dependencies.map(id => required(ids.get(id)))
@@ -412,6 +437,7 @@ function expandAnalysis(tree: Tree, goal: Goal, analyst: GoalTask, available: Ca
   tree.data.tasks.push(...data.tasks)
   tree.data.nextId = data.nextId
   goal.primaryTaskId = required(data.tasks[0]?.id)
+  if (mode === 'parallel') goal.parallel = true
   analyst.expanded = true
   record(goal, 'analysis-complete', { analyst: analyst.id, workers: [...ids.values()] })
   stage(goal, 'developing')
@@ -424,6 +450,16 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
     const group = current(tree, goal)
     for (const approval of goal.approvals) {
       if (approval.status === 'pending' && !group.some(t => unfinished(t) && t.approvalId === approval.id)) approval.status = 'expired'
+    }
+    for (const t of group) {
+      if (!t.afterCheckpoint || t.paused || !unfinished(t)) continue
+      const owner = dependency(tree, t.afterCheckpoint)
+      if (owner.paused && owner.checkpoint) delete t.afterCheckpoint
+      else if (!unfinished(owner)) {
+        t.status = 'failed'
+        t.error = 'Missing prerequisite checkpoint: ' + owner.id
+        delete t.afterCheckpoint
+      }
     }
     // Planned tasks have no session until every prerequisite succeeds.
     // A failed branch must settle too, or terminal notification never runs.
@@ -464,7 +500,7 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
       }
     }
     for (const t of group) {
-      if (t.approvalId || t.paused) continue
+      if (t.approvalId || t.paused || t.afterCheckpoint) continue
       if (t.role === 'acceptance' && ['queued','parked'].includes(t.status)) {
         delete t.park
         reserveAcceptance(tree, t, cwdPeers)
@@ -582,8 +618,8 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
     const deliveryRows = deliverables.map(t => ({ id: t.id, title: t.title, taskType: t.taskType, verdict: t.report?.verdict,
           stages: t.report?.stages, coverage: t.report?.coverage, result: t.result, scopes: t.writeScopes, interfaces: t.interfaces, checks: t.checks }))
     const acceptance = newTask(tree.data, goal, { taskType: reportsOnly ? first.taskType : 'development', title: '整体验收 ' + goal.title,
-      prompt: JSON.stringify(goal.revision > 1 ? {
-        currentAssignments: deliverables.map(t => ({ id: t.id, objective: t.prompt, criteria: t.criteria })),
+      prompt: JSON.stringify(goal.revision > 1 || goal.parallel ? {
+        currentAssignments: deliverables.map(t => ({ id: t.id, objective: t.continuation ? t.prompt + "\nContinuation: " + t.continuation : t.prompt, criteria: t.criteria })),
         deliveries: deliveryRows,
       } : { original: goal.original, objective: goal.objective, deliveries: deliveryRows }) }, 'acceptance', detect())
     // A single line of work can change roles in place. Never pick one
@@ -611,7 +647,7 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
       t.dependencies = list(t.dependencies?.map(id => dependency(tree, id).id))
     }
     if (t.plan && !t.replan && !await grant(tree, t, cwdPeers)) continue
-    if (!t.plan || t.replan) t.phase = 'design'
+    if (!t.plan || t.replan) { t.phase = 'design'; t.blockers = [] }
     delete t.park
     t.status = 'queued'
   }

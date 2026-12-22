@@ -217,7 +217,7 @@ export const collaborationNode = {
 }
 
 function startsWorkspaceTask(data: HostEvent['data']) {
-  if (data.name === 'pstack_task_create' || data.name === 'pstack_task_retry') return true
+  if (data.name === 'pstack_task_parallel' || data.name === 'pstack_task_create' || data.name === 'pstack_task_retry') return true
   if (data.name !== 'pstack_task_control') return false
   try {
     const args: unknown = typeof data.arguments === 'string' ? JSON.parse(data.arguments) : data.arguments

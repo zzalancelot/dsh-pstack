@@ -97,12 +97,13 @@ export function createTaskScheduler({ concurrency, lifecycle, save, locked, tree
         // Peers conflict exactly like a local live task: a granted Full worker
         // blocks overlapping legacy work, and a live legacy peer blocks it too.
         const peerList = peers(tree)
+        const holders = data.tasks.filter(task => task.paused && task.granted && unfinished(task))
         const crossTree = peerList.filter(task => unfinished(task) && (task.goalId ? task.granted : LIVE.has(task.status)))
         const barriers = [...data.tasks, ...peerList].filter(hasScopeBarrier)
         for (const task of data.tasks) {
           if (live.length >= concurrency) break
           if (task.status !== 'queued') continue
-          if (live.some(peer => conflicts(peer, task)) || crossTree.some(peer => conflicts(peer, task))) continue
+          if (holders.some(peer => conflicts(peer, task)) || live.some(peer => conflicts(peer, task)) || crossTree.some(peer => conflicts(peer, task))) continue
           if (!task.goalId && barriers.some(waiter => scopedConflict(waiter, task))) continue
           if (task.goalId && !data.goals?.some(g => g.id === task.goalId && g.revision === task.revision && g.status !== 'cancelled')) continue
           reserved.push(task)

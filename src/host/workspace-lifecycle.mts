@@ -158,6 +158,7 @@ export function createTaskLifecycle({ stageLimits, controller, workspaceRegistry
   const activeWrites = new WeakMap<Task, number>()
 
   function finishCancellation(task: Task) {
+    delete task.checkpoint
     if (task.pauseRequested) {
       // A late prompt must quiesce before Resume can reuse the child.
       if (launches.has(task)) return
@@ -172,6 +173,7 @@ export function createTaskLifecycle({ stageLimits, controller, workspaceRegistry
       task.checks = []
     } else {
       task.status = 'cancelled'
+      delete task.granted
       delete task.paused
     }
     delete task.waitingSince
@@ -452,6 +454,17 @@ export function createTaskLifecycle({ stageLimits, controller, workspaceRegistry
           task.updatedAt = Date.now()
           return
         }
+        if (task.goalId && task.checkpoint) {
+          const end = taskEvents(child, task).findLast(e => e.type === 'turn/end')
+          if (end?.data.reason?.kind !== 'completed' || writing(task) || resourceIssue(task))
+            throw new Error('Checkpoint did not quiesce normally')
+          task.paused = true
+          task.status = 'parked'
+          task.granted = task.checkpoint.hold
+          task.updatedAt = Date.now()
+          record(lookup(tree, task.goalId), 'checkpoint', { taskId: task.id, ...task.checkpoint })
+          return
+        }
         if (task.goalId && task.park) {
           task.phase = task.park
           delete task.park
@@ -499,7 +512,8 @@ export function createTaskLifecycle({ stageLimits, controller, workspaceRegistry
           const report = task.report
           if (!report && task.routing === 'pending') throw new Error('Missing worker decision via pstack_route')
           if (!report || report.verdict === 'BLOCKED') {
-            throw new Error(report?.evidence || 'Missing pstack_work delivery evidence')
+            const stop = taskEvents(child, task).findLast(e => e.type === 'turn/end')?.data.reason?.kind
+            throw new Error(report?.evidence || 'Missing pstack_work delivery evidence' + (stop && stop !== 'completed' ? ' (' + stop + ')' : ''))
           }
           const end = taskEvents(child, task).findLast(e => e.type === 'turn/end')
           if (end?.data?.reason?.kind !== 'completed') throw new Error('Worker did not complete normally')
@@ -542,7 +556,11 @@ export function createTaskLifecycle({ stageLimits, controller, workspaceRegistry
       task.error = message(error)
     }
     task.updatedAt = Date.now()
-    if (TERMINAL.has(task.status)) resources.retire(task)
+    if (TERMINAL.has(task.status)) {
+      delete task.checkpoint
+      if (task.parallelId) delete task.granted
+      resources.retire(task)
+    }
   }
 
   async function observeAll(tree: Tree) {

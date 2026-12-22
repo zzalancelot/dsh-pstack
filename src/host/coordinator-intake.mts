@@ -2,6 +2,8 @@ export const coordinatorNotice = 'FULL COORDINATOR. Delegate once via pstack_tas
 const create = ['pstack_task_create']
 const results = ['pstack_task_status', 'pstack_task_output']
 export const coordinatorPhases: Record<Phase, { tools: string[], notice: string }> = {
+  parallel: { tools: ['pstack_task_parallel'], notice: 'FULL COORDINATOR. Directly map explicitly requested independent jobs to pstack_task_parallel once, one worker per job in submission order. No analyst or nesting. Include exact paths, constraints and criteria. Keep prompts short. Waiting writers use afterCheckpoint with the same holder id. Reserve dependencies for tasks that need completed deliveries. For staged work tell workers to checkpoint with evidence and hold=true when retaining writes. Host records time, scopes and checks. Never solve or poll.' },
+  live: { tools: ['pstack_task_status', 'pstack_task_control', 'pstack_task_parallel', ...create], notice: 'FULL COORDINATOR. Inspect status once. Apply requested controls to original IDs first, sequentially. Do not repeat completed steps. If asked only about host events, use status taskId to read the timeline and answer from it. Resume with prompt for remaining work. Release held scopes without resuming via release. Pause queued waiters to allow urgent work first. Use pstack_task_parallel once for new independent work only, including a single new job. Use create for an unrelated request. Do not solve, poll, restart completed work or invent evidence.' },
   intake: { tools: create, notice: coordinatorNotice },
   dispatch: { tools: create, notice: coordinatorNotice },
   optOut: { tools: [], notice: 'The user declined delegation. Explain that Full requires a worker. Do not solve the request.' },
@@ -30,6 +32,8 @@ function managementPhase(request: string) {
 export function intakePhase(text: string) {
   const request = text.trim().replace(/[。！!？?.]+$/, '').trim()
   if (/(?:不要|无需|不用|禁止|别)(?:再)?(?:创建|启动|派发|新建|安排|委派).{0,12}子(?:任务|会话|代理)|\b(?:do not|don't|never) (?:create|launch|dispatch|start) .{0,20}(?:subtask|worker|subagent)/i.test(request)) return 'optOut'
+  if (!managementPhase(request) && !/^(?:解释|分析|介绍|什么是|如何|写一篇|explain|describe|how to)|(?:不要|禁止|无需)(?:并发|并行)/i.test(request) &&
+      /(?:启动|派发).{0,10}独立工作任务|(?:并行|并发|同时).{0,24}(?:派|启动|执行|安排|任务|工作者|子会话|审计|检查|验证|复核|重跑)|(?:派|启动|执行|安排|独立).{0,25}(?:并行|并发)|(?:并行|并发).{0,120}(?:[A-Z]和[A-Z]|[A-Z]、[A-Z])|\b(?:run|launch|dispatch|start|assign)\b.{0,80}\b(?:in parallel|concurrently|parallel workers?)\b/i.test(request)) return 'parallel'
   if (/(?:创建|启动|派发|新建|安排|委派).{0,20}子(?:任务|会话|代理)|(?:create|launch|dispatch|start) .{0,20}(?:subtask|worker|subagent)/i.test(request)) return 'dispatch'
   // Edits to an answer are new turns. Explicit Goal changes stay on the
   // management path, as do amendments to an ongoing product requirement.
@@ -39,4 +43,4 @@ export function intakePhase(text: string) {
   return managementPhase(request) ?? 'intake'
 }
 
-export type Phase = ReturnType<typeof intakePhase> | 'summary'
+export type Phase = ReturnType<typeof intakePhase> | 'summary' | 'live'

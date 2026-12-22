@@ -45,6 +45,8 @@ test('Chat suppresses only internal pstack result prompts, including failed and 
   assert.equal(notice.target, 'chat')
   assert.equal(match(resultMessage(id)).exclusive, true)
   assert.equal(match(resultMessage('session-abc/G-12/3/failed/task-12,task-15')).exclusive, true)
+  assert.equal(match(resultMessage('session-abc/G-1/1/stage/task-1-parked-9,task-2-completed-7')).exclusive, true)
+  assert.equal(match(resultMessage('session-abc/G-1/1/stage/arbitrary')), null)
   assert.equal(notice.buildViewNode({}), null)
   assert.equal(match(resultMessage('user-rpc')), null)
   assert.equal(match(resultMessage(id, 'Show the [pstack-result] format')), null)

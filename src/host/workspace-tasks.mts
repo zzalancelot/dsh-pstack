@@ -1,6 +1,7 @@
 import { createWorkerAssignments } from './worker-assignment.mjs'
 import { registerSessionArchives } from './session-archives.mjs'
 import { validLease } from './workspace-leases.mjs'
+import { activityRecorder, captureTransition } from "./parallel-work.mjs"
 import { isAgent, isTaskStatus, taskEvents, LIVE, RUNNING, SAFE_ID, TERMINAL, occupied, unfinished, unpausedWork } from './workspace-state.mjs'
 import type { Agent, Session, SessionState, Task, Tree, Workspace } from './workspace-domain.mjs'
 import type { Assignment, TaskExecution, TaskInput, WorkspaceContext, WorkspaceRuntime, WorkspaceSettings } from './workspace-services.mjs'
@@ -119,7 +120,8 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
     return !!runtime?.canList?.(session) || !!runtime?.isActive?.(session)
   }
   const optimizer = createWorkerOptimizer(ctx, shutdown.signal, undefined, coordinatorMode)
-  // A paused or terminal task releases whatever scope or scheduler slot it held,
+  // Ordinary pauses and terminal tasks release their grants. A checkpoint
+  // may retain file grants until explicitly released, resumed or cancelled,
   // which can unblock other coordinators parked on the same workspace directory.
   // These transitions are observed and persisted in several places outside
   // scheduler.refresh (closeout, batch, task-switch lock, startup failure and
@@ -137,7 +139,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
   // savers each wake to observe the others' released scopes.
   const pendingPeerWake = new Map<string, Set<Tree>>()
   let wakePeers: (cwd: string, except?: Tree | Set<Tree>) => void = () => {}
-  const releasedIds = (tasks: Task[]) => new Set(tasks.filter(task => task.paused || TERMINAL.has(task.status)).map(task => task.id))
+  const releasedIds = (tasks: Task[]) => new Set(tasks.filter(task => (task.paused && !task.granted) || TERMINAL.has(task.status)).map(task => task.id))
   function unavailableReason() {
     const currentController = controller()
     const reasons = []
@@ -269,6 +271,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
     const canonical = trees.get(tree.session?.id) ?? tree
     const data = tree.data
     for (const goal of data.goals ?? []) goal.sessionId ??= goalSessionId(data, goal)
+    data.tasks.forEach(captureTransition)
     const before = seenReleased.get(canonical) ?? releasedIds(data.tasks)
     await persist(tree)
     resources.publish(canonical, data.tasks)
@@ -544,7 +547,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
       const tree = trees.get(job.coordinatorSessionId)
       const task = tree?.data.tasks.find(item => item.id === job.taskId && item.sessionId === session.id)
       if (tree && (abortRequested(tree) || !task || !RUNNING.has(task.status))) return '当前任务未运行，禁止写入。'
-      if (job.goalId && (job.context?.policy.readOnly || cwd !== job.cwd || !task?.granted || task.park || !task.writeScopes.length || task.role === 'acceptance')) return 'No active file grant'
+      if (job.goalId && (job.context?.policy.readOnly || cwd !== job.cwd || !task?.granted || task.checkpoint || task.park || !task.writeScopes.length || task.role === 'acceptance')) return 'No active file grant'
       if (target === job.auditLog) return
       if (!target || target === '..' || target.startsWith('../') || isAbsolute(target) ||
         /^(?:\.git|\.pstack)(?:\/|$)/.test(target) ||
@@ -807,16 +810,22 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
         exec.signal?.throwIfAborted()
         if (!full.phaseAllows(exec.agent.session, suffix)) throw new Error('Task operation unavailable during this phase')
         const value = await execute(exec.agent, args, exec.callId)
-        if (suffix === 'create' || (suffix === 'control' && args.action === 'amend')) exec.concludeTurn?.()
+        if (suffix === 'parallel' || suffix === 'create' || (suffix === 'control' && args.action === 'amend')) exec.concludeTurn?.()
         return value },
     }, agent => isAgent(agent) && visible(agent, true, full.preview(agent.session)) && full.phaseAllows(agent.session, suffix))
+    register('parallel', 'Dispatch independent jobs together. Use local ids. dependencies require earlier successes. afterCheckpoint starts a competing writer after an earlier worker saves and pauses. readOnly forbids all edits. Host handles timing and queues.', {
+      tasks: { type: 'array', minItems: 1, items: { type: 'object', additionalProperties: false,
+        properties: { id: string, title: string, prompt: string, criteria: { type: 'array', minItems: 1, items: string },
+          dependencies: { type: 'array', items: string }, afterCheckpoint: string, readOnly: { type: 'boolean' } },
+        required: ['id', 'title', 'prompt', 'criteria'] } },
+    }, ['tasks'], (agent, args, id) => full.dispatch(agent, undefined, id, undefined, { tasks: args.tasks }))
     register('create', 'Forward the user message unchanged. Reuse the worker for related requests. Call once and end at the receipt.', {
       followUpOf: { ...string, description: 'Same background: "last" for the preceding request, or an earlier Goal ID (G-1 etc.). Omit for independent work.' },
     }, [], (agent, args, id) => full.dispatch(agent, undefined, id, args.followUpOf))
     register('control', 'Manage a goal by goalId. Use amend with prompt to send new requirements back to the original analyst. Revise affected taskIds with a complete current prompt (replace obsolete instructions) and current criteria, decide a delegated approvalId with answer. Use taskId for individual controls.', {
       taskId: string, goalId: string, taskIds: { type: 'array', items: string }, approvalId: string, answer: string,
       prompt: string, criteria: { type: 'array', items: string },
-      action: { type: 'string', enum: ['retry','cancel','cancel-goal','pause','resume','revise','amend','decide'] },
+      action: { type: 'string', enum: ['retry','cancel','cancel-goal','pause','resume','release','revise','amend','decide'] },
     }, ['action'], async (agent, args, callId) => {
       const goalId = args.goalId ?? (await guard(agent)).data.tasks.find(t => t.id === args.taskId)?.goalId
       if (goalId) return full.control(agent.session.id, { ...args, action: args.action ?? '', goalId })
@@ -983,6 +992,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
       optimizer.pool.scheduleScan()
     })
   }
+  const trackActivity = activityRecorder()
   if (runtime?.enabled) ctx.on?.('session/event', (session, event) => {
     optimizer.pool.event(session, event)
     full.observeIntake(session, event)
@@ -1001,6 +1011,8 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
       return
     }
     if (!job) return
+    const active = trees.get(job.coordinatorSessionId)?.data.tasks.find(t => t.id === job.taskId && t.sessionId === session.id)
+    if (active?.parallelId) trackActivity(active, event)
     if (event.type === 'turn/end') {
       syncArchives(job.coordinatorSessionId)
       wake(job.coordinatorSessionId)

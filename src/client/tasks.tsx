@@ -6,7 +6,7 @@ import { S } from './styles'
 
 // notifyTerminal queues the evidence as user input so the parent can
 // summarize it. Claim only that RPC in Chat, including during history replay.
-const resultRequest = /^[^/]+\/G-\d+\/\d+\/(?:verified|failed)\/task-\d+(?:,task-\d+)*$/
+const resultRequest = /^[^/]+\/G-\d+\/\d+\/(?:(?:verified|failed)\/task-\d+(?:,task-\d+)*|stage\/task-\d+-[a-z]+-\d+(?:,task-\d+-[a-z]+-\d+)*)$/
 interface ResultEvent {
   surfaceOp?: unknown
   data: {
@@ -53,6 +53,10 @@ interface Task {
   clarifying?: boolean
   revision?: number
   paused?: boolean
+  held?: string[]
+  checkpoint?: { at: number; evidence: string; hold: boolean }
+  timeline?: unknown[]
+  activity?: unknown[]
   retriedBy?: string
   sessionId?: string
   outcome?: string
@@ -209,6 +213,10 @@ function isGoal(goal: unknown): goal is Goal {
         ]) &&
         optionalCounts(task, ['revision', 'tokens', 'priorRounds', 'roundLimit']) &&
         (task.paused === undefined || typeof task.paused === 'boolean') &&
+        (task.held === undefined || strings(task.held)) &&
+        (task.checkpoint === undefined ||
+          (isRecord(task.checkpoint) && typeof task.checkpoint.evidence === 'string' &&
+            typeof task.checkpoint.hold === 'boolean' && Number.isFinite(task.checkpoint.at))) &&
         (task.stageUsage === undefined || validStageUsage(task.stageUsage)) &&
         (task.recovery === undefined ||
           (isRecord(task.recovery) && Number.isSafeInteger(task.recovery.remaining))) &&
@@ -491,7 +499,7 @@ export function TaskCenter({ session }: { session: string }) {
             (awaiting
               ? goalLabels.approval
               : live && t.paused
-                ? '已暂停'
+                ? t.checkpoint ? (t.checkpoint.hold ? '已保存 · 持有写权' : '已保存 · 已让权') : '已暂停'
                 : {
                     partial: '部分完成',
                     issues: t.status === 'completed' ? '已完成 · 发现问题' : '执行失败 · 发现问题',
@@ -504,6 +512,8 @@ export function TaskCenter({ session }: { session: string }) {
         <div style={S.muted}>
           {t.plan} {t.progress || ''} {t.error || ''}
         </div>
+        {t.paused && t.checkpoint && <div>{t.checkpoint.evidence}</div>}
+        {!!t.held?.length && <div>{'持有写权 · ' + t.held.join(', ')}</div>}
         {t.role === 'analyst' && <div>{t.clarifying ? '需求澄清与方案' : '只读技术分析'}</div>}
         {!!t.dependencies?.length && <div>{'前置任务 · ' + t.dependencies.join(', ')}</div>}
         {t.role === 'acceptance' && (
@@ -594,6 +604,7 @@ export function TaskCenter({ session }: { session: string }) {
             ? button('打开会话', () => t.sessionId && workspace?.openSession(t.sessionId))
             : t.sessionId)}
         {live && button(t.paused ? '恢复' : '暂停', () => action(t.paused ? 'resume' : 'pause'))}
+        {live && t.paused && t.checkpoint?.hold && button('释放写权', () => action('release'))}
         {live && button('取消', () => action('cancel'))}
         {!old && (t.recovery?.remaining ?? 0) > 0 && button('重试', () => action('retry'))}
         <details>
@@ -602,6 +613,8 @@ export function TaskCenter({ session }: { session: string }) {
             {JSON.stringify(
               {
                 resource: t.resource,
+                timeline: t.timeline,
+                activity: t.activity,
                 interfaces: t.interfaces,
                 checks: t.checks,
                 report: t.report,

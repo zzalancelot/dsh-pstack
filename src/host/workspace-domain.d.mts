@@ -109,6 +109,12 @@ export interface Task extends ResourceAssignment {
   phase?: WaitReason | 'implementation' | 'acceptance' | 'design' | 'reported'
   park?: WaitReason
   pauseRequested?: boolean
+  continuation?: string
+  parallelId?: string
+  afterCheckpoint?: string
+  checkpoint?: { at: number, evidence: string, hold: boolean }
+  timeline?: { at: number, status: TaskStatus, session?: string, held: string[], blockers: string[], paused: boolean, checkpoint?: number, checks: string[], lease?: string }[]
+  activity?: { start: number, end: number, tool: string, callId: string }[]
   paused?: boolean
   granted?: boolean
   plan?: string
@@ -208,6 +214,8 @@ export interface Goal {
   status: GoalStatus
   approvals: Approval[]
   notifyParent?: boolean
+  parallel?: boolean
+  stageNotified?: string
   notified?: string
   followUpOf?: string
   recentExchanges?: { user: string, assistant: string }[]
