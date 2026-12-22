@@ -546,6 +546,19 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
     const deliverables = group.filter(t => t.role !== 'acceptance' && t.status === 'completed')
     const first = deliverables[0], latest = deliverables.at(-1)
     if (!first || !latest) { stage(goal, 'cancelled'); continue }
+    // An unresolved read-only repair cannot change the artifact rejected by
+    // the reviewer. Preserve its findings instead of replaying the same review.
+    if (latest.role === 'repair' && reportOnly(latest) && latest.report?.verdict === 'ISSUES' &&
+        workerPolicy(goal, latest).readOnly) {
+      const rejected = group.findLast(t => t.role === 'acceptance' && t.report?.verdict === 'ISSUES')
+      const fingerprint = latest.checks?.at(-1)?.fingerprint
+      if (fingerprint && rejected?.checks?.at(-1)?.fingerprint === fingerprint) {
+        goal.productVerdict = 'ISSUES'
+        if (goal.status !== 'failed') record(goal, 'unresolved-read-only-repair', latest.id)
+        stage(goal, 'failed')
+        continue
+      }
+    }
     // Existing saved workflows retain their original model review.
     if (goal.requestedLevel || goal.acceptanceLevel === 'L0') {
       goal.acceptanceLevel = selectLevel(goal, group)

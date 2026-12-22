@@ -38,7 +38,7 @@ function isPolicyEvent(event: SessionEvent) {
 
 function latestMode(session: Session) {
   const last = session.snapshotEvents?.().findLast(isPolicyEvent)
-  return last?.type === 'sandbox/mode' ? last.data.mode : undefined
+  return last?.type === 'sandbox/mode' ? last.data.mode : last?.data.preset
 }
 
 function applyWorkerSandbox(session: Session, readOnly: boolean, marker?: number) {

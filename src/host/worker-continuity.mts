@@ -22,6 +22,9 @@ export function refersToLast(text: string) {
 // related turn here. The scheduler still checks availability at launch.
 export function selectFollowUp(tree: Tree, hint: string) {
   const goals = tree.data.goals ?? []
+  // Some providers JSON-encode the identifier twice. Accept only the
+  // existing goal reference syntax, never arbitrary session identifiers.
+  hint = hint.trim().replace(/^"(last|G-\d+)"$/, '$1')
   const related = hint === 'last' ? goals.at(-1) : goals.find(g => g.id === hint)
   if (!followUpSource(tree, related)) return
   const head = related.sessionId && goals.findLast(g => g.sessionId === related.sessionId)

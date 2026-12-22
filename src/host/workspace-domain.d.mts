@@ -295,6 +295,7 @@ export interface SessionEvent {
     source?: {kind: string, rpcId?: string}
     content?: Part[]
     mode?: string
+    preset?: string
   }
 }
 export interface Session extends HostSession {

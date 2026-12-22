@@ -69,6 +69,10 @@ function needsEvidence(goal: Goal, task: Task, reply: string) {
   // Descriptions of an observed state and requests for diagnostic steps
   // can contain operation nouns. Keep all other verbs, targets and claims.
   const lines = instructions.replace(/可(?:供)?搜索的/g, '')
+    // A count in supplied data is not an instruction to submit work. A
+    // permission value is not a request to read or write a project either.
+    .replace(/(\d+\s*次)提交(?=请求|[，。、\s]|$)/g, '$1请求')
+    .replace(/\b(?:read|write)\b(?=\s*=\s*(?:true|false|null)\b|\s*,\s*(?:read|write|export)\b)/gi, 'field')
     .replace(/(看到|收到|显示|已经?|仍未)更新(?=[，。！？\s]|$)/g, '$1变化')
     .replace(/检查(?=步骤|方法|顺序|清单)/g, '诊断').split(/[。！？\n]/).filter(line => !asksHow.test(line.trim()))
   if (lines.some(line => external.test(line) && operation.test(line))) return true
@@ -80,6 +84,9 @@ function needsEvidence(goal: Goal, task: Task, reply: string) {
 }
 
 export function asksOneQuestion(request: string) {
+  if (!/翻译|translate|原文|例句/i.test(request) &&
+      /(?:下一步|这轮|本轮|现在)?只确认(?:同刻|一个|一项)|(?:继续|再|先)问[^。！？]*[。！？]?$|每轮只问一个/.test(request) &&
+      !/(?:现在|请|开始|可以)交付|交付(?:方案|算法|规则|样例|修订|状态)/.test(request)) return true
   return !/翻译|translate|原文|例句/i.test(request) &&
     /(?:(?:请|先|现在|一次|接着|接下来)只问|只先问|(?:先|请|接着|接下来)只确认[^。！？]{0,24}(?:谁|如何|哪|什么|是否|何时|时点)|(?:先|请)问清|再问(?:一|我)|先问一(?:个|项)|限一个问题|(?:先|再)确认一个.{0,24}问题|\bask (?:only |just )?one question\b)/i.test(request)
 }
