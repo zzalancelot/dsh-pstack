@@ -43,6 +43,7 @@ export interface TaskView {
     exploring?: boolean
     granted?: boolean
     role?: string
+    acceptanceLevel?: string | undefined
     park?: string
     paused?: boolean
     writeScopes?: string[]

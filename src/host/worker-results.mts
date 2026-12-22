@@ -64,7 +64,8 @@ function slice(text: string, id: string, offset: number, length = text.length, t
 export function workerPage(pool: ReturnType<typeof createCapabilityPool>, agent: Agent & {session: Session},
   task: PageTask, args: Pick<WorkerInput, 'pageId' | 'offset'>) {
   const toolPage = typeof args.pageId === 'string' && /^tool-\d+$/.test(args.pageId)
-  if (!toolPage && !task.native && !pool.canRead(agent)) throw new Error('Request filesystem.read first')
+  if (!toolPage && !task.native && !pool.canRead(agent))
+    throw new Error('Request filesystem.read first via pstack_work({"action":"capabilities","capability":"filesystem.read"}). Only replay page IDs from this task.')
   let tool = 'read'
   const page = readPage(task, args.pageId, args.offset === undefined ? 0 : args.offset, agent.session, name => {
     tool = name
@@ -76,7 +77,7 @@ export function workerPage(pool: ReturnType<typeof createCapabilityPool>, agent:
 
 export function readPage(task: PageTask, id: string | undefined, offset: number | undefined, session: Session,
   canReplay?: (name: string) => boolean): {text: string} {
-  if (typeof id !== 'string' || typeof offset !== 'number') throw new Error('Page unavailable. Narrow the original query.')
+  if (typeof id !== 'string' || typeof offset !== 'number') throw new Error('Page unavailable. Do not retry this page and offset. Narrow the original query or read the missing lines by path.')
   let text = pages.get(task)?.get(id)
   if (!text) {
     const packed = snapshots.get(task)?.entries.get(id)
@@ -106,7 +107,7 @@ export function readPage(task: PageTask, id: string | undefined, offset: number 
     }
   }
   if (!text || !Number.isSafeInteger(offset) || offset < 0 || offset >= text.length)
-    throw new Error('Page unavailable. Narrow the original query.')
+    throw new Error('Page unavailable. Do not retry this page and offset. Narrow the original query or read the missing lines by path.')
   // A compacted tool result may itself be the first page of a longer read.
   const link = text.slice(size).match(/^\n\[pstack_(?:work|worker) (\{.+\})\]$/)
   if (link && id.startsWith('read-')) {

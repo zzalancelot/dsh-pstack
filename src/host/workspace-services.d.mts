@@ -96,7 +96,7 @@ export interface WorkspaceSettings {
   taskConcurrency: number
   defaultTaskMode: string
   workerPermissions?: string
-  stageLimits?: { acceptanceRounds?: number, revisions?: number }
+  stageLimits?: Partial<import('./settings.mjs').StageLimits>
 }
 export interface TaskInput {
   followUpOf?: string

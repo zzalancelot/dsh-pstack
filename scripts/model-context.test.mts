@@ -170,5 +170,7 @@ test('worker preflight keeps warnings without shipping routing tables or CLI pat
   result.entryAuthorization.issues.push('needs consent')
   result.pools.strong.status = 'blocked'
   assert.equal(workerPreflightNotice(result), 'pstack preflight: needs consent | strong pool blocked')
+  const warning = workerPreflightNotice({ ...result, entryAuthorization: { ...result.entryAuthorization, status: 'skipped' } })
+  assert.match(warning, /needs consent.*strong pool blocked.*delegation only.*Never skip a required reviewer/)
   assert.match(workerPreflightNotice({ status: 'degraded', message: 'missing role' }), /missing role/)
 })

@@ -188,7 +188,10 @@ export function createWorkerAssignments(ctx: WorkspaceContext, options: Assignme
     }
     const prior = workers.get(sessionId)
     const followUp = resumedFrom(tree, goal, task)
-    const isolated = !followUp && task.role !== 'analyst' && isolateHistory(ctx, agent.session, task)
+    // Keep live chat intact. After execution, replay the bounded public exchange
+    // instead of feeding old tool pages, grants and review instructions to intake.
+    const replay = followUp && followUp.routing !== 'answered' && goal.recentExchanges?.length
+    const isolated = (!followUp || replay) && task.role !== 'analyst' && isolateHistory(ctx, agent.session, task)
     task.permissionMode ??= settings.workerPermissions === 'ask' || settings.workerPermissions === 'strict' ? settings.workerPermissions : 'inherit'
     // Never set a more permissive host mode. A parent restriction is a
     // ceiling, not a grant. Keep the child's own host policy if stricter.
@@ -236,10 +239,10 @@ export function createWorkerAssignments(ctx: WorkspaceContext, options: Assignme
     const agent = resolved?.agent
     validateSession(agent?.session, sessionId)
     if (!agent) throw new Error('Worker session unavailable')
+    checkProvider(agent)
     if (cwdOf(agent.session) !== tree.cwd) throw new Error('Worker directory differs from the coordinator workspace')
     restrictWorker(agent)
     appendModeInstruction(agent.session, 'pstack', `Enter /pstack for shared module ${task.id}. Use independent multi-agent collaboration. Only the coordinator can schedule sessions.`)
-    checkProvider(agent)
     await ctx.get('sessions')?.flush?.(agent.session)
     if (stopped()) return
     if (!runtime.isActive(agent.session)) throw new Error('Child pstack mode activation failed')

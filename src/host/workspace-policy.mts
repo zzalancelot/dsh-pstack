@@ -81,9 +81,14 @@ export function capabilityPlan(goal: Goal, spec: Spec, role: Role) {
 // Only recognize explicit restrictions. Unrecognized prose stays visible in
 // the brief. Never infer permissions from model-generated delivery evidence.
 export function workerPolicy(goal: Goal, task: Pick<Task, 'role' | 'parentReadOnly'>) {
+  // A read-only artifact can still require source edits. Only disambiguate
+  // the noun phrase on explicit build requests. Keep independent restrictions.
+  const build = /(?:实现|开发|编写|创建).{0,24}只读.{0,20}(?:器|工具|程序|模块|脚本|CLI)/i.test(goal.original)
+  const request = build ? goal.original.replace(/只读检查(?=器)/g, '') : goal.original
   const limits = goal.constraints ?? []
+  const artifact = (s: string) => build && /^read[- ]only (?:[a-z-]+ ){0,3}(?:checker|tool|program|module|script|cli)\b/i.test(s)
   return {
-    readOnly: task.role === 'analyst' || !!task.parentReadOnly || task.role === 'acceptance' || /(?:全程只读|(?:禁止|不要|不得)(?:修改|写入|编辑|删除)(?:任何|项目|源)?(?:文件|代码)|只读(?:检查|审查|分析|调研|操作)|禁止创建、修改、删除|^read[- ]only\b)/im.test(goal.original) || limits.some(s => /(?:执行|进行|做(?:完整)?)只读检查|禁止创建、修改、删除|^(?:全程|仅限)?只读(?:[：:，。 ]|$)|^read[- ]only(?=[:. ,]|$)/i.test(s)),
+    readOnly: task.role === 'analyst' || !!task.parentReadOnly || task.role === 'acceptance' || /(?:全程只读|(?:禁止|不要|不得)(?:修改|写入|编辑|删除)(?:任何|项目|源)?(?:文件|代码)|只读(?:检查|审查|分析|调研|操作)|禁止创建、修改、删除|^read[- ]only\b)/im.test(request) || limits.some(s => !artifact(s) && /(?:执行|进行|做(?:完整)?)只读检查|禁止创建、修改、删除|^(?:全程|仅限)?只读(?:[：:，。 ]|$)|^read[- ]only(?=[:. ,]|$)/i.test(s)),
     noDelegation: task.role === 'analyst' || limits.some(s => /^(?:不得|禁止|不要)(?:创建|启动|使用)(?:新的)?子(?:代理|任务|会话)|^no (?:delegation|subagents?)\b/i.test(s)),
     noEscalation: task.role === 'analyst' || /(?:不得|禁止|不要)(?:申请)?(?:提权|沙箱升级)|no (?:privilege |sandbox )?escalation/i.test(goal.original) || limits.some(s => /^(?:不得|禁止|不要)(?:申请)?(?:提权|沙箱升级)|^no (?:privilege |sandbox )?escalation\b/i.test(s)),
   }

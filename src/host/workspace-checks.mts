@@ -74,7 +74,7 @@ export function artifactScript(path: unknown, target: unknown) {
 export function checkScript(suite: string, script?: unknown) {
   if (!suiteNames.includes(suite)) throw new Error('Unknown suite')
   if (!customSuites.includes(suite)) {
-    if (script !== undefined) throw new Error('Named suites do not accept scripts')
+    if (script !== undefined) throw new Error('Named suites do not accept scripts. Omit script, e.g. {"suite":"node"} for node --test. For a separate local command use {"suite":"custom","script":"..."}.')
     const command = suites[suite]
     if (!command) throw new Error('Unknown suite')
     return command

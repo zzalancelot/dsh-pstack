@@ -66,13 +66,19 @@ function needsEvidence(goal: Goal, task: Task, reply: string) {
   ]
   const operation = /实现|补.{0,8}测试|修改|改成|改为|更新|新建|创建|新增|添加|删除|写入|保存到|编辑|修复|重构|安装|提交|部署|读取|查看|检查|审查|分析|扫描|打开|访问|运行|执行|查询|搜索|查找|找出|核对|补测试|拆到/
   const asksHow = /^(?:请问|想知道)?(?:如何|怎样|怎么|为什么|what is |how (?:do|can) I |explain )/i
-  const lines = instructions.split(/[。！？\n]/).filter(line => !asksHow.test(line.trim()))
+  // A searchable catalog is a product description, not a search operation.
+  const lines = instructions.replace(/可(?:供)?搜索的/g, '').split(/[。！？\n]/).filter(line => !asksHow.test(line.trim()))
   if (lines.some(line => external.test(line) && operation.test(line))) return true
   const claims = [
     /(?:已(?:经)?|成功)(?:完成)?(?:修改|写入|更新|创建|删除|部署|提交|修复|运行|执行|读取|检查|访问)(?:了)?(?:文件|代码|测试|命令|仓库|项目|脚本|网页|网站|日志|[a-z0-9_-]+\.[a-z]{1,8}\b|[，。！.!]|$)/i,
     /(?:测试|构建|编译)(?:全部|已)?通过|\b(?:I|we) (?:have )?(?:edited|modified|deployed|committed|ran|executed|inspected)\b|\b(?:tests|build) (?:have )?passed\b/i,
   ]
   return lines.some(line => actions.some(rule => rule.test(line))) || claims.some(rule => rule.test(reply))
+}
+
+export function asksOneQuestion(request: string) {
+  return !/翻译|translate|原文|例句/i.test(request) &&
+    /(?:(?:请|先|现在|一次|接着|接下来)只问|只先问|(?:先|请|接着|接下来)只确认[^。！？]{0,24}(?:谁|如何|哪|什么|是否|何时|时点)|(?:先|请)问清|再问(?:一|我)|先问一(?:个|项)|限一个问题|(?:先|再)确认一个.{0,24}问题|\bask (?:only |just )?one question\b)/i.test(request)
 }
 
 export function naturalDelivery(session: Session, goal: Goal, task: Task): { answer: string } | { correction: string } {
@@ -84,8 +90,8 @@ export function naturalDelivery(session: Session, goal: Goal, task: Task): { ans
   if (/^(?:已?完成|已处理|搞定|done|completed)[。.!！]?$/i.test(answer.trim()) && !task.prompt.includes(answer.trim()))
     return { correction: 'A completion claim alone is not a delivery. Provide the requested answer or use pstack_route for external work.' }
   if (!answer.trim()) return { correction: 'No visible answer. Reply directly or use pstack_route for work needing tools.' }
-  if (/(?:(?:请|先|现在|一次|接着|接下来)只问|只先问|先问一个|限一个问题|(?:先|再)确认一个.{0,24}问题|\bask (?:only |just )?one question\b)/i.test(task.prompt) &&
-      !/翻译|translate|原文|例句/i.test(task.prompt) && answer.match(/[？?]+/g)?.length !== 1)
+  if (asksOneQuestion(task.prompt) && (answer.match(/[？?]+/g)?.length !== 1 ||
+      /(?:多久|几天|多长时间|谁|哪里|什么时间)[，,、]\s*.{0,10}(?:如何|怎样|何时|谁来|是否)/.test(answer)))
     return { correction: 'Ask exactly one focused question in chat, with one question mark. No additional questions or proposed solution.' }
   if (/(?:用|写|仅限|只(?:要|需|回|给)|限)一(?:个)?句(?:话|子)/.test(task.prompt) &&
       !/翻译|原文|例句/.test(task.prompt) && /[。！？!?]+[”’」』\s]*[\p{L}\p{N}]/u.test(answer.trim()))

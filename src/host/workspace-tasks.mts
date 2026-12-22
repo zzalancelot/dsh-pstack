@@ -335,7 +335,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
   })
   const warn = (text: string) => ctx.logger?.warn?.(text)
   const resources = createResourceScheduler(save, shutdown.signal, locked, trees, withCwdLock, warn)
-  const lifecycle = createTaskLifecycle({ controller, sessions, runtime, shutdown, bounded, stateOf, isEnabledNow,
+  const lifecycle = createTaskLifecycle({ stageLimits: settings.stageLimits, controller, sessions, runtime, shutdown, bounded, stateOf, isEnabledNow,
     workspaceRegistry: () => ctx.get('workspaceRegistry'),
     ownsWorker, prepareWorker, locked, save, resources, trees, load, excluded, warn })
   const { abortRequested, cancelTreeOnAbort, cancelTask, observeAll, writing, pinWrite } = lifecycle
@@ -913,6 +913,12 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
         const usage = stageUsage(taskEvents(payload.agent.session, task))
         task.stageUsage = usage
         correction = usage.recovery
+        const cap = settings.stageLimits.modelCalls
+        if (task.role === 'worker' && cap && !task.report && !task.routing) {
+          const left = cap - usage.models
+          if (left > 0 && left <= 5) correction ??=
+            'Model calls left including this one: ' + left + '. Finish the authorized work and tests now. Submit pstack_work report before the limit, with honest gaps if blocked.'
+        }
         const reason = task.finalAttempt?.reason ?? stopReason(usage, task, settings.stageLimits)
         // One bounded delivery step on repeated tool failures only. Hard ceilings,
         // cancellations, approval holds and explicit stop requests always win.
@@ -957,10 +963,11 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
       const limit = settings.stageLimits?.acceptanceRounds ?? 20
       if (decision.kind === 'enter' && task?.role === 'acceptance' && limit) {
         const remaining = limit - (task.priorRounds ?? 0) - (task.stageUsage?.rounds ?? 0)
-        if (remaining <= 4) return { ...decision, messages: [...decision.messages, {
+        if (remaining <= 4 || remaining === 8) return { ...decision, messages: [...decision.messages, {
           id: randomUUID(), role: 'user', source: { kind: 'pstack-audit', form: 'notice', summary: '验收剩余轮次' },
           content: [{ type: 'text', text: 'Acceptance replies left including this one: ' + remaining +
-            '. Finish report, verify and closeout now. If proof is missing report BLOCKED with gaps. No extra rounds.' }],
+            (remaining === 8 ? '. Focus on missing evidence only. Reserve three replies for report, verify and closeout.' :
+              '. Finish report, verify and closeout now. If proof is missing report BLOCKED with gaps. No extra rounds.') }],
         }] }
       }
       return decision

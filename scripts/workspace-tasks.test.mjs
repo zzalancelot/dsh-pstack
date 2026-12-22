@@ -4727,6 +4727,9 @@ test('Full L1 escalates missing coverage to focused L2 review', async (t) => {
     const review = await f.started(goal.tasks[1]);
     assert.equal(review.sessionId, goal.tasks[0].sessionId);
     assert.match(f.tasks.assignment(f.agents.get(review.sessionId).session).context.protocol, /Check critical claims/);
+    f.services.tools.getAll = () => ['glob', 'read', 'todo_write'].map(name => ({ name }));
+    const grant = await f.work(review, { action: 'capabilities', capability: 'filesystem.read' });
+    assert.deepEqual(grant.tools, ['glob', 'read']);
 });
 test('Full explicit strict review overrides eligible inventory and is attached to the reviewer', async (t) => {
     const f = await fullFixture(t);
@@ -4857,6 +4860,46 @@ test('Stage limits allow discovery after parallel missing reads but stop a repea
     assert.match(usage.recovery ?? '', /glob/);
     assert.equal(stopReason(usage, {}, stageLimits), undefined);
     assert.match(stopReason(stageUsage([...events, ...missing(3, 'c')]), {}, stageLimits), /read/);
+});
+test('Named suite argument errors in one step allow a correction but count both calls', async () => {
+    const { stageUsage, stopReason } = await import('../lib/stage-limits.mjs');
+    const { checkScript } = await import('../lib/workspace-checks.mjs');
+    const { stageLimits } = normalizeConfig({});
+    const invalid = (step, suite) => {
+        const callId = step + suite;
+        const args = { suite, script: 'echo ok' };
+        let message = '';
+        try {
+            checkScript(suite, args.script);
+        }
+        catch (e) {
+            message = String(e);
+        }
+        assert.match(message, /Omit script/);
+        return [
+            { type: 'tool/call', data: { turn: 1, step, callId, name: 'pstack_check', arguments: JSON.stringify(args) } },
+            { type: 'tool/result', data: { message: { toolCallId: callId, isError: true, content: [{ type: 'text', text: message }] } } },
+        ];
+    };
+    const events = [...invalid(2, 'node'), ...invalid(2, 'npm')];
+    const usage = stageUsage(events);
+    assert.equal(usage.tools, 2);
+    assert.equal(usage.failures['pstack_check/arguments'], 1);
+    assert.equal(stopReason(usage, {}, stageLimits), undefined);
+    assert.match(stopReason(stageUsage([...events, ...invalid(3, 'node')]), {}, stageLimits), /pstack_check/);
+});
+test('Repeated reads get a progress reminder without consuming the failure budget', async () => {
+    const { stageUsage } = await import('../lib/stage-limits.mjs');
+    const events = Array.from({ length: 6 }, (_, i) => [
+        { type: 'assistant/message', data: {} },
+        { type: 'tool/call', data: { name: 'read', callId: String(i), arguments: JSON.stringify({ file_path: 'a', offset: i }) } },
+        { type: 'tool/result', data: { message: { toolCallId: String(i) } } },
+    ]).flat();
+    const usage = stageUsage(events);
+    assert.match(usage.recovery ?? '', /Repeated reads/);
+    assert.deepEqual(usage.failures, {});
+    assert.equal(usage.tools, 6);
+    assert.equal(stageUsage([...events, { type: 'assistant/message', data: {} }]).recovery, undefined);
 });
 test('Evidence citations bind contiguous ranges across pages and flag gaps', async () => {
     const { citationIndex } = await import('../lib/workspace-evidence.mjs');
@@ -5369,6 +5412,65 @@ test('Full 1017 regression: rejected legacy answer + L1 uses the subsequent publ
     assert.equal(goal.tasks[0].report.evidence, result);
     assert.equal(f.calls.filter(([name]) => name === 'create').length, 1);
 });
+test('Read-only web acceptance asks for runtime evidence without suggesting unrelated suites', async () => {
+    const { workerProtocol } = await import('../lib/workspace-brief.mjs');
+    const review = { role: 'acceptance', acceptanceLevel: 'L2', reportsOnly: true, prompt: 'http://localhost:8080/' };
+    const web = workerProtocol(review, {});
+    assert.match(web, /runtime curl only/);
+    assert.doesNotMatch(web, /"suite":"node"/);
+    assert.doesNotMatch(workerProtocol({ ...review, mandatorySuites: ['integration'] }, {}), /runtime curl only/);
+    assert.match(workerProtocol({ ...review, reportsOnly: false }, {}), /NO script/);
+});
+test('A read-only checker describes the artifact while explicit restrictions still bind', async () => {
+    const { workerPolicy } = await import('../lib/workspace-policy.mjs');
+    const build = '开发只读检查器并提交本地测试';
+    const goal = (original, constraints) => ({ original, constraints });
+    assert.equal(workerPolicy(goal(build, ['Read-only directory checker']), {}).readOnly, false);
+    assert.equal(workerPolicy(goal('只读检查项目依赖', []), {}).readOnly, true);
+    assert.equal(workerPolicy(goal(build, ['Read-only']), {}).readOnly, true);
+    assert.equal(workerPolicy(goal(build, []), { parentReadOnly: true }).readOnly, true);
+    assert.equal(workerPolicy(goal('全程只读。设计如何' + build, []), {}).readOnly, true);
+});
+test('Before registration, only a completed read can permit a truncated development continuation', async () => {
+    const { beforeFirstEdit } = await import('../lib/stage-limits.mjs');
+    const call = (name) => ({ type: 'tool/call', data: { name, callId: 'one' } });
+    const result = { type: 'tool/result', data: { message: { toolCallId: 'one' } } };
+    assert.equal(beforeFirstEdit([call('read'), result], () => false), true);
+    assert.equal(beforeFirstEdit([call('read')], () => false), false);
+    assert.equal(beforeFirstEdit([call('write'), result], () => false), false);
+    assert.equal(beforeFirstEdit([call('bash'), result], () => false), false);
+});
+test('Truncated development resumes once in the same worker only before the first edit', async (t) => {
+    for (const wrote of [false, true]) {
+        const f = await fullFixture(t);
+        const task = await f.start('update the local module');
+        await f.plan(task, 'src');
+        const session = f.agents.get(task.sessionId).session;
+        session.append('turn/start', {});
+        session.append('tool/call', { callId: 'request', name: 'pstack_work',
+            arguments: JSON.stringify({ action: 'capabilities', capability: 'filesystem.write' }) });
+        session.append('tool/result', { message: { toolCallId: 'request', content: [] } });
+        if (wrote) {
+            session.append('tool/call', { callId: 'write', name: 'edit' });
+            session.append('tool/result', { message: { toolCallId: 'write', content: [] } });
+        }
+        const truncate = async () => {
+            session.append('assistant/message', { message: { content: [] } });
+            session.append('turn/end', { reason: { kind: 'max-tokens' } });
+            f.states.get(task.sessionId).running = false;
+            await f.sync();
+        };
+        await truncate();
+        if (!wrote) {
+            const next = await waitForFull(f, g => g.tasks[0].status === 'running' && g.tasks[0]);
+            assert.equal(next.sessionId, task.sessionId);
+            assert.match(f.calls.filter(([name]) => name === 'prompt').at(-1)?.[1].content[0].text, /truncated before the first edit/);
+            session.append('turn/start', {});
+            await truncate();
+        }
+        assert.equal((await f.view()).goals[0].tasks[0].status, 'failed');
+    }
+});
 test('Full retries a truncated chat response without using its partial text as evidence', async (t) => {
     const f = await fullFixture(t);
     intakeRequest(f, '简述潮汐');
@@ -5385,6 +5487,13 @@ test('Full retries a truncated chat response without using its partial text as e
     await naturalReply(f, next, '潮汐是海水的周期性涨落。');
     assert.equal((await f.view()).goals[0].tasks[0].report.evidence, '潮汐是海水的周期性涨落。');
 });
+test('Follow-up clarification instructions request one decision without starting discovery', async () => {
+    const { asksOneQuestion } = await import('../lib/workspace-answer.mjs');
+    for (const prompt of ['接着只确认归还时要记录什么', '请再问一项约束', '请问清署名方式', '先只确认谁来接收', '再问一次，确认提醒时间'])
+        assert.ok(asksOneQuestion(prompt), prompt);
+    for (const prompt of ['请翻译“先问一个问题”', '给出两个问题', '先确认环境版本再修改代码'])
+        assert.ok(!asksOneQuestion(prompt), prompt);
+});
 test('Full enforces a requested single question before accepting a chat reply', async (t) => {
     const f = await fullFixture(t);
     intakeRequest(f, '先问一个问题，确认展览地点。');
@@ -5394,6 +5503,17 @@ test('Full enforces a requested single question before accepting a chat reply', 
     assert.equal(next.sessionId, task.sessionId);
     await naturalReply(f, next, '在哪里展出？');
     assert.equal((await f.view()).goals[0].tasks[0].report.evidence, '在哪里展出？');
+});
+test('A single discovery question stays in chat and collects just one decision', async (t) => {
+    const f = await fullFixture(t);
+    intakeRequest(f, '想做一个可搜索的电子目录。先确认一个关于用户需求的问题。');
+    const task = await forward(f);
+    await assert.rejects(selectRoute(f, task, 'discussion'), /one question/);
+    await naturalReply(f, task, '资料需要保存多久，过期后如何处理？');
+    const next = await waitForFull(f, g => g.tasks[0].status === 'running' && g.tasks[0]);
+    assert.equal(next.sessionId, task.sessionId);
+    await naturalReply(f, next, '主要用户是谁？');
+    assert.equal((await f.view()).goals[0].tasks[0].report.evidence, '主要用户是谁？');
 });
 test('Full corrects invalid JSON in the same worker and ignores prior text', async (t) => {
     const f = await fullFixture(t);

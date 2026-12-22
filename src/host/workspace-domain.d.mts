@@ -73,6 +73,7 @@ export interface Task extends ResourceAssignment {
   intakeStart?: number
   intakeCorrection?: string
   intakeRetries?: number
+  resumedBeforeWrite?: boolean
   exploring?: boolean
   routing?: 'pending' | 'selected' | 'answered'
   assessment?: boolean

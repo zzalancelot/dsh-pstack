@@ -1,8 +1,8 @@
 import { discussing } from './requirements.mjs'
-import { stageUsage } from './stage-limits.mjs'
+import { stageUsage, stopReason, beforeFirstEdit } from './stage-limits.mjs'
 import { attachWorkerSession } from './session-links.mjs'
 import type { WorkspaceServices } from './workspace-services.mjs'
-import { hasReportEvidence, validatePartial } from './workspace-checks.mjs'
+import { customSuites, hasReportEvidence, suiteNames, validatePartial } from './workspace-checks.mjs'
 import { naturalDelivery } from './workspace-answer.mjs'
 import { reportOnly, goalBrief, lookup, record } from './workspace-goals.mjs'
 import { projectFingerprint } from './project-checks.mjs'
@@ -21,6 +21,7 @@ import { errorMessage as message, isRecord } from '../shared/contracts.mjs'
 const workerInstructions = fileURLToPath(new URL('../assets/worker.md', import.meta.url))
 
 interface LifecycleOptions {
+  stageLimits?: import('./workspace-services.mjs').WorkspaceSettings['stageLimits']
   controller(): Controller
   workspaceRegistry(): WorkspaceServices['workspaceRegistry']
   sessions(): { get?(id: string): Session | undefined } | undefined
@@ -120,7 +121,7 @@ Allowed module paths: ${JSON.stringify(task.writeScopes)}. Inspect existing work
 Test the module, reconcile todo_write, log decisions in ${task.auditLog}. Run configured pstack_verify then pstack_closeout last. Follow delivery recovery limits. First line PASS only for VERIFIED or VERIFIED_WITH_DEGRADATION, otherwise ISSUES or BLOCKED. Include evidence.`
 }
 
-export function createTaskLifecycle({ controller, workspaceRegistry, sessions, runtime, shutdown, bounded, stateOf, isEnabledNow,
+export function createTaskLifecycle({ stageLimits, controller, workspaceRegistry, sessions, runtime, shutdown, bounded, stateOf, isEnabledNow,
   ownsWorker, prepareWorker, locked, save, resources, trees, load, excluded, warn }: LifecycleOptions) {
   // Roots whose turn was aborted are marked synchronously, before the cascade
   // waits for the coordinator lock, so an in-flight refresh can never dispatch
@@ -473,6 +474,24 @@ export function createTaskLifecycle({ controller, workspaceRegistry, sessions, r
           task.verdict = 'BLOCKED'
           delete task.progress
           throw new Error('Delivery rejected: ' + task.reportError)
+        }
+        // A truncated tool request may have no effect. Resume only a quiet,
+        // development task whose event history rules out prior edits.
+        if (task.goalId && task.role === 'worker' && task.mode === 'lite' && task.taskType === 'development' &&
+            ((task.phase === 'implementation' && task.granted && task.writeScopes.length) ||
+             (task.phase === 'design' && !task.granted && !task.plan && !task.routing)) && !task.resumedBeforeWrite &&
+            !task.report && !task.finalAttempt && !task.resourcePools?.length && !task.approvalId && !task.pauseRequested && child) {
+          const events = taskEvents(child, task)
+          if (events.findLast(e => e.type === 'turn/end')?.data.reason?.kind === 'max-tokens' &&
+              beforeFirstEdit(events, suite => suiteNames.includes(suite) && !customSuites.includes(suite)) &&
+              !stopReason(stageUsage(events), task, stageLimits ?? {})) {
+            task.resumedBeforeWrite = true
+            record(lookup(tree, task.goalId), 'resume-before-write', task.id)
+            delete task.promptRequestId
+            task.status = 'queued'
+            task.updatedAt = Date.now()
+            return
+          }
         }
         const issue = resourceIssue(task)
         if (issue) throw new Error(issue)

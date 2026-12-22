@@ -154,6 +154,9 @@ export function createCapabilityPool(ctx: CapabilityContext, dir: string, signal
     if (!group || mode(group) === 'disabled' || !(mode(group) === 'automatic' || state.needs.has(group))) return false
     const task = view?.task
     if (!task || task.id !== state.id) return false
+    // L2 already has numbered criteria. A second todo plan cannot be
+    // reconciled after the review switches to closeout.
+    if (name === 'todo_write' && task.role === 'acceptance' && task.acceptanceLevel === 'L2') return false
     if (group === 'filesystem.read') return true
     if (task.status === 'starting') return false
     if (group === 'remote.read') return true

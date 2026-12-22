@@ -38,7 +38,9 @@ export function workerPreflightNotice(result: Preflight) {
     if (row.status === 'blocked') issues.push(key + ' pool blocked')
   }
   if (!issues.length) return ''
-  return 'pstack preflight: ' + [...new Set(issues)].join(' | ')
+  const scope = result.entryAuthorization?.status === 'skipped' && result.entryAuthorization.issues?.length
+    ? ' Sub-model authorization affects delegation only. Continue authorized local checks. Never skip a required reviewer or use an unauthorized model.' : ''
+  return 'pstack preflight: ' + [...new Set(issues)].join(' | ') + scope
 }
 
 export function preflightNotice(result: Preflight, entering: boolean) {
