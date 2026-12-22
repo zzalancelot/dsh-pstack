@@ -488,14 +488,15 @@ export function createTaskLifecycle({ stageLimits, controller, workspaceRegistry
           delete task.progress
           throw new Error('Delivery rejected: ' + task.reportError)
         }
-        // A truncated tool request may have no effect. Resume only a quiet,
+        // A direct worker can also end normally after preparation with no report. Resume only a quiet,
         // development task whose event history rules out prior edits.
         if (task.goalId && task.role === 'worker' && task.mode === 'lite' && task.taskType === 'development' &&
             ((task.phase === 'implementation' && task.granted && task.writeScopes.length) ||
              (task.phase === 'design' && !task.granted && !task.plan && !task.routing)) && !task.resumedBeforeWrite &&
             !task.report && !task.finalAttempt && !task.resourcePools?.length && !task.approvalId && !task.pauseRequested && child) {
           const events = taskEvents(child, task)
-          if (events.findLast(e => e.type === 'turn/end')?.data.reason?.kind === 'max-tokens' &&
+          const end = events.findLast(e => e.type === 'turn/end')?.data.reason?.kind
+          if ((end === 'max-tokens' || (task.delivery && end === 'completed')) &&
               beforeFirstEdit(events, suite => suiteNames.includes(suite) && !customSuites.includes(suite)) &&
               !stopReason(stageUsage(events), task, stageLimits ?? {})) {
             task.resumedBeforeWrite = true

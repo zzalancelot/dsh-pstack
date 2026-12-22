@@ -347,7 +347,9 @@ export function createWorkerOptimizer(ctx: WorkspaceContext, signal: AbortSignal
           workers.get(session)?.clarifying ? 'Requirements analyst. Use pstack_clarify only.' : job?.native ? 'pstack delegate. Return evidence in the final reply.' : 'pstack worker. Report via pstack_work.',
       }))
     }
-    if (job?.routing || job?.clarifying || pending.has(session) || session.snapshotEvents().some(e => e.type === 'turn/start')) return
+    // A direct assignment already has a workflow. Its first tool view
+    // is scoped by capture() at turn/start, just like a routed worker.
+    if (job?.directWorker || job?.routing || job?.clarifying || pending.has(session) || session.snapshotEvents().some(e => e.type === 'turn/start')) return
     const scoped = agent.ctx !== ctx ? agent.ctx?.get?.('tools') : undefined
     if (!scoped?.restrict) throw new Error('宿主不支持子会话首步工具隔离')
     if (typeof agent.inject !== 'function' && job) {

@@ -140,9 +140,15 @@ export function parallelIntake(tree: Tree, input: unknown, request: string | und
       taskType: row.readOnly ? 'research' : 'development' })) }, original, taskId, callId, available)
   result.goal.parallel = true
   const ids = new Map<string, string>()
+  const holders = new Set(plan.map(r => r.afterCheckpoint))
   for (const [index, task] of result.tasks.entries()) {
     const row = plan[index]!
     task.parallelId = row.id
+    task.delivery = row.hold || holders.has(row.id) ? 'hold' : row.stopOnExit ? 'fail' : 'complete'
+    if (task.delivery === 'hold' && (row.readOnly || row.stopOnExit))
+      throw new Error('Checkpoint prerequisite must be a writer')
+    if (row.outputFile) task.outputFile = row.outputFile
+    if (row.stopOnExit) task.stopOnExit = row.stopOnExit
     if (row.readOnly) task.parentReadOnly = true
     if (row.afterCheckpoint) task.afterCheckpoint = required(ids.get(row.afterCheckpoint))
     if (row.dependencies.length) task.dependencies = task.plannedDependencies = row.dependencies.map(id => required(ids.get(id)))
@@ -380,6 +386,8 @@ export async function grant(tree: Tree, task: Task, cwdPeers: Task[] = []) {
   const files: [string, string][] = []
   const fingerprint = await projectFingerprint(tree.cwd, task.auditLog, task.writeScopes, files)
   task.baseline = { capturedAt: Date.now(), fingerprint, files }
+  if (task.outputFile && task.outputBefore === undefined && task.writeScopes.includes(task.outputFile))
+    task.outputBefore = files.find(([path]) => path === task.outputFile)?.[1] ?? null
   task.granted = true
   task.phase = 'implementation'
   return true
@@ -394,6 +402,13 @@ export async function registerPlan(tree: Tree, task: Task, args: Plan, scopes: (
   const pools = resourcePools(args.resourcePools ?? task.resourcePools)
   const writeScopes = scopes([ ...task.writeScopes, ...(args.writeScopes ?? []) ])
   const readFiles = scopes([ ...(task.readFiles ?? []), ...(args.readFiles ?? []) ])
+  if (task.delivery === 'hold' && task.outputFile) {
+    if (writeScopes.some(path => path !== task.outputFile))
+      throw new Error('Reserve only the current stage file: ' + task.outputFile)
+    const peers = tree.data.tasks.filter(t => t.goalId === task.goalId && t !== task && t.delivery === 'hold' && t.outputFile)
+    if (peers.some(t => readFiles.includes(t.outputFile!)))
+      throw new Error('Do not reserve a sibling stage file for future reads. Register only ' + task.outputFile)
+  }
   const interfaces = list(args.interfaces ?? task.interfaces)
   Object.assign(task, { plan, writeScopes, readFiles, dependencies, interfaces, resourcePools: pools, granted: false })
   clearScopeWait(task)
@@ -571,6 +586,7 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
       goal.repairs++
       const fix = newTask(tree.data, goal, { title: '修复 ' + owner.title,
         prompt: JSON.stringify({ original: owner.prompt, defect: last.report.evidence }), criteria: owner.criteria, taskType: owner.taskType, requiredCapabilities: owner.requiredCapabilities }, 'repair', available)
+      if (owner.parentReadOnly) fix.parentReadOnly = true
       fix.repairOf = owner.id
       if (last.sessionId === goal.sessionId && last.sessionId) fix.continueFrom = last.id
       stage(goal, 'repair')
@@ -646,7 +662,7 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
       t.plannedDependencies = t.plannedDependencies.map(id => dependency(tree, id).id)
       t.dependencies = list(t.dependencies?.map(id => dependency(tree, id).id))
     }
-    if (t.plan && !t.replan && !await grant(tree, t, cwdPeers)) continue
+    if (t.plan && !t.replan && !await grant(tree, t, cwdPeers)) { t.phase = 'resources'; continue }
     if (!t.plan || t.replan) { t.phase = 'design'; t.blockers = [] }
     delete t.park
     t.status = 'queued'

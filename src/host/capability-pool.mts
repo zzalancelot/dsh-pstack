@@ -281,7 +281,7 @@ export function createCapabilityPool(ctx: CapabilityContext, dir: string, signal
     // once at capture, never on later steps after an idle eviction.
     const task = view?.task
     const fileWork = task?.taskType === 'development' || task?.taskType === 'research'
-    const routed = task?.role === 'worker' && task.intakeStart != null
+    const routed = task?.role === 'worker' && (task.intakeStart != null || state.job.directWorker)
     const review = task?.role === 'acceptance' && task.acceptanceLevel === 'L2'
     if (!state.workflowLoaded && !state.job.native && !state.job.routing && !state.job.clarifying &&
         task?.id === state.id && fileWork && (routed || review)) {

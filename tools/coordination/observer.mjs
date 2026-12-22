@@ -11,6 +11,16 @@ export const inject = ['subagents', 'sessionController']
 export function ready(tree, answered) {
   if (!tree) return true
   if (tree.tasks.some(t => ['starting','running','waiting','cancelling','queued'].includes(t.status))) return false
+  // A follow-up goal can depend entirely on a paused owner in another
+  // goal. No additional completion notification will arrive until input.
+  // Resolve only known chains. Cycles and unknown blockers aren't proof.
+  const stalled = new Set(tree.tasks.filter(t => t.status === 'parked' && t.paused).map(t => t.id))
+  for (let size = -1; size !== stalled.size;) {
+    size = stalled.size
+    for (const t of tree.tasks) {
+      if (t.status === 'parked' && t.blockers?.length && t.blockers.every(id => stalled.has(id))) stalled.add(t.id)
+    }
+  }
   return tree.goals.every(g => {
     if (g.status === 'cancelled') return true
     const current = tree.tasks.filter(t => t.goalId === g.id && t.revision === g.revision && !t.retriedBy && !t.expanded)
@@ -18,7 +28,7 @@ export function ready(tree, answered) {
     if (!pending.length) return !!g.notified && answered.has(g.notified)
     if (pending.some(t => t.approvalId)) return true
     if (!pending.every(t => t.paused || t.blockers?.length)) return false
-    if (!pending.some(t => t.checkpoint)) return pending.some(t => t.paused)
+    if (!pending.some(t => t.checkpoint)) return pending.every(t => stalled.has(t.id))
     const key = [tree.coordinatorSessionId, g.id, g.revision, 'stage',
       current.map(t => [t.id, t.status, t.timeline?.length ?? 0].join('-')).join(',')].join('/')
     return g.stageNotified === key && answered.has(key)

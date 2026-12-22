@@ -6414,3 +6414,123 @@ test('A cancelled checkpoint waiter stays cancelled when its owner exits without
     assert.equal(last.status, 'cancelled');
     assert.equal(last.sessionId, undefined);
 });
+async function dispatchBatch(f, tasks) {
+    const message = { source: { kind: 'user' }, content: [{ type: 'text', text: '并行派独立任务，按阶段交付' }] };
+    f.ctx.hooks.get('agent/inbox/claimed')({ agent: f.root, message });
+    return f.definitions.get('pstack_task_parallel').definition.execute({ tasks }, { agent: f.root, callId: 'stages' });
+}
+test('A declared checkpoint needs saved bytes before the FIFO opens, and a normal delivery cannot park', async (t) => {
+    const f = await fullFixture(t);
+    const outputFile = 'shared.txt';
+    await writeFile(join(f.cwd, outputFile), 'old');
+    const receipt = await dispatchBatch(f, [
+        { id: 'owner', prompt: 'Save', holdFile: outputFile },
+        { id: 'waiter', prompt: 'Extend', outputFile },
+        { id: 'audit', prompt: 'Inspect', readOnly: true },
+    ]);
+    const [first, waiter, audit] = receipt.tasks;
+    const owner = await f.started(first);
+    assert.equal(waiter.status, 'parked');
+    const reader = await f.started(audit);
+    assert.equal((await f.work(reader, { action: 'checkpoint', evidence: 'delayed' })).accepted, false);
+    await f.plan(owner, outputFile);
+    const checkpoint = { action: 'checkpoint', evidence: 'saved' };
+    assert.equal((await f.work(owner, checkpoint)).accepted, false);
+    await writeFile(join(f.cwd, outputFile), 'new');
+    const saved = await f.work(owner, checkpoint);
+    assert.equal(saved.checkpoint.hold, true);
+    f.stop(owner);
+    await f.sync();
+    const blocked = await f.tasks.get(f.root, waiter.id);
+    assert.equal(blocked.sessionId, undefined);
+    assert.equal(blocked.phase, 'resources');
+    assert.deepEqual(blocked.blockers, [owner.id]);
+    await f.control(receipt.goalId, { action: 'release', taskId: owner.id });
+    const granted = await f.started(f.tasks.get(f.root, waiter.id));
+    assert.deepEqual(granted.held, [outputFile]);
+    await f.plan(granted, outputFile);
+    await f.check(granted);
+    assert.equal((await f.work(granted, { action: 'report', verdict: 'PASS', evidence: 'unchanged' })).accepted, false);
+    await writeFile(join(f.cwd, outputFile), 'newer');
+    await f.finish(granted);
+    assert.equal((await f.tasks.get(f.root, waiter.id)).status, 'completed');
+});
+test('Only a real requested nonzero exit stops a job. A new attempt unblocks its dependents', async (t) => {
+    const f = await fullFixture(t);
+    const receipt = await dispatchBatch(f, [
+        { id: 'validator', prompt: 'Run a negative check', stopOnExit: 1 },
+        { id: 'consumer', prompt: 'Publish', dependencies: ['validator'] },
+    ]);
+    const worker = await f.started(receipt.tasks[0]);
+    const check = () => f.definitions.get('pstack_check').definition.execute({ suite: 'custom', script: 'node verify.mjs' }, { agent: f.agents.get(worker.sessionId), signal: new AbortController().signal });
+    let exitCode = 0;
+    f.services.tools.execute = async () => ({ results: [{ result: { isError: false, value: { exitCode, stdout: { text: 'exit code: 1' } } } }] });
+    assert.equal((await check()).stopped, undefined);
+    exitCode = 1;
+    assert.equal((await check()).stopped, true);
+    f.stop(worker);
+    await f.sync();
+    assert.equal((await f.tasks.get(f.root, worker.id)).status, 'failed');
+    assert.equal((await f.tasks.get(f.root, receipt.tasks[1].id)).sessionId, undefined);
+    await f.control(receipt.goalId, { action: 'retry', taskId: worker.id, prompt: 'Check valid input' });
+    const result = await f.started(f.tasks.get(f.root, 'task-3'));
+    assert.equal(result.status, 'running');
+    f.services.tools.execute = async () => ({ results: [{ result: { isError: false, value: { exitCode: 0, stdout: { text: 'tests 1 passed' } } } }] });
+    await f.finish(result);
+    assert.equal((await f.started(f.tasks.get(f.root, receipt.tasks[1].id))).status, 'running');
+});
+test('Parallel output declarations cannot bypass path or role constraints', async (t) => {
+    const f = await fullFixture(t);
+    const job = { id: 'writer', prompt: 'edit' };
+    await assert.rejects(dispatchBatch(f, [{ ...job, outputFile: '../escape' }]), /relative paths/);
+    await assert.rejects(dispatchBatch(f, [{ ...job, holdFile: 'x', readOnly: true }]), /writable/);
+    await assert.rejects(dispatchBatch(f, [{ ...job, stopOnExit: 0 }]), /nonzero/);
+    assert.equal((await f.view()).goals.length, 0);
+});
+test('A handoff keeps the queued session and prevents an accidental replacement', async (t) => {
+    const f = await fullFixture(t);
+    const { a, c, goal } = await coordinated(f);
+    const resumed = await f.control(goal, { action: 'resume', taskId: c.id });
+    assert.equal(resumed.status, 'parked');
+    await assert.rejects(f.control(goal, { action: 'revise', taskIds: [c.id], prompt: 'wake' }), /Live job retained/);
+    await f.control(goal, { action: 'release', taskId: a.id });
+    assert.equal((await f.started(f.tasks.get(f.root, c.id))).sessionId, c.sessionId);
+});
+test('A direct worker can continue after quiet preparation, never after a write', async (t) => {
+    for (const name of ['read', 'edit']) {
+        const f = await fullFixture(t);
+        const batch = await dispatchBatch(f, [{ id: 'editor', prompt: 'Update a module' }]);
+        const task = await f.started(batch.tasks[0]);
+        await f.plan(task, 'module');
+        const session = f.agents.get(task.sessionId).session;
+        session.append('turn/start', {});
+        session.append('tool/call', { callId: 'call', name });
+        session.append('tool/result', { message: { toolCallId: 'call', content: [] } });
+        session.append('turn/end', { reason: { kind: 'completed' } });
+        f.states.get(task.sessionId).running = false;
+        await f.sync();
+        const current = await f.tasks.get(f.root, task.id);
+        if (name === 'edit')
+            assert.equal(current.status, 'failed');
+        else {
+            assert.equal((await f.started(current)).sessionId, task.sessionId);
+            assert.match(f.calls.filter(([key]) => key === 'prompt').at(-1)?.[1].content[0].text, /No delivery was recorded/);
+        }
+    }
+});
+test('Independent acceptance sees the host timeline for direct workers', async (t) => {
+    const f = await fullFixture(t);
+    const { tasks } = await dispatchBatch(f, [{ id: 'one', prompt: 'Create a document' }, { id: 'two', prompt: 'Create a module' }]);
+    const a = await f.started(tasks[0]), b = await f.started(tasks[1]);
+    await f.plan(a, 'document');
+    await f.plan(b, 'module');
+    await f.finish(a);
+    await f.finish(b);
+    const reviewer = await f.started((await f.view()).goals[0].tasks.at(-1));
+    assert.equal(reviewer.role, 'acceptance');
+    const brief = f.calls.find(([name, input]) => name === 'prompt' && input.sessionId === reviewer.sessionId)?.[1].content[0].text;
+    assert.match(brief, /"hostEvents":/);
+    assert.match(brief, /"job":"one"/);
+    assert.match(brief, /"job":"two"/);
+    assert.match(brief, /"slots":\{"transitions":/);
+});

@@ -25,6 +25,8 @@ interface Draft {
   raw: WorkerInput
 }
 export interface Check {
+  exitCode?: number
+  shellExitCode?: number
   at?: number
   id: string
   suite: string
@@ -111,6 +113,10 @@ export interface Task extends ResourceAssignment {
   pauseRequested?: boolean
   continuation?: string
   parallelId?: string
+  delivery?: 'complete' | 'hold' | 'fail'
+  outputFile?: string
+  outputBefore?: string | null
+  stopOnExit?: number
   afterCheckpoint?: string
   checkpoint?: { at: number, evidence: string, hold: boolean }
   timeline?: { at: number, status: TaskStatus, session?: string, held: string[], blockers: string[], paused: boolean, checkpoint?: number, checks: string[], lease?: string }[]

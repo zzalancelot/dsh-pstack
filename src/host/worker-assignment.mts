@@ -148,6 +148,7 @@ export function createWorkerAssignments(ctx: WorkspaceContext, options: Assignme
     const info: Assignment = {
       sessionId: task.sessionId, coordinatorSessionId: tree.session.id, cwd: tree.cwd,
       goalId: task.goalId, taskId: task.id, role: task.role, mode: task.mode,
+      directWorker: !!task.delivery && task.role === 'worker',
       routing: task.routing === 'pending', clarifying: discussing(task),
       reportVersion: task.report?.version, acceptanceLevel: task.acceptanceLevel,
       sandboxOverride: task.sandboxOverride, allowPurge: goal.allowPurge === true,

@@ -99,6 +99,7 @@ export interface WorkspaceSettings {
   stageLimits?: Partial<import('./settings.mjs').StageLimits>
 }
 export interface TaskInput {
+  finish?: boolean
   tasks?: unknown
   followUpOf?: string
   taskId?: string
@@ -115,6 +116,7 @@ export interface TaskInput {
 }
 
 export interface Assignment {
+  directWorker?: boolean
   routing?: boolean
   clarifying?: boolean
   sessionId: string

@@ -810,19 +810,25 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
         exec.signal?.throwIfAborted()
         if (!full.phaseAllows(exec.agent.session, suffix)) throw new Error('Task operation unavailable during this phase')
         const value = await execute(exec.agent, args, exec.callId)
-        if (suffix === 'parallel' || suffix === 'create' || (suffix === 'control' && args.action === 'amend')) exec.concludeTurn?.()
+        if (suffix === 'parallel' || suffix === 'create' || (suffix === 'control' && (args.action === 'amend' || ('finish' in args && args.finish === true)))) exec.concludeTurn?.()
         return value },
     }, agent => isAgent(agent) && visible(agent, true, full.preview(agent.session)) && full.phaseAllows(agent.session, suffix))
-    register('parallel', 'Dispatch independent jobs together. Use local ids. dependencies require earlier successes. afterCheckpoint starts a competing writer after an earlier worker saves and pauses. readOnly forbids all edits. Host handles timing and queues.', {
+    register('parallel', 'One batch in submission order. Use id and the exact user clause for each job. Host supplies original context. Do not invent directories or extra requirements. Omit title and criteria unless needed. Host handles clocks, queues and evidence. Never delegate host bookkeeping.', {
       tasks: { type: 'array', minItems: 1, items: { type: 'object', additionalProperties: false,
         properties: { id: string, title: string, prompt: string, criteria: { type: 'array', minItems: 1, items: string },
-          dependencies: { type: 'array', items: string }, afterCheckpoint: string, readOnly: { type: 'boolean' } },
-        required: ['id', 'title', 'prompt', 'criteria'] } },
+          outputFile: { ...string, description: 'Primary relative file this job must produce or modify, including documents.' },
+          holdFile: { ...string, description: 'Instead of outputFile ONLY for an explicitly unfinished writer. Save this first file and retain it until control.' },
+          stopOnExit: { type: 'integer', minimum: 1, maximum: 255, description: 'Only when user requires a real failing job. End on this nonzero check exit.' },
+          dependencies: { type: 'array', items: string, description: 'Earlier local IDs that must complete successfully.' },
+          afterCheckpoint: { ...string, description: 'Queue a competing writer after this earlier holder saves. Include outputFile. Do not add the holder to dependencies.' },
+          readOnly: { type: 'boolean', description: 'No file output at all.' } },
+        required: ['id', 'prompt'] } },
     }, ['tasks'], (agent, args, id) => full.dispatch(agent, undefined, id, undefined, { tasks: args.tasks }))
     register('create', 'Forward the user message unchanged. Reuse the worker for related requests. Call once and end at the receipt.', {
       followUpOf: { ...string, description: 'Same background: "last" for the preceding request, or an earlier Goal ID (G-1 etc.). Omit for independent work.' },
     }, [], (agent, args, id) => full.dispatch(agent, undefined, id, args.followUpOf))
-    register('control', 'Manage a goal by goalId. Use amend with prompt to send new requirements back to the original analyst. Revise affected taskIds with a complete current prompt (replace obsolete instructions) and current criteria, decide a delegated approvalId with answer. Use taskId for individual controls.', {
+    register('control', 'Use taskId for individual controls. Paused jobs need resume. Blocked jobs start automatically, never revise to wake them. Only for changed requirements use revise with goalId, taskIds and replacement prompt, or amend to replan. Decide approvalId with answer.', {
+      finish: { type: 'boolean', description: 'End the turn after the final control when no new dispatch is needed. Host notifies on completion.' },
       taskId: string, goalId: string, taskIds: { type: 'array', items: string }, approvalId: string, answer: string,
       prompt: string, criteria: { type: 'array', items: string },
       action: { type: 'string', enum: ['retry','cancel','cancel-goal','pause','resume','release','revise','amend','decide'] },
