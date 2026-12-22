@@ -10,6 +10,14 @@ function followUpSource(tree: Tree, goal: Goal | undefined): goal is Goal {
     t.goalId === goal.id && t.role === 'worker' && t.status === 'failed' && !!t.reportError && !t.stopReason)
 }
 
+// A missing hint should not break an explicit reference to the last reply.
+// Do not infer a link from shared nouns, quoted text or a new-topic request.
+export function refersToLast(text: string) {
+  const start = text.trimStart()
+  if (/新话题|另一个问题|换个话题|不要沿用|忽略上|\b(?:new topic|unrelated|ignore previous)\b/i.test(start)) return false
+  return /^(?:请|麻烦)?(?:你)?(?:把|按|沿用|接着|继续|根据|基于|结合|针对|就|在)?(?:你(?:刚才|上轮|上次)?(?:提到|给出|写|说|列出|选|采用|给|用)的|(?:你)?(?:上[一两]?轮|刚才|上一条|前一条)(?:的|中|提到|说|给|写|列|选|结果|回答|结论))|^(?:based on|using|continue from|revise) (?:your |the )?(?:last|previous) (?:reply|answer|response)\b/i.test(start)
+}
+
 // A coordinator can name a goal, never a worker session. Resolve its latest
 // related turn here. The scheduler still checks availability at launch.
 export function selectFollowUp(tree: Tree, hint: string) {

@@ -38,10 +38,11 @@ DSH 按 `cordis.patch.yml` 和 `dsh-plugin.json` 加载插件。根入口 `index
 
 上表假设每次追问时原会话都可用。代码按以下顺序处理。
 
-1. **接单时**，`workspace-full` 从父会话取得原文。`worker-continuity.selectFollowUp` 只在本父会话的任务树里查找关联目标。`coordinator-messages` 用通知编号匹配已验证的公开答复，保留至多两轮相关问答供回退使用。
+1. **接单时**，`workspace-full` 从父会话取得原文。缺少关联编号时，`refersToLast` 识别对上一轮回答的明确引用，跳过换话题的请求。`worker-continuity.selectFollowUp` 只在本父会话的任务树里查找关联目标。`coordinator-messages` 用通知编号匹配已验证的公开答复，保留至多两轮相关问答供回退使用。
 2. **分配时**，`workspace-lifecycle` 调用 `worker-continuity.planContinuation`。它区分跨 Goal 的追问和同一 Goal 的阶段续用。实际占用检查在锁外执行，提交前回到父会话锁内复核归属和释放状态。[状态与恢复](STATE-MACHINES.md#工作会话交接)列出了两种路径的失败处理。
 3. **执行时**，`worker-assignment` 核对工作目录，按本轮任务设置权限、可用工具和协议。`workspace-brief` 与历史隔离逻辑都依据 `resumedFrom` 判断交接是否发生。直接续聊时使用原会话历史，避免向模型重复发送旧问答。执行或验收结束后再追问，若已匹配到相关公开问答，宿主通过 DSH 的历史压缩接口将已完成的工具交互移出模型上下文，并在接单时附上最近两轮相关公开问答。原始事件按序号保留，仍可核对先前任务的用量和交付。
-4. **交付时**，`workspace-state` 定义每个任务的事件区间。交付、证据回放与 `workspace-usage` 共用区间边界，`coordinator-messages` 生成父会话收到的结果。
+4. **L2 验收时**，`workspace-brief` 提供交付范围、待核对的简短结论和可复跑的内置套件名称。执行者报告不作为验收证据。验收者只读核查并提交报告。通过后只保留复核与收尾工具，报告重开时恢复验收工具。
+5. **交付时**，`workspace-state` 定义每个任务的事件区间。交付、证据回放与 `workspace-usage` 共用区间边界，`coordinator-messages` 生成父会话收到的结果。
 
 ## 并发与维护
 

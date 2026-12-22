@@ -34,7 +34,8 @@ export function isolateHistory(ctx: WorkspaceContext, session: Session, task: Hi
   const group: SessionEvent[] = [], calls = new Set<string>()
   let changed = false, safe = true
   const flush = () => {
-    if (group.length && safe && !calls.size) {
+    if (group.length && safe && !calls.size &&
+        (group.length > 1 || group[0]?.data.source?.kind !== 'pstack-audit')) {
       view.replace(group, 'user/message', {
         id: randomUUID(), role: 'user', source: { kind: 'pstack-audit', form: 'notice', summary: '历史任务已归档' },
         content: [{ type: 'text', text: '[Prior work archived. Follow current assignment only.]' }],
@@ -45,8 +46,23 @@ export function isolateHistory(ctx: WorkspaceContext, session: Session, task: Hi
     calls.clear()
     safe = true
   }
-  // Never shadow system/developer instructions, host policies, approvals or
-  // unknown plugin messages. Only replace complete assistant/tool exchanges.
+  // Keep the latest verbatim copy of every distinct DSH runtime reminder.
+  // Only deduplicate these four known sections from completed stages.
+  // Preserve all policy changes, unknown sections and original audit events.
+  const seen = new Set<string>(), redundant = new Set<number>()
+  for (let i = view.nodes.length - 1; i >= 0; i--) {
+    const e = view.nodes[i]
+    if (!e || e.seq >= task.eventStart || e.type !== 'user/message' || !session.isOwnSeq?.(e.seq)) continue
+    const m = session.deriveEventMessage?.(e)
+    if (m?.role !== 'user' || m.source?.kind !== 'runtime-context' ||
+        m.source.sections?.map(s => s.name).join('|') !== 'working-directory:current|sandbox:policy|approval:policy|subagent:identity' ||
+        m.content.length !== 1 || m.content[0]?.type !== 'text') continue
+    const key = JSON.stringify([m.source, m.content])
+    if (seen.has(key)) redundant.add(e.seq)
+    else seen.add(key)
+  }
+  // Never shadow system/developer instructions, approvals or unknown plugin
+  // messages. Only replace complete assistant/tool exchanges.
   for (const e of view.nodes) {
     if (!e || e.seq >= task.eventStart) { flush(); continue }
     const msg = session.deriveEventMessage?.(e)
@@ -57,8 +73,8 @@ export function isolateHistory(ctx: WorkspaceContext, session: Session, task: Hi
       }
     } else if (msg?.role === 'tool') {
       if (!msg.toolCallId || !calls.delete(msg.toolCallId)) safe = false
-    } else if (msg?.role !== 'user' || !['user','time-context','ptc-mode','skill-catalog','pstack-audit'].includes(msg.source?.kind ?? '')
-      || msg.source?.summary === '历史任务已归档') {
+    } else if (msg?.role !== 'user' || (!redundant.has(e.seq) &&
+        !['user','time-context','ptc-mode','skill-catalog','pstack-audit'].includes(msg.source?.kind ?? ''))) {
       flush()
       continue
     }
@@ -136,12 +152,18 @@ export function pruneReads(ctx: WorkspaceContext, session: Session, task: Histor
     const read = ['glob','read','grep'].includes(name)
     const group = toolGroup(name)
     const retiring = group && expired?.has(group)
-    if (!retiring && !(read && periodic && e.data.turn === turn && (e.data.step ?? 0) <= step - 4)) continue
+    // Large finished edits and checks are replayable via the same task-local
+    // page mechanism. Leave the latest steps and failed checks intact.
+    const replayable = !task.native && ['edit','write','pstack_check'].includes(name)
+    if (!retiring && !((read || replayable) && periodic && e.data.turn === turn && (e.data.step ?? 0) <= step - 4)) continue
     if (!read && (!session.isOwnSeq?.(e.seq) || task.sessionId !== session.id)) continue
     const msg = session.deriveEventMessage?.(e)
     if (!msg || msg.isError || msg.content.length !== 1 || msg.content[0]?.type !== 'text') continue
     const text = msg.content[0].text
     if (!text || text.length < 1500) continue
+    if (name === 'pstack_check') {
+      try { if (JSON.parse(text)?.passed !== true) continue } catch { continue }
+    }
     const pageId = (read ? 'read-' : 'tool-') + e.seq
     const entry = captured.get('ev-' + e.seq)
     if (entry?.tool === 'read' && entry.from === 1 && text.length <= retained &&

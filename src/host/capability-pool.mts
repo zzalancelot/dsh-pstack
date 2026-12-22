@@ -148,15 +148,18 @@ export function createCapabilityPool(ctx: CapabilityContext, dir: string, signal
       if (name === 'apply_patch') return !view?.readOnly && state.needs.has('filesystem.write') && mode('filesystem.write') !== 'disabled'
       if (!readers.has(name) && !writers.has(name)) return false
     }
+    // A validated L2 PASS freezes the check set. If a reviewer reopens
+    // the report, the ordinary review tools return on the next capture.
+    if (view?.closing) return name === 'pstack_verify' || name === 'pstack_closeout'
     if (core.has(name)) return true
     if (standard.has(name)) return state.job.mode === 'standard'
     const group = authorizedGroup(name)
     if (!group || mode(group) === 'disabled' || !(mode(group) === 'automatic' || state.needs.has(group))) return false
     const task = view?.task
     if (!task || task.id !== state.id) return false
-    // L2 already has numbered criteria. A second todo plan cannot be
-    // reconciled after the review switches to closeout.
-    if (name === 'todo_write' && task.role === 'acceptance' && task.acceptanceLevel === 'L2') return false
+    // Direct development already registers a plan. L2 tracks numbered criteria.
+    if (name === 'todo_write' && ((task.role === 'acceptance' && task.acceptanceLevel === 'L2') ||
+        (!state.job.native && task.role === 'worker' && task.intakeStart != null && task.taskType === 'development'))) return false
     if (group === 'filesystem.read') return true
     if (task.status === 'starting') return false
     if (group === 'remote.read') return true
@@ -274,6 +277,17 @@ export function createCapabilityPool(ctx: CapabilityContext, dir: string, signal
     if (fallback) state.fallback = true
     const { agent } = state
     const view = state.current()
+    // The live task becomes visible after prompt admission. Bind file needs
+    // once at capture, never on later steps after an idle eviction.
+    const task = view?.task
+    const fileWork = task?.taskType === 'development' || task?.taskType === 'research'
+    const routed = task?.role === 'worker' && task.intakeStart != null
+    const review = task?.role === 'acceptance' && task.acceptanceLevel === 'L2'
+    if (!state.workflowLoaded && !state.job.native && !state.job.routing && !state.job.clarifying &&
+        task?.id === state.id && fileWork && (routed || review)) {
+      state.workflowLoaded = true
+      if (mode('filesystem.read') !== 'disabled') touch(state, 'filesystem.read')
+    }
     state.known = new Set(available(agent).map(t => t.name))
     const allowed = new Set([...state.known].filter(n =>
       state.fallback ? n === (state.job.native ? 'pstack_worker' : 'pstack_work') : admits(state, n, view)))

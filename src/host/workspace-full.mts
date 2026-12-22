@@ -1,5 +1,5 @@
 import { analystContext } from './analyst-context.mjs'
-import { selectFollowUp, continueWorker } from './worker-continuity.mjs'
+import { refersToLast, selectFollowUp, continueWorker } from './worker-continuity.mjs'
 import { createTaskUsage } from './workspace-usage.mjs'
 import { asksOneQuestion } from './workspace-answer.mjs'
 import { receipt, recentExchanges, summaryPrefix, terminalMessage, notificationPrefix } from './coordinator-messages.mjs'
@@ -31,7 +31,7 @@ import {
 } from './workspace-goals.mjs'
 import { hasScopeBarrier } from './workspace-scheduler.mjs'
 import { resourceIssue, resourcePoolsSchema } from './workspace-resources.mjs'
-import { projectScripts, validateStages, validatePartial, artifactScript, hasReportEvidence, probeSandbox, runCheck, suiteNames, isCheck, checkScript } from './workspace-checks.mjs'
+import { checkNotice, projectScripts, validateStages, validatePartial, artifactScript, hasReportEvidence, probeSandbox, runCheck, suiteNames, isCheck, checkScript } from './workspace-checks.mjs'
 
 export { coordinatorNotice } from './coordinator-intake.mjs'
 export { createTaskUsage }
@@ -269,8 +269,9 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
       const request = command && commands.has(command) ? original?.trimStart().slice(command.length).trimStart() : original
       if (!args && (!request?.trim() || request.startsWith(summaryPrefix))) throw new Error('Missing user request')
       const { data, goal, tasks } = intake(tree, args, request, taskId, callId, available)
-      if (!args && followUpOf && phases.get(agent.session) !== 'dispatch') {
-        const prior = selectFollowUp(tree, followUpOf)
+      const hint = followUpOf ?? (request && refersToLast(request) ? 'last' : undefined)
+      if (!args && hint && phases.get(agent.session) !== 'dispatch') {
+        const prior = selectFollowUp(tree, hint)
         if (prior) {
           goal.followUpOf = prior.id
           const history = recentExchanges(tree, events, prior)
@@ -675,7 +676,11 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
         if (failure && !listing && allowsInventory(t) && pool.canRead(exec.agent) && /no sandbox backend|sandbox.*unavailable/i.test(errorMessage(failure)))
           throw new Error(errorMessage(failure) + ' Use pstack_check suite=inventory and targeted reads instead.')
         if (failure) throw failure
-        return remote ? { ...result, remote } : result
+        const receipt = remote ? { ...result, remote } : result
+        if (!result?.passed || !exec.concludeTurn || t.role !== 'acceptance' || t.acceptanceLevel !== 'L2') return receipt
+        const outstanding = t.mandatorySuites?.filter(name => !t.checks?.findLast(c => c.suite === name)?.passed)
+        return { ...receipt, next: outstanding?.length ? 'Check required suites: ' + outstanding.join(', ') :
+          'Compare fresh evidence to criteria. If covered submit pstack_work report now. Otherwise check only missing claims. Do not register, replan or duplicate checks.' }
       })
     }
     return locked(id, async () => {
@@ -871,9 +876,14 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
         return { accepted: true, verdict: task.report.verdict, version: task.report.version, phase: task.phase,
           ...(acceptance ? { next: verify + 'call pstack_closeout({"kind":"read-only"}) last. After VERIFIED first line PASS.' } : {}) }
       }
+      // The registered write scopes are the request. Loading tools does not
+      // grant a scope. Each edit is still checked against the live assignment.
+      const granted = args.action === 'register' && task.granted && task.writeScopes.length
+      const files = granted ? pool.request(exec.agent, 'filesystem.write') : undefined
       return clone({ phase: task.phase, parked: task.park, blockers: task.blockers, scopes: task.writeScopes, report: task.report,
-        ...(args.action === 'register' && task.granted && task.writeScopes.length ?
-          { next: 'Granted. Use pstack_work(action="capabilities", capability="filesystem.write") for edit/write. Re-read before editing.' } : {}) })
+        ...(files ? { files, next: files.status === 'granted'
+          ? 'Granted. Batch reads of latest targets, then batch independent short edits.'
+          : 'Check your allowed tools. Request filesystem.write if unavailable.' } : {}) })
     })
   }
 
@@ -1205,7 +1215,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
   if (typeof tools()?.register === 'function') {
     const register = (name: string, description: string, properties: object, required: string[], execute: typeof worker | typeof clarify | typeof selectWorkflow, schema = {}) => registerPublicTool(tools(), {
       name, description, parameters: { type: 'object', additionalProperties: false, properties, required, ...schema },
-      output: { schema: { type: 'object', additionalProperties: true }, render: (_args: unknown, value: unknown) => [{ type: 'text', text: JSON.stringify(value) }] },
+      output: { schema: { type: 'object', additionalProperties: true }, render: (_args: unknown, value: unknown) => [{ type: 'text', text: JSON.stringify(name === 'pstack_check' ? checkNotice(value) : value) }] },
       execute,
     }, agent => {
       const job = isAgent(agent) && assignment(agent.session)
@@ -1213,14 +1223,14 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
       if (job.routing) return name === 'pstack_route'
       return name !== 'pstack_route' && (name === 'pstack_clarify') === !!job.clarifying
     })
-    register('pstack_route', 'Optional. For self-contained requests reply directly without tools. Route by the final deliverable, even when the first step is reading. Choose research only for read-only file questions, calculations and static reports. Only explore for temporary reads if unsure, then choose a workflow. Use assessment for project analysis, diagnosis/test/review for executable checks. Use direct for edits, fixes and features including tests, even across files. Only single/parallel for separate analysis then implementation. For loopback websites use test and pstack_check runtime with curl. discussion/product for clarification, plan for plan only. Omit optional fields including acceptanceLevel unless explicitly requested.',
+    register('pstack_route', 'Optional. For self-contained requests reply directly without tools. Route by the final deliverable, even when the first step is reading. Choose research only for read-only file questions, calculations and static reports. Only explore for temporary reads if unsure, then choose a workflow. Use assessment for project analysis, diagnosis/test/review for executable checks. Use direct for edits, fixes and features including tests, even across files. Direct and research request file reads. Only single/parallel for separate analysis then implementation. For loopback websites use test and pstack_check runtime with curl. discussion/product for clarification, plan for plan only. Omit optional fields including acceptanceLevel unless explicitly requested.',
       { action: { type: 'string', enum: ['explore', ...workerRoutes] },
         criteria: strings, constraints: strings, acceptanceLevel: { type: 'string', enum: acceptanceLevels },
         requiredCapabilities: { type: 'array', items: { type: 'string', enum: ['isolatedShell','remoteInventory'] } } },
       ['action'], selectWorkflow)
     register('pstack_clarify', 'Use context for project references, ask for missing decisions, confirm for prototype or implementation, deliver for advice only. Only context continues the turn.',
       clarificationSchema, ['action'], clarify)
-    register('pstack_work', 'inventory: after inventory check, query top/namedTests/tests/fixtures/helpers/files/extensions, optional relative scope, summaryOnly or offset=nextOffset. capabilities: request filesystem.read, filesystem.write, browser, mobile or remote.read via capability for next step. skills: ask parent for a needed capability before acting. Use returned instructions within existing permissions. If choose, request one returned category. permission: ask for isolatedShell only in ask mode, never system elevation. question/upgrade: ask user in parent via DSH, then stop. context: session policy, capabilities, instructions and log. details: full task or delivery by taskId. evidence: query=reads for merged ranges, list by taskId, replay by evidenceId and offset or line. Historical only, recheck changed files. page: copy pageId AND offset from a returned page hint only. register: plan + relative writeScopes before edits/additions. dependencies are existing task IDs only. report: verdict and nonempty evidence string REQUIRED, coverage {C1:["evidence"],C2:["ev-12"]}. supplement: draftId after targeted reads. remap: draftId + coverage only; acceptance ISSUES needs owner taskId.',
+    register('pstack_work', 'register: short plan + relative writeScopes before edits. Loads granted write tools. Never register in acceptance. capabilities: request a group via capability. skills: ask parent by capability, follow within permissions. permission: isolatedShell in ask mode only. Stop after permission, question or upgrade. context: policy and log. details: task or delivery by taskId. evidence: query=reads, or replay evidenceId with offset or line. Recheck changed files. page: copy returned pageId and offset. Research inventory: query after inventory check. report: verdict, nonempty evidence string, coverage {C1:["proof"]}. ISSUES needs owner taskId. supplement: draftId after reads. remap: draftId + coverage.',
       { action: { type: 'string', enum: ['register','upgrade','question','conflict','report','details','context','skills','capabilities','page','inventory','evidence','remap','supplement','permission'] },
         query: { type: 'string', enum: ['top','tests','fixtures','helpers','files','extensions','reads','namedTests'] }, scope: text, summaryOnly: { type: 'boolean' },
         draftId: text, evidenceId: text, line: { type: 'integer', minimum: 1 }, pageId: text, offset: { type: 'integer', minimum: 0 },
@@ -1252,7 +1262,14 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
   }
   function promptContext(session: Session) {
     const { task, goal } = workerFor(session, true) ?? {}
-    if (task) return { task, goal, readOnly: assignment(session)?.context?.policy?.readOnly }
+    const job = assignment(session)
+    if (task) return { task, goal, readOnly: job?.context?.policy?.readOnly }
+    if (job?.role === 'acceptance' && job.acceptanceLevel === 'L2' && job.reportVersion) {
+      const review = trees.get(job.coordinatorSessionId)?.data.tasks.find(t =>
+        t.id === job.taskId && t.sessionId === session.id && t.phase === 'reported' &&
+        t.report?.verdict === 'PASS' && t.report.version === job.reportVersion)
+      if (review) return { task: review, closing: true, readOnly: true }
+    }
     return undefined
   }
   function readResult(exec: TaskExecution, result: {content?: Part[], isError?: boolean}, nativeTask?: Pick<Task, 'eventStart' | 'eventEnd' | 'sessionId'> & {native?: boolean}) {

@@ -36,11 +36,14 @@ export interface CapabilityContext {
 }
 export interface Job { routing?: boolean; clarifying?: boolean; taskId: string; native?: boolean; mode?: string | undefined }
 export interface TaskView {
+  closing?: boolean
   readOnly?: boolean | undefined
   task?: {
     id: string
     status?: string
     exploring?: boolean
+    intakeStart?: number
+    taskType?: string
     granted?: boolean
     role?: string
     acceptanceLevel?: string | undefined
@@ -62,6 +65,7 @@ export interface State {
   expired: Set<ToolGroup>
   lastStep?: { turn: number; step: number }
   known?: Set<string>
+  workflowLoaded?: boolean
   fallback?: boolean
   expect?: boolean
   starting?: boolean

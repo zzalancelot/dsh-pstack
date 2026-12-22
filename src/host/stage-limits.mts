@@ -48,10 +48,13 @@ export function beforeFirstEdit(events: StageEvent[], namedSuite: (name: string)
       continue
     }
     const args = parseOutput(data.arguments)
+    // A fully paired native todo update is session bookkeeping. It cannot
+    // establish preparation by itself and must never be replayed.
+    if (data.name === 'todo_write') continue
     if (data.name === 'pstack_route' && args.action === 'direct') continue
     if (data.name === 'pstack_check' && typeof args.suite === 'string' && namedSuite(args.suite) && args.script === undefined) continue
     if (data.name !== 'pstack_work') return false
-    if (args.action === 'register' || args.action === 'page') continue
+    if (['register','page','details','context','evidence'].some(action => args.action === action)) continue
     if (args.action !== 'capabilities' && args.action !== 'skills') return false
     if (args.capability === 'filesystem.write') prepared = true
     else if (args.capability !== 'filesystem.read') return false

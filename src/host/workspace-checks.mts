@@ -217,6 +217,14 @@ export function probeSandbox(tools: Registry, exec: Execution, task: Task, provi
   return result
 }
 
+// Keep native receipts and stored evidence intact. Hashes are for the
+// verifier. The model needs the check id, result and actual command output.
+export function checkNotice(value: unknown) {
+  if (!isRecord(value) || !value.passed || !value.terminal || !value.id || !value.outputHash) return value
+  const { fingerprint, commandHash, outputHash, at, ...receipt } = value
+  return receipt
+}
+
 export async function runCheck(tools: Registry, exec: Execution, cwd: string, task: Task, suite: string, script?: string, provider?: SeatbeltProvider) {
   const source = checkScript(suite, script)
   const body = suite === 'build' ? buildCommand(source) : source
