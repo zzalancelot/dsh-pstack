@@ -1,5 +1,6 @@
 import { isRuns } from './usage-response'
 import { responseBody } from './http'
+import { cliModelLabel } from '../shared/models.mjs'
 import type { Metric, Tokens, ModelUsage, RunSession, Run } from '../shared/ledger.mjs'
 import { BASE, React, Modal } from './host'
 
@@ -133,6 +134,7 @@ function groupLedgerRuns(runs: Run[]) {
         tools: [],
         skills: new Set(),
         verification: [],
+        cliReviews: [],
         closeout: [],
       }
       item.calls += row.calls ?? 0
@@ -140,6 +142,7 @@ function groupLedgerRuns(runs: Run[]) {
       item.tokens = add(item.tokens, row.tokens)
       for (const skill of row.skills) item.skills.add(skill)
       for (const field of ['verification', 'closeout'] as const) item[field].push(...row[field])
+      item.cliReviews?.push(...(row.cliReviews ?? []))
       item.tools.push(...row.tools)
       group.sessions.set(row.id, item)
     }
@@ -311,6 +314,9 @@ function runDetail(group: RunGroup, selectedRun: string, selectRun: Select) {
               {s.verification.join(' / ')}
             </div>
           )}
+          {s.cliReviews?.map((review, index) => (
+            <div key={index}>{review.reused ? '复用评审 · ' : 'CLI 评审 · '}{cliModelLabel(review)}</div>
+          ))}
           {s.closeout.length > 0 && (
             <div>
               {'收尾 · '}

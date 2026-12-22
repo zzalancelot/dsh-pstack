@@ -136,3 +136,32 @@ test('saving the automatic authorization option synchronizes after persistence a
     assert.equal(f.writes.length, 1);
     assert.equal((await request('invalid')).status, 400);
 });
+test('saving disabled channels preserves offline bindings and skips authorization, re-enabling restores routes', async () => {
+    const f = fixture();
+    const original = { models: { 'bug-fix': 'vendor/code' }, pools: { strong: 'vendor/pro@high' }, verificationModel: 'vendor/code', verificationCli: '' };
+    const entry = { options: { config: structuredClone(original) } };
+    let handler;
+    const previous = f.ctx.get;
+    f.ctx.fiber = { entry };
+    f.ctx.get = (key) => key === 'webServer' ? { register: (spec) => { handler = spec.handler; } }
+        : key === 'configEditor' ? { edit: async (_entry, change) => { entry.options.config = change(entry.options.config); } } : previous(key);
+    const settings = normalizeConfig(original);
+    registerConfigRoute(f.ctx, settings);
+    const post = async (disabledProviders, fields = {}) => {
+        let status;
+        await handler({ method: 'POST', url: '/api/dsh-pstack/config', async *[Symbol.asyncIterator]() {
+                yield Buffer.from(JSON.stringify({ revision: configRevision(entry.options.config), disabledProviders, ...fields }));
+            } }, { writeHead: (code) => { status = code; }, end() { } });
+        return status;
+    };
+    assert.equal(await post(['vendor/code']), 400);
+    assert.equal(await post(['vendor'], original), 200);
+    assert.deepEqual(entry.options.config, { ...original, disabledProviders: ['vendor'] });
+    assert.deepEqual(settings.disabledProviders, ['vendor']);
+    await syncHostAuthorization(f.ctx, settings, { agent: { options: { provider: 'vendor', model: 'parent' } } });
+    assert.deepEqual(f.catalog, []);
+    assert.deepEqual(f.writes, []);
+    assert.equal(await post([], original), 200);
+    assert.deepEqual(settings.disabledProviders, []);
+    assert.deepEqual(f.state().allowedModels, [{ provider: 'vendor', model: 'code' }, { provider: 'vendor', model: 'pro' }]);
+});

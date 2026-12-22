@@ -1,3 +1,4 @@
+import { supportsCliModel, routeDisabled } from '../../shared/models.mjs'
 import { React, h } from '../host'
 import { S } from '../styles'
 import type { Editable } from './types'
@@ -42,7 +43,7 @@ export function independentReview({
         ...(draft.verificationModel && !nativeRoutes.includes(draft.verificationModel)
           ? [
               <option key="missing" value={draft.verificationModel} disabled={true}>
-                {draft.verificationModel + '（不可用）'}
+                {draft.verificationModel + (routeDisabled(draft, draft.verificationModel) ? '（渠道已禁用）' : '（不可用）')}
               </option>,
             ]
           : []),
@@ -51,7 +52,7 @@ export function independentReview({
             key={cli.id}
             value={cli.id}
             disabled={!cli.available || !cli.reviewSupported}
-          >{`${cli.id}（${cli.checking ? '检查中' : !cli.available ? (cli.checked ? '不可用' : '待检查') : cli.reviewSupported ? '只读独立评审' : '暂不支持独立评审'}）`}</option>
+          >{`${cli.id}（${cli.disabled ? '已禁用' : cli.checking ? '检查中' : !cli.available ? (cli.checked ? '不可用' : '待检查') : cli.reviewSupported ? '只读独立评审' : '暂不支持独立评审'}）`}</option>
         )),
         ...(draft.verificationCli && !candidates.has(draft.verificationCli)
           ? [
@@ -65,6 +66,9 @@ export function independentReview({
       ]}
     </select>,
 
+    draft.verificationCli && supportsCliModel(draft.verificationCli) && (
+      <div style={S.intro}>{`评审模型 · ${inventory.modelHint(draft.verificationCli)}，可在「CLI 配置」中指定。`}</div>
+    ),
     draft.verificationModel && (
       <div style={S.intro}>将任务范围和变更证据发送给所选模型单独评审。模型无法调用工具或运行测试。</div>
     ),

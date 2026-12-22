@@ -1,7 +1,7 @@
 import type { Agent, Session, Message } from './workspace-domain.mjs'
 import type { Decision, TaskExecution, WorkerInput, WorkspaceContext, WorkspaceRuntime } from './workspace-services.mjs'
 import type { createWorkerOptimizer } from './worker-optimizer.mjs'
-import { isNativeRoute } from '../shared/models.mjs'
+import { isNativeRoute, type ProviderPolicy } from '../shared/models.mjs'
 
 import type { DelegateDispatch as Dispatch } from './delegation.mjs'
 interface Job {
@@ -22,7 +22,7 @@ import { isolateHistory } from './worker-history.mjs'
 
 // Native agents keep their own preset, approval pipeline and completion channel.
 // Expose only worker-scoped operations, never the Full task manager.
-export function standardWorkers(ctx: WorkspaceContext, runtime: WorkspaceRuntime, optimizer: ReturnType<typeof createWorkerOptimizer>, signal: AbortSignal) {
+export function standardWorkers(ctx: WorkspaceContext, runtime: WorkspaceRuntime, optimizer: ReturnType<typeof createWorkerOptimizer>, signal: AbortSignal, policy: ProviderPolicy = {}) {
   const live = new WeakMap<Session, Job>(), assignments = new Map<string, Dispatch>()
   const skills = coordinatorSkills(ctx, () => ctx.get('sessionController'), signal)
   const tools = ctx.get('tools')
@@ -82,7 +82,7 @@ export function standardWorkers(ctx: WorkspaceContext, runtime: WorkspaceRuntime
     const { dispatch, agent, parent } = entry
     if (dispatch && !dispatch.switched && agent.model?.select && agent.followup && agent.whenIdle &&
         runtime.taskId?.(parent) === dispatch.taskId && runtime.isActive(parent)) {
-      const alternate = await authorizedAlternate(ctx, dispatch, payload.signal)
+      const alternate = await authorizedAlternate(ctx, dispatch, payload.signal, policy)
       if (alternate && !payload.signal.aborted && !signal.aborted && live.get(agent.session) === entry &&
           runtime.taskId?.(parent) === dispatch.taskId && runtime.isActive(parent)) {
         dispatch.switched = true
@@ -95,7 +95,7 @@ export function standardWorkers(ctx: WorkspaceContext, runtime: WorkspaceRuntime
               runtime.taskId?.(parent) !== dispatch.taskId || !runtime.isActive(parent) ||
               end?.data.reason?.error?.code !== 'TRANSPORT' || end.data.turn !== payload.turn) return
           const allowed = ctx.get('subagentModelSelection')?.allowedRoutes()
-          if (!Array.isArray(allowed) || !allowed.some((r: unknown) => isNativeRoute(r) && r.provider === provider && r.model === model))
+          if (policy.disabledProviders?.includes(provider) || !Array.isArray(allowed) || !allowed.some((r: unknown) => isNativeRoute(r) && r.provider === provider && r.model === model))
             return runtime.transport?.(parent, agent.session.id, dispatch)
           if (!agent.model?.select || !agent.followup) return runtime.transport?.(parent, agent.session.id, dispatch)
           agent.model.select({ provider, model, ...(reasoning_effort ? { reasoningEffort: reasoning_effort } : {}) })
@@ -129,12 +129,12 @@ export function standardWorkers(ctx: WorkspaceContext, runtime: WorkspaceRuntime
   return { attach, step, get: (session: Session) => live.get(session), dispose: (session: Session) => live.delete(session) }
 }
 
-export async function authorizedAlternate(ctx: WorkspaceContext, dispatch: Pick<Dispatch, 'candidates' | 'route'>, signal: AbortSignal) {
+export async function authorizedAlternate(ctx: WorkspaceContext, dispatch: Pick<Dispatch, 'candidates' | 'route'>, signal: AbortSignal, settings: ProviderPolicy = {}) {
   const policy = ctx.get('subagentModelSelection'), llm = ctx.get('llm')
   if (!policy?.allowedRoutes || !llm?.resolveCallConfig) return
   for (const candidate of dispatch.candidates) {
     const { provider, model, reasoning_effort } = candidate.invocation ?? {}
-    if (!provider || !model || candidate.status !== 'available' || candidate.route === dispatch.route ||
+    if (!provider || !model || settings.disabledProviders?.includes(provider) || candidate.status !== 'available' || candidate.route === dispatch.route ||
         candidate.route !== provider + '/' + model) continue
     try {
       const allowed = () => {

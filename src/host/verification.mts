@@ -1,4 +1,6 @@
 import { isRecord } from '../shared/contracts.mjs'
+import { cliModelArgs, cliUsage, cursorReportedModel } from './cli-models.mjs'
+import { routeDisabled } from '../shared/models.mjs'
 import type { LanguageModels } from './model-context-services.mjs'
 import type { Manifest } from './review-evidence.mjs'
 import type {
@@ -73,7 +75,7 @@ function isCacheEntry(value: unknown): value is CacheEntry & { signature: string
 }
 
 const cacheSignature = (secret: string, entry: CacheEntry) => createHmac('sha256', secret).update(JSON.stringify([entry.cacheKey, entry.fingerprint,
-  entry.result?.id, entry.result?.reviewer, entry.result?.taskScope,
+  entry.result?.id, entry.result?.reviewer, entry.result?.cliModel, entry.result?.taskScope,
   entry.result?.verdict, entry.result?.timestamp, entry.result?.evidence, entry.result?.summary, entry.result?.findings])).digest('hex')
 
 /** A launcher is often a stub that execs a separately installed backend, so its bytes
@@ -223,6 +225,8 @@ async function reviewWithCli(settings: VerificationSettings, cwd: string, scope:
     const prompt = `${REVIEW_POLICY}\n\nEvidence bundle:\n${bundle}\n\nSource root: ${resolve(cwd)}\nWritable scratch workspace and TMPDIR: ${scratch}\nBudget: You may run at most ${settings.verificationMaxCommands ?? 4} commands. Reach a verdict with the evidence supplied; if you must look further, name the specific file and reason. Supplied checks may be run within this budget.\nScope:\n${String(scope).slice(0, 12000)}`
     const invocation = buildReviewerInvocation(name, { scratch, schemaPath, outputPath, sourceRoot: resolve(cwd) })
     if (!invocation) throw new Error('Unsupported review CLI')
+    const cliModel = await cliUsage(name, settings.cliModels?.[name] ?? '')
+    invocation.args.splice(1, 0, ...cliModelArgs(cliModel.requested))
     const args = invocation.promptOverStdin ? invocation.args : [...invocation.args, prompt]
     // Cursor reads the source workspace via --workspace and starts in the scratch, so
     // any relative writes a misbehaving reviewer attempts land outside the source.
@@ -233,10 +237,12 @@ async function reviewWithCli(settings: VerificationSettings, cwd: string, scope:
     if (name === 'codex') {
       let report: unknown
       try { report = JSON.parse(await readFile(outputPath, 'utf8')) } catch { /* handled as blocked */ }
-      return { run, report: isValidCodexReport(report) ? report : null }
+      cliModel.reported = run.diagnostics.reportedModel ?? ''
+      return { run, cliModel, report: isValidCodexReport(report) ? report : null }
     }
     const parsed = parseCursorReport(run.stdout)
-    return { run, report: parsed.valid ? parsed.report : null }
+    cliModel.reported = cursorReportedModel(run.stdout)
+    return { run, cliModel, report: parsed.valid ? parsed.report : null }
   } finally { await rm(temporary, { recursive: true, force: true }) }
 }
 
@@ -286,7 +292,7 @@ async function executeVerification(settings: VerificationSettings, cwd: string, 
     : report.findings.length ? 'ISSUES' : report.verdict
   const summary = cancelled ? '独立评审已取消。' : run.timedOut ? `独立评审超时（${timeoutMs / 1000} 秒，阶段 ${run.diagnostics.stage}）；原因尚未确定，请查看诊断证据。` : run.code !== 0 ? `独立评审退出码 ${run.code}。`
     : !valid ? '独立评审未返回合格的结构化结论。' : before !== after ? '评审期间工作区发生变化，本次结论不覆盖当前代码。' : report.summary
-  const result: Receipt = { id, reviewer, verdict, cacheKey, timestamp: new Date().toISOString(), reused: false, summary, findings: valid ? report.findings : [], fingerprint: after,
+  const result: Receipt = { id, reviewer, ...(attempt.cliModel ? { cliModel: attempt.cliModel } : {}), verdict, cacheKey, timestamp: new Date().toISOString(), reused: false, summary, findings: valid ? report.findings : [], fingerprint: after,
     modelDiversity: 'not-verified', taskScope: String(scope).slice(0, 12000), diagnostics: run.diagnostics,
     isolation: reviewIsolation(settings) }
   if (identity.scopeRecord) {
@@ -307,6 +313,7 @@ async function executeVerification(settings: VerificationSettings, cwd: string, 
 export async function verifyProject(settings: VerificationSettings, cwd: string, scope: string,
   signal: AbortSignal, options: VerificationOptions = {}): Promise<VerificationResult> {
   signal.throwIfAborted()
+  if (routeDisabled(settings, reviewerRoute(settings))) throw new Error('独立评审渠道已禁用，请更换评审渠道或重新启用。')
   const startedAt = Date.now(), phases: Record<string, number> = { fingerprintBeforeStartedAt: 0 }
   const root = await realpath(cwd)
   const files: Manifest | undefined = settings.reviewContext?.worker ? [] : undefined
@@ -321,6 +328,7 @@ export async function verifyProject(settings: VerificationSettings, cwd: string,
     : await reviewerIdentity(resolveCli(settings, settings.verificationCli), settings.verificationCli, options)
   // The reviewer reads the source root, so a receipt only describes the workspace that produced it.
   const cacheKey = hash(JSON.stringify([root, before, hash(String(scope)), packageVersion, settings.verificationModel || settings.verificationCli, reviewerVersion,
+    settings.verificationModel ? '' : settings.cliModels?.[settings.verificationCli] ?? '',
     PROMPT_SCHEMA_VERSION, semanticsIdentity(settings), hash(bundle), ...(scopeRecord ? [hash(scopeRecord)] : []), settings.verificationMaxCommands ?? 4]))
   // No identity means distinct reviewers would collapse onto one key: run, but never cache.
   const identity = { startedAt, phases, before, bundle, scopeRecord, cacheKey, cacheable: reviewerVersion !== null }

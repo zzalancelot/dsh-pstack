@@ -1,7 +1,10 @@
 export interface Draft {
+  disabledProviders: string[]
+  disabledClis: string[]
   models: Record<string, string>
   efforts: Record<string, string>
   pools: Record<string, string>
+  cliModels: Record<string, string>
   cliPaths: Record<string, string>
   verificationModel: string
   verificationCli: string
@@ -21,6 +24,7 @@ export interface Baseline {
   revision: string
 }
 export interface Cli {
+  defaultModel?: string
   id: string
   source: 'acp' | 'extra' | 'scan' | 'override'
   path?: string

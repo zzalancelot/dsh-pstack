@@ -31,7 +31,7 @@ export async function syncHostAuthorization(ctx: ModelContext, settings: Binding
       signal?.throwIfAborted()
       const candidates = new Set(routesInUse(settings))
       const parent = currentSelection(agent)
-      if (parent?.provider && parent?.model) candidates.add(keyOf(parent))
+      if (parent?.provider && parent?.model && !settings.disabledProviders?.includes(parent.provider)) candidates.add(keyOf(parent))
       const checked = await Promise.all([...candidates].map(async route => ({ route, ...await routeEfforts(ctx, route) })))
       const desired = checked.filter(row => !row.error).map(row => parse(row.route))
       const issues = checked.filter(row => row.error).map(row => `未自动授权 ${row.route}：${row.error}`)

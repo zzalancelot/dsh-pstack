@@ -1,3 +1,4 @@
+import { routeDisabled } from '../shared/models.mjs'
 import type { ModelContext } from './model-context-services.mjs'
 import type { Settings } from './settings.mjs'
 import { checkCli } from './cli-health.mjs'
@@ -5,10 +6,12 @@ import { checkCli } from './cli-health.mjs'
 /** Check selected routes once, never return provider errors or CLI output. */
 export async function checkSettingsHealth(ctx: ModelContext, settings: Partial<Settings>, { timeoutMs = 15000, signal }: { timeoutMs?: number; signal?: AbortSignal } = {}) {
   const selected = new Map<string, Set<string>>()
+  const skipped = new Set<string>()
   const collect = (value: unknown, effort = '') => {
     for (const part of String(value ?? '').split(',')) {
       const [route, inline] = part.trim().split('@')
       if (!route || route === 'inherit') continue
+      if (routeDisabled(settings, route)) { skipped.add(route); continue }
       const efforts = selected.get(route) ?? new Set<string>()
       selected.set(route, efforts.add(inline || effort))
     }
@@ -55,6 +58,7 @@ export async function checkSettingsHealth(ctx: ModelContext, settings: Partial<S
     finally { clearTimeout(timer) }
   }))
   const unavailable = checked.filter(item => !item.available).map(item => item.route)
+  const message = unavailable.length ? `${unavailable.join('、')} 不可用` : selected.size ? '都可用' : '没有可检查的模型'
   return { available: unavailable.length === 0, unavailable,
-    message: unavailable.length ? `${unavailable.join('、')} 不可用` : '都可用' }
+    message: skipped.size ? `${message}，已跳过禁用渠道的 ${skipped.size} 个模型或 CLI` : message }
 }

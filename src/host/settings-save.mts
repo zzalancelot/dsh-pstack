@@ -1,5 +1,5 @@
 import { errorMessage, isRecord } from '../shared/contracts.mjs'
-import { splitEffort } from '../shared/models.mjs'
+import { cliSelection, supportsCliModel, validCliModel, splitEffort, routeDisabled, validCliList, validProviderList } from '../shared/models.mjs'
 import { configuredCliIds } from './detect-models.mjs'
 import { POOLS, ROLES, validLimit, type Settings } from './settings.mjs'
 import { collectCatalogue, routesOf, routeEfforts } from './model-catalog.mjs'
@@ -35,11 +35,30 @@ export async function saveSettings(ctx: SettingsContext, settings: Settings, req
   const current = readConfiguration(ctx, settings).config
   if (body.models !== undefined && !isRecord(body.models)) return send(400, { ok: false, reason: 'models must be an object' })
   const patch: Patch = { models: {} }
+  if (body.disabledClis !== undefined) {
+    if (!validCliList(body.disabledClis)) return send(400, { ok: false, reason: 'CLI 列表只能包含 CLI ID。' })
+    patch.disabledClis = [...new Set(body.disabledClis)].sort()
+  }
+  if (body.disabledProviders !== undefined) {
+    if (!validProviderList(body.disabledProviders)) return send(400, { ok: false, reason: '渠道列表只能包含渠道 ID。' })
+    patch.disabledProviders = [...new Set(body.disabledProviders)].sort()
+  }
   if (body.models) {
     for (const [key, value] of Object.entries(body.models)) {
       if (typeof value !== 'string') return send(400, { ok: false, reason: `models.${key} must be a string` })
     }
     patch.models = Object.fromEntries(Object.entries(body.models).filter((pair): pair is [string, string] => typeof pair[1] === 'string'))
+  }
+  if (body.cliModels !== undefined) {
+    if (!isRecord(body.cliModels)) return send(400, { ok: false, reason: 'CLI 模型配置无效。' })
+    const cliModels: Record<string, string> = {}
+    for (const [id, value] of Object.entries(body.cliModels)) {
+      if (!supportsCliModel(id) || typeof value !== 'string' || (value.trim() && !validCliModel(value.trim()))) {
+        return send(400, { ok: false, reason: '请填写有效的 Codex 或 Cursor 模型 ID。' })
+      }
+      cliModels[id] = value.trim()
+    }
+    patch.cliModels = cliModels
   }
   if (body?.cliPaths !== undefined) {
     const paths: Record<string,string> = {}
@@ -74,6 +93,8 @@ export async function saveSettings(ctx: SettingsContext, settings: Settings, req
   }
 
   const candidate = { ...current, ...patch, cliPaths: { ...current.cliPaths, ...patch.cliPaths } }
+  // A channel toggle must round-trip its saved bindings even while the provider is offline.
+  const dormant = (route: string) => routeDisabled(current, route) || routeDisabled(candidate, route)
   const cliIds = configuredCliIds(candidate).map(id => `cli:${id}`)
   const liveCatalogue = await collectCatalogue(ctx)
   const allowed = new Set(['inherit', ...routesOf(liveCatalogue), ...cliIds])
@@ -91,7 +112,7 @@ export async function saveSettings(ctx: SettingsContext, settings: Settings, req
       return
     }
     for (const part of parts) {
-      if (!allowed.has(part)) {
+      if (!allowed.has(part) && !(part === current.models[key] && dormant(part))) {
         send(400, { ok: false, reason: `models.${key}: ${part} is not one of ${[...allowed].join(', ')}` })
         return
       }
@@ -169,9 +190,14 @@ export async function saveSettings(ctx: SettingsContext, settings: Settings, req
       for (const part of parts) {
         const [route, inline] = splitEffort(part)
         const effort = inline.trim()
+        if (dormant(route) && current.pools[key]?.split(',').some(entry => entry.trim() === part)) continue
         if (!allowed.has(route)) {
           send(400, { ok: false, reason: `pools.${key}: ${route} is not one of ${[...allowed].join(', ')}` })
           return
+        }
+        if (route.startsWith('cli:')) {
+          try { cliSelection(part, candidate) }
+          catch (error) { return send(400, { ok: false, reason: errorMessage(error) }) }
         }
         if (effort !== '' && route.includes('/')) {
           const info = await routeEfforts(ctx, route)
@@ -216,7 +242,7 @@ export async function saveSettings(ctx: SettingsContext, settings: Settings, req
       // a hand-written list that drifts when a provider changes.
       if (trimmed !== '' && shape === 'single') {
         const route = models[key] ?? current.models[key]
-        if (typeof route === 'string' && route.includes('/') && route !== 'inherit') {
+        if (typeof route === 'string' && route.includes('/') && !routeDisabled(candidate, route)) {
           const info = await routeEfforts(ctx, route)
           if (info.error === '' && info.efforts.length > 0 && !info.efforts.includes(trimmed)) {
             send(400, {
@@ -235,7 +261,8 @@ export async function saveSettings(ctx: SettingsContext, settings: Settings, req
   if (body?.verificationCli !== undefined) {
     const value = body.verificationCli
     const known = new Set(configuredCliIds(candidate))
-    if (typeof value !== 'string' || (value !== '' && !known.has(value))) {
+    const retained = value === current.verificationCli && dormant(`cli:${current.verificationCli}`)
+    if (typeof value !== 'string' || (value !== '' && !retained && !known.has(value))) {
       send(400, { ok: false, reason: `verificationCli: ${String(value)} is not a configured CLI` })
       return
     }
@@ -244,7 +271,8 @@ export async function saveSettings(ctx: SettingsContext, settings: Settings, req
   }
   if (body?.verificationModel !== undefined) {
     const value = body.verificationModel
-    if (typeof value !== 'string' || (value && (!routesOf(liveCatalogue).includes(value) || patch.verificationCli))) {
+    const retained = value === current.verificationModel && dormant(current.verificationModel)
+    if (typeof value !== 'string' || (value && (patch.verificationCli || (!retained && !routesOf(liveCatalogue).includes(value))))) {
       send(400, { ok: false, reason: '请选择一个已配置的评审模型或本地 CLI。' })
       return
     }
@@ -254,6 +282,9 @@ export async function saveSettings(ctx: SettingsContext, settings: Settings, req
 
   try {
     const result = await saveConfiguration(editor, ctx.fiber.entry, body.revision, patch)
+    // Also update already registered dispatch guards until the host reloads this plugin.
+    if (patch.disabledClis) settings.disabledClis.splice(0, settings.disabledClis.length, ...patch.disabledClis)
+    if (patch.disabledProviders) settings.disabledProviders.splice(0, settings.disabledProviders.length, ...patch.disabledProviders)
     const authorization = await syncHostAuthorization(ctx, { ...current, ...patch,
       models: { ...current.additionalModels, ...current.models, ...patch.models }, pools: { ...current.pools, ...patch.pools } })
     send(200, { ok: true, ...result, authorization })

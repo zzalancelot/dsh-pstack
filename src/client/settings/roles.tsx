@@ -1,20 +1,22 @@
 import { fetchBody } from '../http'
-import { hasModelFields } from './draft'
+import { isRecord } from '../../shared/contracts.mjs'
 import { BASE, React, errorMessage } from '../host'
 import { S } from '../styles'
-import { ROLES, splitRoute as split } from '../../shared/models.mjs'
-import type { Editable, Change } from './types'
+import { routeDisabled, POOLS, ROLES, splitRoute as split } from '../../shared/models.mjs'
+import type { Editable, Change, Operation } from './types'
 import type { Catalogue } from './catalogue'
 import type { Inventory } from './cli'
+
+export type Recommendation = Operation & { pools?: Record<string, string> }
 
 interface RoleProps extends Editable {
   catalogue: Catalogue
   inventory: Inventory
   effortsFor(route: string | null): string[]
   suggestion: { controller: AbortController | null }
-  suggesting: boolean
-  setSuggesting: Change<boolean>
-  setSave: Change<string>
+  channelsChanged: boolean
+  recommendation: Recommendation
+  setRecommendation: Change<Recommendation>
 }
 export function modelRoles({
   draft,
@@ -23,10 +25,11 @@ export function modelRoles({
   catalogue,
   effortsFor,
   suggestion,
-  suggesting,
-  setSuggesting,
-  setSave,
+  channelsChanged,
+  recommendation,
+  setRecommendation,
 }: RoleProps) {
+  const suggesting = recommendation.phase === 'pending'
   const { discoveryErrors, providers, modelsOf } = catalogue
   const { cliOptions } = inventory
   const setRole = (role: string, provider: string, model: string) => {
@@ -37,6 +40,7 @@ export function modelRoles({
   const roleRows = ROLES.filter((role) => role.shape === 'single').map(({ key: role, label: name, hint: why }) => {
     const current = draft.models[role] ?? 'inherit'
     const isCli = current.startsWith('cli:')
+    const disabled = routeDisabled(draft, current)
     const [provider, model]: [string, string] =
       current === 'inherit' ? ['', ''] : isCli ? [current, ''] : split(current)
     return (
@@ -62,6 +66,7 @@ export function modelRoles({
             <option key="" value="">
               跟随会话
             </option>,
+            disabled && !isCli ? <option key={provider} value={provider} disabled>{provider}（已禁用）</option> : null,
             ...providers.map((p) => (
               <option key={p} value={p}>
                 {p}
@@ -75,13 +80,13 @@ export function modelRoles({
           aria-label={`${name}模型`}
           style={{ ...S.field, ...S.model }}
           value={model}
-          disabled={provider === '' || isCli}
+          disabled={provider === '' || isCli || disabled}
           onChange={(event) => setRole(role, provider, event.target.value)}
         >
           {provider === '' || isCli
             ? [
                 <option key="" value="">
-                  —
+                  {isCli ? inventory.modelHint(provider.slice(4)) : '—'}
                 </option>,
               ]
             : modelsOf(provider).map((m) => (
@@ -95,7 +100,7 @@ export function modelRoles({
           aria-label={`${name}推理等级`}
           style={{ ...S.field, ...S.effort }}
           value={draft.efforts?.[role] ?? ''}
-          disabled={provider === '' || isCli}
+          disabled={provider === '' || isCli || disabled}
           title="推理等级"
           onChange={(event) => setDraft({ ...draft, efforts: { ...draft.efforts, [role]: event.target.value } })}
         >
@@ -137,53 +142,63 @@ export function modelRoles({
           textTransform: 'none',
           letterSpacing: 0,
         }}
-        title="由当前默认模型综合全部已配置模型与 CLI，填写模型分工、推理等级、模型池和验证 CLI，不保存"
-        disabled={suggesting}
+        title="使用 DeepSeek Harness Account 的 Flash 将全部可用模型分入强、中、弱池，仅更新草稿"
+        disabled={suggesting || channelsChanged}
         onClick={async () => {
           if (suggestion.controller) return
           const controller = new AbortController()
           suggestion.controller = controller
-          setSuggesting(true)
+          setRecommendation({ phase: 'pending' })
           try {
             const { response, data } = await fetchBody(
               `${BASE}/recommend`,
               {
                 method: 'POST',
                 credentials: 'same-origin',
+                headers: { 'x-pstack-action': 'recommend' },
                 signal: controller.signal,
               },
               120000,
             )
             if (controller.signal.aborted) return
-            if (!response.ok || data?.ok !== true || !hasModelFields(data.recommendation)) {
-              throw new Error(data?.reason ?? `HTTP ${response.status}`)
+            if (!response.ok || data.ok !== true) throw new Error(data.reason ?? `HTTP ${response.status}`)
+            const pools = isRecord(data.recommendation) ? data.recommendation.pools : undefined
+            const { strong, medium, weak } = isRecord(pools) ? pools : {}
+            if (typeof strong !== 'string' || typeof medium !== 'string' || typeof weak !== 'string') {
+              throw new Error('未收到完整的强、中、弱池分类。')
             }
-            const plan = data.recommendation
-            setDraft((previous) =>
-              previous !== draft
-                ? previous
-                : {
-                    ...previous,
-                    models: { ...previous.models, ...(plan.models ?? {}) },
-                    efforts: { ...previous.efforts, ...(plan.efforts ?? {}) },
-                    pools: { ...previous.pools, ...(plan.pools ?? {}) },
-                    ...(!previous.verificationModel && typeof plan.verificationCli === 'string'
-                      ? { verificationCli: plan.verificationCli }
-                      : {}),
-                  },
-            )
-            setSave('idle')
+            const next = { ...draft.pools, strong, medium, weak }
+            // Flash only classifies native routes. Preserve CLI models and disabled bindings.
+            for (const { key } of POOLS) {
+              const dormant = (draft.pools[key] ?? '').split(',').filter(route => route.trim().startsWith('cli:') || routeDisabled(draft, route))
+              next[key] = [next[key], ...dormant].filter(Boolean).join(',')
+            }
+            setDraft((previous) => previous !== draft ? previous : { ...previous, pools: next })
+            const summary = POOLS.map(({ key, label }) => `${label} ${next[key].split(',').filter(route => route && !route.trim().startsWith('cli:') && !routeDisabled(draft, route)).length}`).join(' · ')
+            setRecommendation({ phase: 'done', pools: next, message: `Flash 已填入模型池（${summary}）` })
           } catch (error) {
-            if (!controller.signal.aborted) setSave(`error:评估失败 ${String(errorMessage(error))}`)
+            if (!controller.signal.aborted) setRecommendation({ phase: 'error', message: `推荐失败。${errorMessage(error)}` })
           } finally {
             suggestion.controller = null
-            setSuggesting(false)
+            if (controller.signal.aborted) setRecommendation({ phase: 'idle' })
           }
         }}
       >
-        {suggesting ? '评估中…' : '推荐'}
+        {suggesting ? '分类中…' : '推荐'}
       </button>
     </div>,
+    recommendation.message && (!recommendation.pools || recommendation.pools === draft.pools) ? (
+      <div
+        role={recommendation.phase === 'error' ? 'alert' : 'status'}
+        style={{
+          ...S.muted,
+          gridColumn: '1 / -1',
+          ...(recommendation.phase === 'error' ? { color: 'var(--dsw-alias-state-error-primary)' } : {}),
+        }}
+      >
+        {recommendation.message}
+      </div>
+    ) : null,
     discoveryErrors.length === 0 ? null : (
       <div
         style={{ gridColumn: '1 / -1', color: 'var(--dsw-alias-state-error-primary)', fontSize: 12 }}

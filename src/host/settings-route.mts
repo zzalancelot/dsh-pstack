@@ -4,6 +4,7 @@ import type { ServerResponse } from 'node:http'
 import type { CapabilityRow } from './recommend-config.mjs'
 import { saveSettings } from './settings-save.mjs'
 import { readFile } from 'node:fs/promises'
+import { configuredCliModel } from './cli-models.mjs'
 import { mergedClis } from './detect-models.mjs'
 import { DETECTED, normalizeConfig, type Settings } from './settings.mjs'
 import { collectCatalogue, routesOf, routeEfforts, routesInUse } from './model-catalog.mjs'
@@ -98,6 +99,7 @@ export function registerConfigRoute(ctx: SettingsContext, settings: Settings, co
         if (!isRecord(body) || typeof body.id !== 'string' || !/^[a-z0-9][a-z0-9-]*$/.test(body.id)
           || typeof body.path !== 'string' || !isAbsolute(body.path.trim()) || body.path.includes('\0')) throw new Error('invalid CLI')
       } catch { send(400, { ok: false, reason: '请输入 CLI 名称及可执行文件绝对路径。' }); return }
+      if (settings.disabledClis?.includes(body.id)) return send(403, { ok: false, reason: '此 CLI 已禁用。' })
       const identity = cliChecks.identity(body.path.trim())
       const cli = await checkCli({ cliPaths: { [body.id]: body.path.trim() }, extraClis: '' }, body.id)
       cliChecks.remember(cli, identity)
@@ -119,7 +121,7 @@ export function registerConfigRoute(ctx: SettingsContext, settings: Settings, co
         for (const key of ['verificationModel', 'verificationCli', 'extraClis']) if (body[key] !== undefined && typeof body[key] !== 'string') throw new Error('invalid settings')
       } catch { send(400, { ok: false }); return }
       try {
-        const chosen = normalizeConfig({ ...settings, ...body,
+        const chosen = normalizeConfig({ ...settings, ...body, disabledProviders: settings.disabledProviders, disabledClis: settings.disabledClis,
           aliases: settings.aliases.join(','), models: { ...settings.additionalModels, ...settings.models, ...(isRecord(body.models) ? body.models : {}) } })
         send(200, { ok: true, ...await checkSettingsHealth(ctx, chosen) })
       } catch { send(500, { ok: false }); }
@@ -370,9 +372,10 @@ export function registerConfigRoute(ctx: SettingsContext, settings: Settings, co
     if (sub === `${ROUTE}/models`) {
       try {
         const result = await capabilityRows(ctx)
+        const models = result.rows.filter(row => !settings.disabledProviders?.includes(row.provider))
         send(200, result.cached
-          ? { ok: true, models: result.rows, cached: true }
-          : { ok: true, models: result.rows, errors: result.errors, cached: false })
+          ? { ok: true, models, cached: true }
+          : { ok: true, models, errors: result.errors, cached: false })
       } catch (error) {
         send(503, { ok: false, reason: errorMessage(error) })
       }
@@ -419,6 +422,8 @@ export function registerConfigRoute(ctx: SettingsContext, settings: Settings, co
         send(405, { ok: false, reason: 'method not allowed' })
         return
       }
+      if (req.headers?.['x-pstack-action'] !== 'recommend' ||
+          ['cross-site', 'same-site'].includes(req.headers?.['sec-fetch-site'] ?? '')) return send(403, { ok: false })
       const llm = ctx.get('llm')
       if (llm === undefined || typeof llm.stream !== 'function') {
         send(503, { ok: false, reason: 'no llm service in this context' })
@@ -426,9 +431,7 @@ export function registerConfigRoute(ctx: SettingsContext, settings: Settings, co
       }
       try {
         const result = await capabilityRows(ctx, { fresh: true })
-        const current = readConfiguration(ctx, settings).config
-        const clis = mergedClis(current)
-        const answer = await recommendConfiguration(ctx, { rows: result.rows, clis, current,
+        const answer = await recommendConfiguration(ctx, { rows: result.rows, disabledProviders: settings.disabledProviders,
           signal: AbortSignal.timeout(115000) })
         send(200, { ok: true, ...answer })
       } catch (error) {
@@ -504,8 +507,8 @@ export function registerConfigRoute(ctx: SettingsContext, settings: Settings, co
         discoveryErrors: catalogue.errors,
         annotations: annotations,
         keys: DETECTED.keys,
-        acp: mergedClis(current.config).map(cli => ({ ...cli, reviewSupported: supportsIndependentReview(cli.id),
-          ...cliChecks.get(cli.id, cli.path) })),
+        acp: await Promise.all(mergedClis(current.config).map(async cli => ({ ...cli, defaultModel: await configuredCliModel(cli.id), reviewSupported: supportsIndependentReview(cli.id),
+          ...cliChecks.get(cli.id, cli.path) }))),
 
         config: current.config,
         revision: current.revision,

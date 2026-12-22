@@ -857,7 +857,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
     })
   }
   if (runtime?.enabled) {
-    const native = standardWorkers(ctx, runtime, optimizer, shutdown.signal)
+    const native = standardWorkers(ctx, runtime, optimizer, shutdown.signal, settings)
     ctx.on?.('tools/post-execute', async (exec, result, next) => {
       const decision = await next()
       if (exec.signal?.aborted || decision.kind !== 'accept' || 'value' in decision || result.isError ||
@@ -885,8 +885,13 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
     }
     // A worker restored during hot reload may already have an agent.
     const installWorkerFilter = () => ctx.on?.('agent/pre-step', async (payload, next) => {
-      if (native.get(payload.agent.session)) return native.step(payload, next)
-      const job = assignment(payload.agent.session)
+      const worker = native.get(payload.agent.session)
+      const job = worker ? undefined : assignment(payload.agent.session)
+      if ((worker || job) && settings.disabledProviders?.length) {
+        const provider = (payload.modelSelection ?? payload.agent.model?.current?.())?.provider
+        if (provider && settings.disabledProviders.includes(provider)) throw new Error(`pStack 子会话渠道 ${provider} 已禁用。`)
+      }
+      if (worker) return native.step(payload, next)
       if (job?.goalId) await load(job.coordinatorSessionId)
       restrictWorker(payload.agent)
       if (!job?.goalId) {

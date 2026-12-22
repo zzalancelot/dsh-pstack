@@ -1,3 +1,4 @@
+import { reportedModel } from './cli-models.mjs'
 import { isRecord } from '../shared/contracts.mjs'
 
 interface ReviewEvent { type: string; atMs: number; itemType?: string }
@@ -39,6 +40,13 @@ export function createReviewDiagnostics(timeoutMs: number,
   const timings: Timing = { spawnedAt: null, firstStdoutLineAt: null, firstEventAt: null, firstCommandAt: null, lastEventAt: null, exitAt: null, durationMs: 0, commandCount: 0, reasoningCount: 0, eventCount: 0, droppedEvents: 0, ...phases }
   const value: DiagnosticLog = { timeoutMs, stage: 'starting', stdoutBytes: 0, stderrBytes: 0, eventCounts: {}, recentEvents: [], categories: [], dropped: 0, timings }
   let pending = ''
+  const reports = new Set<string>()
+  function observeModel(event: unknown) {
+    if (isRecord(event) && event.type === 'turn.completed') {
+      const model = reportedModel(event)
+      if (model) reports.add(model)
+    }
+  }
   const counted = new Set<string>(), open = { command_execution: 0, reasoning: 0 }
   const classify = (text: string) => {
     for (const [name, pattern] of Object.entries(categories)) if (pattern.test(text) && !value.categories.includes(name)) value.categories.push(name)
@@ -59,6 +67,7 @@ export function createReviewDiagnostics(timeoutMs: number,
         let event: unknown
         try { event = JSON.parse(line) } catch { continue }
         if (!isRecord(event) || typeof event.type !== 'string' || !events.has(event.type)) continue
+        observeModel(event)
         const entry: ReviewEvent = { type: event.type, atMs: Date.now() - start }
         const item = isRecord(event.item) ? event.item : undefined
         const type = item?.type
@@ -92,7 +101,11 @@ export function createReviewDiagnostics(timeoutMs: number,
     finish({ exitCode = null, signal = null, spawnError = null }: Exit = {}) {
       timings.durationMs = Date.now() - start
       timings.exitAt ??= timings.durationMs
-      return { ...value, durationMs: timings.durationMs, exitCode, signal, spawnError }
+      if (pending) {
+        try { observeModel(JSON.parse(pending)) } catch { /* incomplete event */ }
+      }
+      const [model] = reports
+      return { ...value, ...(reports.size === 1 && model ? { reportedModel: model } : {}), durationMs: timings.durationMs, exitCode, signal, spawnError }
     },
   }
 }

@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path'
 import type { Call, Recording } from './ledger-events.mjs'
 import type { Run, Metric } from '../shared/ledger.mjs'
 import { sumTokens, id } from './ledger-events.mjs'
+import { readCliUsage } from '../shared/models.mjs'
 import { isRecord } from '../shared/contracts.mjs'
 export const defaultRoot = () =>
   process.env.PSTACK_RUNS_ROOT || join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'pstack', 'runs')
@@ -105,6 +106,7 @@ interface StoredRun {
     tools: { name?: unknown; outcome?: unknown }[]
     skills: { name?: unknown }[]
     retries: unknown[]
+    cliReviews?: unknown[]
     verification: unknown[]
     closeout: unknown[]
   }[]
@@ -144,6 +146,7 @@ function validRun(value: unknown, taskId: string): value is StoredRun {
       row.calls.every(validCall) &&
       Array.isArray(row.tools) &&
       row.tools.every(isRecord) &&
+      (row.cliReviews === undefined || Array.isArray(row.cliReviews)) &&
       Array.isArray(row.skills) &&
       row.skills.every(isRecord) &&
       ['retries', 'verification', 'closeout'].every((key) => Array.isArray(row[key])),
@@ -251,6 +254,10 @@ export async function readRunLedger(root = defaultRoot(), archived?: ReadonlySet
           retries: row.retries.length,
           tools: row.tools.map((tool) => ({ name: id(tool.name), outcome: id(tool.outcome) })),
           skills: [...new Set(row.skills.map((skill) => id(skill.name)))],
+          ...(row.cliReviews ? { cliReviews: row.cliReviews.flatMap(entry => {
+            const usage = readCliUsage(entry)
+            return usage ? [{ ...usage, reused: isRecord(entry) && entry.reused === true }] : []
+          }) } : {}),
           verification: row.verification.map(id),
           closeout: row.closeout.map(id),
           tokens: sumTokens(row.calls)?.total ?? null,

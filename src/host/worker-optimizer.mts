@@ -2,7 +2,8 @@ import type { Agent, Goal, Message, Session, Task } from './workspace-domain.mjs
 import type { Job, Tool } from './capability-services.mjs'
 import type { Assembly, Section, WorkspaceContext, Decision } from './workspace-services.mjs'
 import { isRecord } from '../shared/contracts.mjs'
-import { isNativeRoute, type CliSettings } from '../shared/models.mjs'
+import { cliModelArgs, cliUsage, cursorReportedModel } from './cli-models.mjs'
+import { cliSelection, isNativeRoute, routeDisabled, type CliModelUsage, type CliSettings } from '../shared/models.mjs'
 
 interface Candidate {hash: string, signals: string[]}
 interface Profile {route: string, omit: string[], labels: Record<string, string>, at: number}
@@ -97,20 +98,21 @@ function validate(value: unknown): string[] {
   return [...new Set<string>([...value.omit, 'dsh-purge', 'dsh-purge:capabilities'])]
 }
 
-async function cliPlan(cli: {id: string, path?: string}, signal: AbortSignal, prompt: string, specSchema: object): Promise<unknown> {
+async function cliPlan(cli: {id: string, path?: string}, usage: CliModelUsage, signal: AbortSignal, prompt: string, specSchema: object): Promise<unknown> {
   const dir = await mkdtemp(join(tmpdir(), 'pstack-optimize-'))
   try {
     const codex = cli.id === 'codex'
     const output = join(dir, 'result.json'), spec = join(dir, 'schema.json')
     if (codex) await writeFile(spec, JSON.stringify(specSchema))
     const args = codex
-      ? ['exec', '--ephemeral', '--sandbox', 'read-only', '-c', 'approval_policy="never"', '--skip-git-repo-check',
+      ? ['exec', ...cliModelArgs(usage.requested), '--json', '--ephemeral', '--sandbox', 'read-only', '-c', 'approval_policy="never"', '--skip-git-repo-check',
         '--output-schema', spec, '--output-last-message', output, '-']
-      : ['-p', '--mode', 'ask', '--sandbox', 'enabled', '--trust', '--output-format', 'json', '--workspace', dir, prompt]
+      : ['-p', ...cliModelArgs(usage.requested), '--mode', 'ask', '--sandbox', 'enabled', '--trust', '--output-format', 'json', '--workspace', dir, prompt]
     if (!cli.path) throw new Error('CLI unavailable')
     const run = await runReviewer(cli.path, args, prompt, dir, signal, 110000,
       { env: reviewEnvironment(dir), promptOverStdin: codex, captureStdout: !codex })
     if (run.code !== 0 || run.cancelled || run.timedOut) throw new Error('强池 CLI 执行失败或超时')
+    usage.reported = codex ? run.diagnostics.reportedModel ?? '' : cursorReportedModel(run.stdout)
     if (codex) return JSON.parse(await readFile(output, 'utf8'))
     const body: unknown = JSON.parse(run.stdout ?? '')
     if (!isRecord(body) || typeof body.result !== 'string' || body.type !== 'result' || body.subtype !== 'success' || body.is_error !== false) throw new Error('Cursor 未正常结束')
@@ -129,23 +131,30 @@ async function generate(ctx: WorkspaceContext, settings: Settings, signal: Abort
       '\n按编号顺序给工具分类，未知用 other。仅用于清单展示。类别 ' + JSON.stringify(advisory) +
       '\n匿名特征 ' + JSON.stringify(hints) + '\n只返回 {"omit":["段名"],"categories":["类别"]}，分类数与工具数一致。'
   }
-  function plan(route: string, data: unknown) {
+  function plan(route: string, data: unknown, cliModel?: CliModelUsage) {
     if (!isRecord(data)) throw new Error('强池返回的优化方案无效')
     const { categories = [], ...rest } = data ?? {}
     const omit = validate(rest)
     if (!Array.isArray(categories) || categories.length !== candidates.length || categories.some(v => !advisory.includes(v)))
       throw new Error('强池返回的工具分类无效')
-    return { route, omit, labels: Object.fromEntries(candidates.map(({ hash }, i) => [hash, categories[i]])) }
+    return { route, ...(cliModel ? { cliModel } : {}), omit, labels: Object.fromEntries(candidates.map(({ hash }, i) => [hash, categories[i]])) }
   }
   const llm = ctx.get('llm')
   for (const candidate of (settings.pools?.strong ?? '').split(',').map(s => s.trim())) {
     signal.throwIfAborted()
     const [route = '', effort] = candidate.split('@')
+    if (routeDisabled(settings, route)) continue
     if (['cli:codex','cli:cursor'].includes(route)) {
-      const cli = resolveCli(settings, route.slice(4))
-      if (cli.available) return plan(route, await cliPlan(cli, signal, prompt, spec))
+      const { id, model } = cliSelection(candidate, settings)
+      const cli = resolveCli(settings, id)
+      if (cli.available) {
+        const usage = await cliUsage(id, model)
+        const result = await cliPlan(cli, usage, signal, prompt, spec)
+        return plan(candidate, result, usage)
+      }
       continue
     }
+    if (route.startsWith('cli:')) continue
     const cut = route.indexOf('/')
     if (cut < 1 || !llm?.stream) continue
     const allowed = ctx.get('subagentModelSelection')?.allowedRoutes?.()
@@ -258,7 +267,7 @@ function filterWorker(result: Assembly, worker: Worker, first: boolean, declarat
 export function createWorkerOptimizer(ctx: WorkspaceContext, signal: AbortSignal, home = process.env.DSH_HOME || join(homedir(), '.dsh'), coordinator: (session: Session) => boolean | 'full' = () => false) {
   const path = join(home, 'pstack', 'worker-optimization.json')
   let profile: Profile | undefined
-  let running: Promise<{route: string, count: number, classified: number}> | undefined
+  let running: Promise<{route: string, cliModel?: CliModelUsage, count: number, classified: number}> | undefined
   const pool = createCapabilityPool(ctx, dirname(path), signal, () => profile?.labels ?? {})
   try {
     const saved: unknown = JSON.parse(readFileSync(path, 'utf8'))
@@ -287,7 +296,7 @@ export function createWorkerOptimizer(ctx: WorkspaceContext, signal: AbortSignal
         await rename(temp, path)
       } finally { await rm(temp, { force: true }) }
       profile = next
-      return { route: next.route, count: next.omit.length, classified: candidates.length }
+      return { route: next.route, ...(next.cliModel ? { cliModel: next.cliModel } : {}), count: next.omit.length, classified: candidates.length }
     })().finally(() => { running = undefined })
     return running
   }

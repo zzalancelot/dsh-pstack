@@ -1,3 +1,4 @@
+import type { CliModelUsage } from '../shared/models.mjs'
 import type { spawn } from 'node:child_process'
 import type { Settings } from './settings.mjs'
 import type { LanguageModels } from './model-context-services.mjs'
@@ -28,6 +29,7 @@ export interface LauncherOptions {
 }
 
 interface Diagnostics {
+  reportedModel?: string
   stage: string
   timeoutMs: number
   timings: Record<string, number | null>
@@ -54,6 +56,7 @@ export interface VerificationOptions {
 }
 
 export interface Receipt extends ReviewReport {
+  cliModel?: CliModelUsage
   id: string
   reviewer: string
   cacheKey: string
@@ -72,4 +75,4 @@ export type StoredReceipt = Receipt & { evidence: string }
 export interface CacheEntry { cacheKey: string; fingerprint: string; result: StoredReceipt }
 export type Blocked = ReviewReport & { id: string; reviewer: string; verdict: 'BLOCKED' }
 export type VerificationResult = (StoredReceipt | Blocked)
-export type Attempt = { blocked: Blocked } | { run: Run; report: ReviewReport | null }
+export type Attempt = { blocked: Blocked } | { run: Run; report: ReviewReport | null; cliModel?: CliModelUsage }

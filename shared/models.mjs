@@ -1,4 +1,40 @@
 // Generated from src/shared by npm run build.
+import { isRecord } from "./contracts.mjs";
+function validCliList(value) {
+  return Array.isArray(value) && value.every((id) => typeof id === "string" && /^[\w.-]+$/.test(id));
+}
+function validProviderList(value) {
+  return Array.isArray(value) && value.every((id) => typeof id === "string" && /^[^/\s,]+$/.test(id) && !id.startsWith("cli:"));
+}
+function routeDisabled(policy, route) {
+  const value = route.trim();
+  if (value.startsWith("cli:")) return policy.disabledClis?.includes(splitEffort(value)[0].slice(4)) === true;
+  const [provider] = splitRoute(value);
+  return !!provider && policy.disabledProviders?.includes(provider) === true;
+}
+const supportsCliModel = (id) => id === "codex" || id === "cursor";
+function validCliModel(value) {
+  return typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._:+/-]{0,127}$/.test(value);
+}
+function cliSelection(route, settings) {
+  const [base, inline] = splitEffort(route);
+  const id = base.slice(4);
+  const model = inline || settings.cliModels?.[id] || "";
+  if (route.includes("@") && !inline || model && (!supportsCliModel(id) || !validCliModel(model))) {
+    throw new Error("CLI 不支持指定模型或模型 ID 无效。");
+  }
+  return { id, model };
+}
+function readCliUsage(value) {
+  if (!isRecord(value) || typeof value.cli !== "string" || !supportsCliModel(value.cli)) return;
+  const { cli, requested, configured, reported } = value;
+  if ((requested === "" || validCliModel(requested)) && (configured === "" || validCliModel(configured)) && (reported === "" || validCliModel(reported))) return { cli, requested, configured, reported };
+  return;
+}
+function cliModelLabel(info) {
+  const request = info.requested || (info.configured ? `CLI 默认（配置为 ${info.configured}）` : "CLI 默认");
+  return `${info.cli} · 请求模型 ${request} · CLI 回报 ${info.reported || "未确认"}`;
+}
 function splitRoute(route) {
   const cut = (route ?? "").indexOf("/");
   return cut === -1 ? ["", route] : [route.slice(0, cut), route.slice(cut + 1)];
@@ -33,9 +69,17 @@ const POOLS = [
 export {
   POOLS,
   ROLES,
+  cliModelLabel,
+  cliSelection,
   isNativeRoute,
   nativeKey,
   parseModelRoute,
+  readCliUsage,
+  routeDisabled,
   splitEffort,
-  splitRoute
+  splitRoute,
+  supportsCliModel,
+  validCliList,
+  validCliModel,
+  validProviderList
 };

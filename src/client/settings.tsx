@@ -1,3 +1,5 @@
+import { cliModelLabel, readCliUsage, routeDisabled } from '../shared/models.mjs'
+import { providerSettings } from './settings/providers'
 import { responseBody, fetchBody } from './http'
 import { isRecord } from '../shared/contracts.mjs'
 import { BASE, ROUTE, React, h, errorMessage } from './host'
@@ -18,7 +20,7 @@ import type {
 } from './settings/types'
 import { modelCatalogue } from './settings/catalogue'
 import { cliConfiguration, cliInventory } from './settings/cli'
-import { modelRoles } from './settings/roles'
+import { modelRoles, type Recommendation } from './settings/roles'
 import { modelPools } from './settings/pools'
 import { modelReplacement } from './settings/replacement'
 import { independentReview, collaborationSettings } from './settings/workflow'
@@ -28,9 +30,12 @@ export function SettingsCard(props: { view?: string }) {
   const view = props?.view === 'summary' ? 'summary' : 'page'
   const [state, setState] = React.useState<LoadState>({ status: 'loading' })
   const [draft, setDraft] = React.useState<Draft>({
+    disabledProviders: [],
+    disabledClis: [],
     models: {},
     pools: {},
     efforts: {},
+    cliModels: {},
     cliPaths: {},
     verificationModel: '',
     verificationCli: '',
@@ -108,10 +113,11 @@ export function SettingsCard(props: { view?: string }) {
       ) {
         throw new Error('优化接口响应异常（HTTP ' + response.status + '），无法确认是否已保存。')
       }
+      const usage = readCliUsage(data.cliModel)
       setOptimization({
         phase: 'done',
         message:
-          data.route +
+          (usage ? cliModelLabel(usage) : data.route) +
           ' 已生成优化方案，选中 ' +
           data.count +
           ' 类提示。新子对话首步不加载工具。' +
@@ -128,7 +134,7 @@ export function SettingsCard(props: { view?: string }) {
       })
     }
   }
-  const [suggesting, setSuggesting] = React.useState(false)
+  const [recommendation, setRecommendation] = React.useState<Recommendation>({ phase: 'idle' })
   const [suggestion] = React.useState<{ controller: AbortController | null }>({ controller: null })
   const [poolDialog, setPoolDialog] = React.useState<Pool | null>(null)
   const [health, setHealth] = React.useState<Health>({ key: '', checking: false, result: null, error: '' })
@@ -213,7 +219,7 @@ export function SettingsCard(props: { view?: string }) {
   }, [reload])
 
   const picked = poolDialog && picker[poolDialog.key]
-  const routes = new Set(Object.values(draft.models))
+  const routes = new Set(Object.values(draft.models).filter(route => !routeDisabled(draft, route)))
   if (picked?.provider && picked.model) routes.add(picked.provider + '/' + picked.model)
   React.useEffect(() => {
     if (view === 'summary' || state.status !== 'ready') return
@@ -256,10 +262,14 @@ export function SettingsCard(props: { view?: string }) {
 
   const catalogue = modelCatalogue(state, draft)
   const { annotations, nativeRoutes } = catalogue
-  const inventory = cliInventory(state, draft, cliChecks)
+  const inventory = cliInventory(state, draft, cliChecks, baseline?.draft.disabledClis)
   const { cliLines } = inventory
   const editor = { draft, setDraft }
   const modelProps = { ...editor, catalogue, inventory }
+  const channelsChanged = !!baseline && (
+    JSON.stringify(baseline.draft.disabledProviders) !== JSON.stringify(draft.disabledProviders) ||
+    JSON.stringify(baseline.draft.disabledClis) !== JSON.stringify(draft.disabledClis)
+  )
   const effortsFor = (route: string | null) => {
     if (route === null || route === '') return []
     const annotated = annotations[route]?.efforts
@@ -268,10 +278,13 @@ export function SettingsCard(props: { view?: string }) {
   }
 
   const healthInput = {
+    disabledClis: draft.disabledClis,
+    disabledProviders: draft.disabledProviders,
     models: draft.models,
     pools: draft.pools,
     efforts: draft.efforts,
     cliPaths: draft.cliPaths,
+    cliModels: draft.cliModels,
     verificationModel: draft.verificationModel,
     verificationCli: draft.verificationCli,
     extraClis: draft.extraClis,
@@ -346,7 +359,7 @@ export function SettingsCard(props: { view?: string }) {
         { className: 'pstack-settings-grid', style: S.grid },
         <style>{MODEL_NAME_CSS}</style>,
 
-        ...modelRoles({ ...modelProps, effortsFor, suggesting, setSuggesting, setSave, suggestion }),
+        ...modelRoles({ ...modelProps, effortsFor, recommendation, setRecommendation, suggestion, channelsChanged }),
         ...modelPools({ ...modelProps, picker, setPicker, poolDialog, setPoolDialog, effortsFor }),
         ...independentReview({ ...editor, inventory, nativeRoutes }),
         ...collaborationSettings(editor),
@@ -355,6 +368,10 @@ export function SettingsCard(props: { view?: string }) {
 
         cliConfiguration({ ...editor, inventory, cliProbe, adding, setAdding, setCliChecks }),
         modelReplacement({ ...modelProps, replacements, setReplacements }),
+        providerSettings({ ...modelProps, resetChoices: () => {
+          setPicker({})
+          setReplacements({})
+        } }),
         <div style={S.divider} />,
         <div style={S.sectionTitle}>运行账本</div>,
         <div style={{ gridColumn: '1 / -1', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -404,9 +421,9 @@ export function SettingsCard(props: { view?: string }) {
             <button
               type="button"
               style={S.ghost}
-              disabled={health.checking}
+              disabled={health.checking || channelsChanged}
               onClick={checkHealth}
-              title="检查当前选择，会消耗少量模型 Token。"
+              title="原生模型检查会消耗少量 Token。CLI 只检查能否启动，无法确认模型是否可用。"
             >
               {health.checking ? '检查中…' : '健康度检查'}
             </button>
@@ -414,7 +431,7 @@ export function SettingsCard(props: { view?: string }) {
               type="button"
               style={S.ghost}
               onClick={optimizeWorkers}
-              disabled={optimization.phase === 'pending' || save === 'saving'}
+              disabled={optimization.phase === 'pending' || save === 'saving' || channelsChanged}
               title="基础裁剪和首步隐藏工具默认生效。点击后调用已保存强池中的一个 Agent，进一步精简新子对话。"
             >
               {optimization.phase === 'pending' ? '优化中…' : '子对话优化'}
@@ -440,7 +457,8 @@ export function SettingsCard(props: { view?: string }) {
             ) : null}
           </div>
           <span style={{ ...S.muted, flexBasis: '100%', order: 3 }}>
-            健康度检查、推荐和子对话优化会消耗模型 Token。子对话优化使用已保存的强池。
+            {channelsChanged ? '渠道设置已修改，请先保存，再使用推荐、健康度检查或子对话优化。'
+              : '健康度检查、推荐和子对话优化会消耗模型 Token。子对话优化使用已保存的强池。'}
           </span>
           {save === 'saved' && !dirty ? (
             <div style={{ color: 'var(--dsw-alias-state-success-primary)', fontSize: 12 }}>已保存</div>
@@ -468,6 +486,7 @@ export function SettingsCard(props: { view?: string }) {
                 /* unavailable storage */
               }
               suggestion.controller?.abort()
+              setRecommendation({ phase: 'idle' })
               setState({ status: 'loading' })
               setSave('idle')
               setReload((value) => value + 1)

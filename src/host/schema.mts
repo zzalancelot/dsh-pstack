@@ -3,12 +3,13 @@ import { hostModule } from './host-module.mjs'
 import { scanLocalClis } from './detect-models.mjs'
 
 interface Field {
-  default(value: string | number | boolean): Field
+  default(value: string | number | boolean | string[]): Field
   description(label: string): Field
   min(value: number): Field
   max(value: number): Field
 }
 interface SchemaFactory {
+  array(field: Field): Field
   object(fields: Record<string, Field>): Field
   boolean(): Field
   number(): Field
@@ -18,7 +19,7 @@ interface SchemaFactory {
 }
 function isFactory(value: unknown): value is SchemaFactory {
   return (typeof value === 'function' || typeof value === 'object') && value !== null &&
-    ['object','boolean','number','string','const','union'].every(key => typeof Reflect.get(value, key) === 'function')
+    ['array','object','boolean','number','string','const','union'].every(key => typeof Reflect.get(value, key) === 'function')
 }
 
 /**
@@ -45,6 +46,10 @@ const schema = await loadSchema()
 export const Config = schema === undefined
   ? undefined
   : schema.object({
+    disabledClis: schema.array(schema.string()).default(DEFAULTS.disabledClis)
+      .description('pStack 禁用的本地 CLI ID。保留可执行文件路径和已有绑定。'),
+    disabledProviders: schema.array(schema.string()).default(DEFAULTS.disabledProviders)
+      .description('pStack 禁用的渠道 ID。保留模型绑定，不修改 DSH 全局设置。'),
     autoAuthorizeModels: schema.boolean().default(DEFAULTS.autoAuthorizeModels)
       .description('自动开启宿主子代理选模，并将本插件配置的原生模型加入宿主授权列表；保留已有模型，影响宿主所有会话。关闭后不再自动同步。'),
     aliases: schema
@@ -93,6 +98,10 @@ export const Config = schema === undefined
       .string()
       .default(DEFAULTS.extraClis)
       .description('额外添加的本地 CLI，每行 `id=/绝对路径`。扫描到的和 ACP 配置里的不用写进来。'),
+    cliModels: schema.object({
+      codex: schema.string().default('').description('Codex 模型 ID，留空沿用 CLI 默认值。'),
+      cursor: schema.string().default('').description('Cursor 模型 ID，留空沿用 CLI 默认值。'),
+    }).description('本地 CLI 指定模型'),
     cliPaths: schema
       .object(
         Object.fromEntries(

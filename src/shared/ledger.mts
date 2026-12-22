@@ -5,7 +5,9 @@ export interface ModelUsage {
   calls: number
   tokens: number | null
 }
+export type CliReview = import('./models.mjs').CliModelUsage & { reused: boolean }
 export interface RunSession {
+  cliReviews?: CliReview[]
   id: string
   calls: number
   retries: number

@@ -27,10 +27,19 @@ export function modelCatalogue(state: Settings, draft: Draft) {
     const model = route.slice(route.indexOf('/') + 1)
     return (names.get(model)?.size ?? 0) > 1 ? route : model
   }
-  const providers =
+  const discovered =
     catalogue.length > 0
       ? catalogue.map((entry) => entry.provider).sort()
       : [...new Set((state.routes ?? []).map((route) => split(route)[0]))].sort()
+  const disabled = new Set(draft.disabledProviders)
+  const channels = [...new Set([
+    ...discovered,
+    ...discoveryErrors.map(error => error.provider).filter(provider => provider !== '*'),
+    ...disabled,
+    ...[...names.values()].flatMap(routes => [...routes].map(route => split(route)[0])),
+    ...(draft.verificationModel ? [split(draft.verificationModel)[0]] : []),
+  ])].filter(Boolean).sort()
+  const providers = discovered.filter(provider => !disabled.has(provider))
   const modelsOf = (provider?: string) => {
     const hit = catalogue.find((entry) => entry.provider === provider)
     const models =
@@ -44,6 +53,6 @@ export function modelCatalogue(state: Settings, draft: Draft) {
     ...new Set(providers.flatMap((provider) => modelsOf(provider).map((model) => provider + '/' + model))),
   ]
 
-  return { annotations, discoveryErrors, modelLabel, modelsOf, nativeRoutes, providers }
+  return { channels, annotations, discoveryErrors, modelLabel, modelsOf, nativeRoutes, providers }
 }
 export type Catalogue = ReturnType<typeof modelCatalogue>

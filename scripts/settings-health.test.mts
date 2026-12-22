@@ -66,3 +66,14 @@ test('health endpoint checks unsaved selections without saving settings and vali
   assert.equal((await request({ models: [] })).status, 400)
   assert.equal((await request({}, 'GET')).status, 405)
 })
+
+test('health skips disabled providers even when another provider has the same model', async () => {
+  const calls: string[] = []
+  const ctx = { get: () => ({ resolveCallConfig: async (value: Fixture) => value,
+    async *stream(options: Fixture) { calls.push(options.provider); yield { type: 'finish', reason: { kind: 'stop' } } },
+  }) }
+  const settings = normalizeConfig({ disabledProviders: ['vendor'], pools: { strong: 'vendor/flash,other/flash' },
+    verificationModel: 'vendor/pro', models: { 'bug-fix': 'vendor/code' } })
+  assert.match((await checkSettingsHealth(ctx, settings)).message, /已跳过禁用渠道的 3 个模型/)
+  assert.deepEqual(calls, ['other'])
+})

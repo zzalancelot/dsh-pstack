@@ -153,6 +153,7 @@ export function resolveCli(settings: CliSettings, id: string) {
   const local = detectLocalClis().find(cli => cli.id === id)
   const scanned = scanLocalClis().find(cli => cli.id === id)
   const command = override || (extra ? extra.slice(extra.indexOf('=') + 1).trim() : '') || local?.path || scanned?.path || id
+  if (settings.disabledClis?.includes(id)) return { id, path: command, available: false }
   const resolved = resolveCommand(command)
   try {
     if (!resolved.path) throw new Error('not found')
@@ -220,7 +221,7 @@ export function mergedClis(settings: CliSettings) {
     if (!byId.has(cli.id)) byId.set(cli.id, cli)
   }
   for (const [id, path] of Object.entries(settings.cliPaths ?? {})) {
-    if (path) byId.set(id, { ...byId.get(id), command: path, ...resolveCli(settings, id), source: 'override' })
+    if (path) byId.set(id, { ...byId.get(id), command: path, ...resolveCli({ cliPaths: { [id]: path } }, id), source: 'override' })
   }
   // A CLI that is not on this machine does not exist as far as this card is
   // concerned. It never reaches the payload, so nothing downstream has to hide

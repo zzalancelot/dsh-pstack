@@ -1,7 +1,7 @@
 import { h, React } from '../host'
 import { S } from '../styles'
 import { ModelName } from '../model'
-import { POOLS, splitEffort } from '../../shared/models.mjs'
+import { supportsCliModel, validCliModel, routeDisabled, POOLS, splitEffort } from '../../shared/models.mjs'
 import type { Editable, Pool, Picker, Change } from './types'
 import type { Catalogue } from './catalogue'
 import type { Inventory } from './cli'
@@ -49,7 +49,9 @@ export function modelPools({
             'div',
             { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
             ...parts.map((entry) => {
-              const [route, effort] = splitEffort(entry)
+              const [route, suffix] = splitEffort(entry)
+              const detail = route.startsWith('cli:') && supportsCliModel(route.slice(4))
+                ? suffix || inventory.modelHint(route.slice(4)) : suffix
               // Keep model names and removal controls aligned with the selectors.
               return (
                 <div
@@ -78,8 +80,9 @@ export function modelPools({
                     }}
                   >
                     <ModelName label={modelLabel(route)} route={route} />
-                    {effort === '' ? null : (
-                      <span style={{ ...S.muted, fontSize: 12, flexShrink: 0 }}>{effort}</span>
+                    {routeDisabled(draft, route) && <small style={S.muted}>已禁用</small>}
+                    {!detail ? null : (
+                      <span style={{ ...S.muted, fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={detail}>{detail}</span>
                     )}
                   </span>
                   <button
@@ -116,6 +119,10 @@ export function modelPools({
     )
   }
 
+  const picked = poolDialog ? picker[poolDialog.key] : undefined
+  const cliId = picked?.provider?.startsWith('cli:') ? picked.provider.slice(4) : ''
+  const cliModel = supportsCliModel(cliId) ? picked?.model?.trim() ?? '' : ''
+  const valid = !cliModel || validCliModel(cliModel)
   const poolDialogView =
     poolDialog === null ? null : (
       <div
@@ -168,70 +175,47 @@ export function modelPools({
               cliOptions(),
             ]}
           </select>
-          <select
-            style={{ ...S.field }}
-            aria-label="模型池模型"
-            value={(picker[poolDialog.key] ?? {}).model ?? ''}
-            disabled={
-              ((picker[poolDialog.key] ?? {}).provider ?? '') === '' ||
-              ((picker[poolDialog.key] ?? {}).provider ?? '').startsWith('cli:')
-            }
-            onChange={(event) =>
-              setPicker({
-                ...picker,
-                [poolDialog.key]: { ...(picker[poolDialog.key] ?? {}), model: event.target.value },
-              })
-            }
-          >
-            {((picker[poolDialog.key] ?? {}).provider ?? '') === ''
-              ? [
-                  <option key="" value="">
-                    选择模型
-                  </option>,
-                ]
-              : ((picker[poolDialog.key] ?? {}).provider ?? '').startsWith('cli:')
-                ? [
-                    <option key="" value="">
-                      由 CLI 决定
-                    </option>,
-                  ]
-                : modelsOf((picker[poolDialog.key] ?? {}).provider).map((m) => (
-                    <option key={m} value={m}>
-                      {m}
-                    </option>
-                  ))}
-          </select>
-          <select
-            style={{ ...S.field }}
-            aria-label="模型池推理等级"
-            value={(picker[poolDialog.key] ?? {}).effort ?? ''}
-            disabled={
-              ((picker[poolDialog.key] ?? {}).provider ?? '') === '' ||
-              ((picker[poolDialog.key] ?? {}).provider ?? '').startsWith('cli:')
-            }
-            onChange={(event) =>
-              setPicker({
-                ...picker,
-                [poolDialog.key]: { ...(picker[poolDialog.key] ?? {}), effort: event.target.value },
-              })
-            }
-          >
-            {[
-              <option key="" value="">
-                推理强度：默认
-              </option>,
-              ...effortsFor(
-                ((picker[poolDialog.key] ?? {}).provider ?? '') === '' ||
-                  ((picker[poolDialog.key] ?? {}).provider ?? '').startsWith('cli:')
-                  ? null
-                  : `${(picker[poolDialog.key] ?? {}).provider}/${(picker[poolDialog.key] ?? {}).model ?? ''}`,
-              ).map((id) => (
-                <option key={id} value={id}>
-                  {id}
-                </option>
-              )),
-            ]}
-          </select>
+          {cliId ? (
+            supportsCliModel(cliId) ? (
+              <div>
+                <input
+                  aria-label="模型池 CLI 模型"
+                  style={{ ...S.field, width: '100%' }}
+                  value={picked?.model ?? ''}
+                  aria-invalid={!valid}
+                  placeholder={`模型 ID，留空使用 ${inventory.modelHint(cliId)}`}
+                  onChange={event => setPicker({ ...picker, [poolDialog.key]: { ...picked, model: event.target.value } })}
+                />
+                {!valid && <small role="alert">请填写单个模型 ID。</small>}
+              </div>
+            ) : <span style={S.muted}>由 CLI 决定模型</span>
+          ) : (
+            <select
+              style={S.field}
+              aria-label="模型池模型"
+              value={picked?.model ?? ''}
+              disabled={!picked?.provider}
+              onChange={event => setPicker({ ...picker, [poolDialog.key]: { ...picked, model: event.target.value } })}
+            >
+              {!picked?.provider ? <option value="">选择模型</option> : modelsOf(picked.provider).map(id => (
+                <option key={id} value={id}>{id}</option>
+              ))}
+            </select>
+          )}
+          {!cliId && (
+            <select
+              style={S.field}
+              aria-label="模型池推理等级"
+              value={picked?.effort ?? ''}
+              disabled={!picked?.provider}
+              onChange={event => setPicker({ ...picker, [poolDialog.key]: { ...picked, effort: event.target.value } })}
+            >
+              <option value="">推理强度：默认</option>
+              {effortsFor(picked?.provider && picked.model ? `${picked.provider}/${picked.model}` : null).map(id => (
+                <option key={id} value={id}>{id}</option>
+              ))}
+            </select>
+          )}
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
             <button type="button" style={S.ghost} onClick={() => setPoolDialog(null)}>
               取消
@@ -239,6 +223,7 @@ export function modelPools({
             <button
               type="button"
               style={S.primary}
+              disabled={!valid}
               onClick={() => {
                 const picked = picker[poolDialog.key] ?? {}
                 const base = (picked.provider ?? '').startsWith('cli:')
@@ -249,8 +234,9 @@ export function modelPools({
                       picked.model === ''
                     ? ''
                     : `${picked.provider}/${picked.model}`
-                if (!base) return
-                const route = (picked.effort ?? '') === '' ? base : `${base}@${picked.effort}`
+                if (!base || !valid) return
+                const suffix = cliId ? cliModel : picked.effort
+                const route = suffix ? `${base}@${suffix}` : base
                 const parts = String(draft.pools?.[poolDialog.key] ?? '')
                   .split(',')
                   .map((part) => part.trim())

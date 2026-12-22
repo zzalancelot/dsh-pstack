@@ -362,3 +362,23 @@ test('an abort during reviewer identity lookup resolves BLOCKED in reuse, off an
   assert.equal(result.reused, false)
   assert.equal(f.calls.length, 0, 'an unidentifiable reviewer must not launch after cancellation')
 })
+
+test('Cursor model overrides separate review cache entries and never promote a default to a reported model', async t => {
+  const f = await fixture(t)
+  await writeFile(join(f.home, 'cli-config.json'), JSON.stringify({ model: { modelId: 'default-1' }, token: 'PRIVATE' }))
+  const first = await f.verify()
+  assert.ok(!f.calls[0].args.includes('--model'))
+  assert.deepEqual(first.cliModel, { cli: 'cursor', configured: 'default-1', requested: '', reported: '' })
+  f.state.stdout = envelope(f.state.report, { model: 'observed-3' })
+  const config = { ...f.settings, cliModels: { cursor: 'requested-2' } }
+  const second = await f.verify('review source', config)
+  assert.equal(f.calls.length, 2)
+  assert.equal(f.calls[1].args[f.calls[1].args.indexOf('--model') + 1], 'requested-2')
+  assert.deepEqual(second.cliModel, { cli: 'cursor', configured: 'default-1', requested: 'requested-2', reported: 'observed-3' })
+  assert.notEqual(second.cacheKey, first.cacheKey)
+  const third = await f.verify('review source', config)
+  assert.equal(third.reused, true)
+  assert.deepEqual(third.cliModel, second.cliModel)
+  assert.equal(f.calls.length, 2)
+  assert.ok(!JSON.stringify(third).includes('PRIVATE'))
+})

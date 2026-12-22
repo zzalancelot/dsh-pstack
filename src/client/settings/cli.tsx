@@ -1,3 +1,4 @@
+import { supportsCliModel, validCliModel } from '../../shared/models.mjs'
 import { isRecord } from '../../shared/contracts.mjs'
 import { fetchBody } from '../http'
 import { BASE, h, React } from '../host'
@@ -5,7 +6,7 @@ import { S } from '../styles'
 import type { Settings, Draft, CliCheck, CliStatus, Cli, Editable, Change } from './types'
 
 type CliProbe = { requests: Map<string, AbortController> }
-export function cliInventory(state: Settings, draft: Draft, cliChecks: Record<string, CliCheck>) {
+export function cliInventory(state: Settings, draft: Draft, cliChecks: Record<string, CliCheck>, savedDisabled: string[] = []) {
   const cliLines = draft.extraClis
     .split('\n')
     .map((line) => line.trim())
@@ -18,15 +19,31 @@ export function cliInventory(state: Settings, draft: Draft, cliChecks: Record<st
     const [id = '', ...path] = line.split('=')
     candidates.set(id, { ...candidates.get(id), id, path: path.join('='), source: 'extra' })
   }
+  // Keep switches for offline and previously bound CLIs, even after a PATH change.
+  const ids = new Set([...candidates.keys(), ...draft.disabledClis, ...savedDisabled])
+  if (draft.verificationCli) ids.add(draft.verificationCli)
+  for (const value of [...Object.values(draft.models), ...Object.values(draft.pools), ...Object.values(state.config?.additionalModels ?? {})]) {
+    for (const part of value.split(',')) {
+      const match = /^cli:([\w.-]+)(?:@.*)?$/.exec(part.trim())
+      if (match?.[1]) ids.add(match[1])
+    }
+  }
+  function modelHint(id: string) {
+    const configured = candidates.get(id)?.defaultModel
+    return draft.cliModels[id]?.trim() || (configured ? `CLI 默认（${configured}）` : 'CLI 默认')
+  }
+  const canCheck = (id: string) => !draft.disabledClis.includes(id) && !savedDisabled.includes(id)
   const cliStatus = (cli: Cli) => {
     const path = draft.cliPaths?.[cli.id]?.trim() || cli.path
     const check = cliChecks[cli.id]?.path === path ? cliChecks[cli.id] : null
     const initial = (state.acp ?? []).find((item) => item.id === cli.id && item.path === path)
+    const disabled = draft.disabledClis.includes(cli.id)
     const available = check ? check.status === 'ready' && check.available === true : initial?.available === true
     return {
       ...cli,
       path,
-      available,
+      disabled,
+      available: !disabled && available,
       checking: check?.status === 'checking',
       checked: !!check || initial?.checked === true,
       reviewSupported:
@@ -41,14 +58,14 @@ export function cliInventory(state: Settings, draft: Draft, cliChecks: Record<st
       <optgroup key="cli" label="本地 CLI">
         {choices.map((cli) => (
           <option key={cli.id} value={'cli:' + cli.id} disabled={!eligible(cli)}>
-            {cli.id + (!cli.available ? '（不可用）' : !eligible(cli) ? '（不支持独立评审）' : '')}
+            {cli.id + (cli.disabled ? '（已禁用）' : !cli.available ? '（不可用）' : !eligible(cli) ? '（不支持独立评审）' : '')}
           </option>
         ))}
       </optgroup>
     ) : null
   }
 
-  return { cliLines, visibleClis, allClis, cliOptions, candidates }
+  return { cliLines, visibleClis, allClis, cliOptions, candidates, modelHint, ids: [...ids].sort(), canCheck }
 }
 export type Inventory = ReturnType<typeof cliInventory>
 interface CliProps extends Editable {
@@ -67,8 +84,9 @@ export function cliConfiguration({
   setAdding,
   setCliChecks,
 }: CliProps) {
-  const { cliLines, visibleClis, allClis } = inventory
+  const { cliLines, visibleClis, allClis, canCheck } = inventory
   const checkCli = async (id: string, path: string | undefined) => {
+    if (!canCheck(id)) return
     cliProbe.requests.get(id)?.abort()
     const controller = new AbortController()
     cliProbe.requests.set(id, controller)
@@ -118,8 +136,8 @@ export function cliConfiguration({
           <div key={`${cli.id}-name`} className="pstack-setting-label" style={S.cliName}>
             <span
               style={S.dot(cli.available)}
-              title={cli.checking ? '检查中' : cli.available ? '可用' : '待检查或不可用'}
-              aria-label={`${cli.id}${cli.checking ? '检查中' : cli.available ? '可用' : '不可用'}`}
+              title={cli.disabled ? '已禁用' : cli.checking ? '检查中' : cli.available ? '可用' : '待检查或不可用'}
+              aria-label={`${cli.id}${cli.disabled ? '已禁用' : cli.checking ? '检查中' : cli.available ? '可用' : '不可用'}`}
             />
             <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{cli.id}</span>
             <span style={S.badge}>
@@ -156,11 +174,11 @@ export function cliConfiguration({
             <button
               type="button"
               style={S.ghost}
-              disabled={cli.checking}
+              disabled={cli.checking || !canCheck(cli.id)}
               aria-label={`检查 ${cli.id}`}
               onClick={() => checkCli(cli.id, cli.path)}
             >
-              {cli.checking ? '检查中…' : '检查'}
+              {cli.disabled ? '已禁用' : !canCheck(cli.id) ? '待保存' : cli.checking ? '检查中…' : '检查'}
             </button>
           </div>,
         ]),
@@ -172,7 +190,7 @@ export function cliConfiguration({
             <div key={`${id}-extra-name`} className="pstack-setting-label" style={S.cliName}>
               <span
                 style={S.dot(cli.available)}
-                aria-label={`${id}${cli.checking ? '检查中' : cli.available ? '可用' : '不可用'}`}
+                aria-label={`${id}${cli.disabled ? '已禁用' : cli.checking ? '检查中' : cli.available ? '可用' : '不可用'}`}
               />
               <span style={S.badge}>自定义</span>
               <span>{id}</span>
@@ -194,11 +212,11 @@ export function cliConfiguration({
               <button
                 type="button"
                 style={S.ghost}
-                disabled={cli.checking}
+                disabled={cli.checking || !canCheck(cli.id)}
                 aria-label={`检查 ${id}`}
                 onClick={() => checkCli(id, cli.path)}
               >
-                {cli.checking ? '检查中…' : '检查'}
+                {cli.disabled ? '已禁用' : !canCheck(cli.id) ? '待保存' : cli.checking ? '检查中…' : '检查'}
               </button>
               <button
                 type="button"
@@ -213,12 +231,36 @@ export function cliConfiguration({
                       .filter((item) => item.split('=')[0] !== id)
                       .join('\n'),
                     cliPaths: { ...previous.cliPaths, [id]: '' },
+                    cliModels: supportsCliModel(id) ? { ...previous.cliModels, [id]: '' } : previous.cliModels,
                     verificationCli: previous.verificationCli === id ? '' : previous.verificationCli,
                   }))
                 }}
               >
                 移除
               </button>
+            </div>,
+          ]
+        }),
+        ...allClis.filter(cli => supportsCliModel(cli.id)).flatMap(cli => {
+          const model = draft.cliModels[cli.id] ?? ''
+          const invalid = !!model.trim() && !validCliModel(model.trim())
+          return [
+            <div key={cli.id + '-model-name'} className="pstack-setting-label" style={S.cliName}>
+              {cli.id} 模型
+            </div>,
+            <div key={cli.id + '-model'} style={S.wide}>
+              <input
+                aria-label={cli.id + ' 指定模型'}
+                aria-invalid={invalid}
+                style={{ ...S.field, width: '100%' }}
+                value={model}
+                disabled={cli.disabled}
+                placeholder="填写模型 ID，留空跟随 CLI"
+                onChange={event => setDraft({ ...draft, cliModels: { ...draft.cliModels, [cli.id]: event.target.value } })}
+              />
+              <small style={S.muted}>
+                {invalid ? '请填写单个模型 ID。' : `CLI 默认模型 · ${cli.defaultModel || '未识别'}`}
+              </small>
             </div>,
           ]
         }),

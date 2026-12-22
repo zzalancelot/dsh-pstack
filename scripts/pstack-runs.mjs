@@ -3,6 +3,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { atomicRun, runDirectory, sumTokens } from '../lib/run-ledger.mjs';
 import { storedArchiveIds, visibleLedgerSessions } from '../lib/ledger-storage.mjs';
+import { cliModelLabel, readCliUsage } from '../shared/models.mjs';
 const cwd = process.cwd();
 const dir = runDirectory(cwd);
 // Some package managers forward npm's argument separator to the script.
@@ -63,6 +64,11 @@ function show(run) {
         console.log('Workspace', worker.taskId, worker.batchId, worker.sessionId ?? '-', worker.status, 'retry of', worker.retryOf ?? '-');
     for (const row of run.sessions) {
         console.log(row.role, row.id, 'parent', row.parentSession ?? '-', 'preset', row.preset, 'task', row.taskId, row.batchId ?? '', row.status, row.calls.length, 'model calls,', row.retries.length, 'retries');
+        for (const item of row.cliReviews ?? []) {
+            const usage = readCliUsage(item);
+            if (usage)
+                console.log(item.reused ? '  复用评审' : '  CLI 评审', cliModelLabel(usage));
+        }
         console.log('  verification', row.verification.join('/') || '?', 'closeout', row.closeout.join('/') || '?');
         console.log('  skills', row.skills.map(s => s.kind + '/' + s.name).join(', ') || 'unknown');
         console.log('  tools', row.tools.map(t => t.name + '/' + t.outcome).join(', ') || '-');

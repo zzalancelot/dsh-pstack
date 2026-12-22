@@ -1,6 +1,7 @@
 import { strings, optionalStrings } from '../http'
 export { strings }
 import type { Draft } from './types'
+import { validCliList, validProviderList } from '../../shared/models.mjs'
 import { isRecord, stageDefaults } from '../../shared/contracts.mjs'
 import type { Settings, Baseline } from './types'
 
@@ -9,11 +10,14 @@ const stageLimitDraft = (limits: Record<string, number> = {}) => {
   return Object.fromEntries(Object.entries(stageDefaults).map(([name, value]) => [name, limits?.[name] ?? value]))
 }
 export const settingsDraft = (config: Partial<Draft>): Draft => ({
+  disabledClis: config.disabledClis ?? [],
+  disabledProviders: config.disabledProviders ?? [],
   autoAuthorizeModels: config?.autoAuthorizeModels !== false,
   verificationTimeoutSeconds: config?.verificationTimeoutSeconds ?? 600,
   models: { ...(config?.models ?? {}) },
   pools: { ...(config?.pools ?? {}) },
   efforts: { ...(config?.efforts ?? {}) },
+  cliModels: { ...(config.cliModels ?? {}) },
   cliPaths: { ...(config?.cliPaths ?? {}) },
   verificationModel: config?.verificationModel ?? '',
   verificationCli: config?.verificationCli ?? '',
@@ -29,7 +33,9 @@ export const settingsDraft = (config: Partial<Draft>): Draft => ({
 
 export function hasModelFields(value: unknown): value is Partial<Draft> {
   if (!isRecord(value)) return false
-  for (const field of ['models', 'pools', 'efforts', 'cliPaths']) {
+  if (value.disabledClis !== undefined && !validCliList(value.disabledClis)) return false
+  if (value.disabledProviders !== undefined && !validProviderList(value.disabledProviders)) return false
+  for (const field of ['models', 'pools', 'efforts', 'cliModels', 'cliPaths']) {
     const mapping = value[field]
     if (
       mapping !== undefined &&
@@ -82,7 +88,7 @@ export function isSettings(value: unknown): value is Loaded {
     (value.acp === undefined ||
       (Array.isArray(value.acp) &&
         value.acp.every(
-          (cli) => isRecord(cli) && typeof cli.id === 'string' && optionalStrings(cli, ['source', 'path']),
+          (cli) => isRecord(cli) && typeof cli.id === 'string' && optionalStrings(cli, ['source', 'path', 'defaultModel']),
         ))) &&
     (value.discoveryErrors === undefined ||
       (Array.isArray(value.discoveryErrors) &&

@@ -402,3 +402,21 @@ test('Full reload restores worker and terminal summary to the original ledger wi
     assert.equal(record.sessions.length, 2);
     assert.equal(record.sessions[1].calls.length, 2);
 });
+test('CLI review ledger distinguishes requested, reported, unknown and reused without counting native tokens', async (t) => {
+    const f = await fixture(t);
+    const { ledger, start, emit } = f.open();
+    start('cli-models');
+    const usage = { cli: 'codex', configured: 'default', requested: 'wanted', reported: 'served' };
+    emit('assistant/message', message(10));
+    ledger.outcome(f.session, 'verification', { verdict: 'PASS', cliModel: { ...usage, extra: 'SECRET' } });
+    ledger.outcome(f.session, 'verification', { verdict: 'PASS', reused: true, cliModel: { ...usage, reported: '' } });
+    emit('turn/end', { reason: { kind: 'completed' } });
+    await ledger.flush();
+    const { runs } = await readRunLedger(f.root);
+    assert.deepEqual(runs[0].sessions[0].cliReviews, [{ ...usage, reused: false }, { ...usage, reported: '', reused: true }]);
+    assert.equal(runs[0].models.length, 1);
+    assert.doesNotMatch(JSON.stringify(await f.read('cli-models')), /SECRET/);
+    const output = f.cli('show', 'cli-models').stdout;
+    assert.match(output, /请求模型 wanted · CLI 回报 served/);
+    assert.match(output, /复用评审.*未确认/);
+});

@@ -1,4 +1,5 @@
 import type { ConversationUsage, Totals } from '../shared/usage.mjs'
+import { readCliUsage } from '../shared/models.mjs'
 import type { Run } from '../shared/ledger.mjs'
 import { isRecord } from '../shared/contracts.mjs'
 import { strings, optionalStrings } from './http'
@@ -56,6 +57,7 @@ function runSession(row: Data) {
     typeof row.role === 'string' &&
     optionalStrings(row, ['status', 'preset', 'task']) &&
     strings(row.skills) &&
+    (row.cliReviews === undefined || rows(row.cliReviews, item => !!readCliUsage(item) && typeof item.reused === 'boolean')) &&
     strings(row.verification) &&
     strings(row.closeout) &&
     rows(row.tools, (tool) => typeof tool.name === 'string' && typeof tool.outcome === 'string') &&

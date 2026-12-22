@@ -1,5 +1,5 @@
 import type { ModelContext, ModelAgent, AuthorizationSession } from './model-context-services.mjs'
-import type { NativeRoute } from '../shared/models.mjs'
+import { cliSelection, routeDisabled, type NativeRoute } from '../shared/models.mjs'
 import type { Settings } from './settings.mjs'
 import type { AuthorizationResult } from './host-authorization.mjs'
 import { errorMessage } from '../shared/contracts.mjs'
@@ -16,6 +16,7 @@ export interface Candidate {
   status: string
   reason?: string
   mechanism?: string
+  cliModel?: string
   path?: string | undefined
   effort?: string
   invocation?: {provider?: string; model?: string; reasoning_effort?: string}
@@ -61,11 +62,19 @@ export async function preflightSession(ctx: PreflightContext, settings: Settings
   const native = withDelegate(agent, () => tools?.get?.('pstack_delegate', agent)) ?? tools?.get?.('subagent', agent)
   const parent = currentSelection(agent, selection)
   const parentRoute = `${parent?.provider}/${parent?.model}`
+  const inheritedBlocked = routeDisabled(settings, parentRoute)
   const resolveRoute = async (value: string, effort = ''): Promise<Candidate> => {
-    if (value === '' || value === 'inherit') return { route: 'inherit', status: 'inherit', invocation: {}, reason: 'deliberately follows the parent model' }
+    const inherit = value === '' || value === 'inherit'
+    if (inherit ? inheritedBlocked : routeDisabled(settings, value)) {
+      return { route: inherit ? 'inherit' : value.split('@')[0] ?? value, status: 'blocked', reason: 'pStack 已禁用该渠道' }
+    }
+    if (inherit) return { route: 'inherit', status: 'inherit', invocation: {}, reason: 'deliberately follows the parent model' }
     if (value.startsWith('cli:')) {
-      const cli = resolveCli(settings, value.slice(4))
-      return { route: value, status: cli.available ? 'available' : 'blocked', mechanism: 'cli', path: cli.path,
+      let selection
+      try { selection = cliSelection(value, settings) }
+      catch (error) { return { route: value, status: 'blocked', reason: errorMessage(error) } }
+      const cli = resolveCli(settings, selection.id)
+      return { route: value, ...(selection.model ? { cliModel: selection.model } : {}), status: cli.available ? 'available' : 'blocked', mechanism: 'cli', path: cli.path,
         reason: cli.available ? 'executable CLI, not a native subagent LLM route' : 'CLI is not executable' }
     }
     const [route = '', inlineEffort] = value.split('@')
@@ -97,7 +106,7 @@ export async function preflightSession(ctx: PreflightContext, settings: Settings
   const pools = Object.fromEntries(await Promise.all(Object.entries(settings.pools).map(async ([key, value]) => {
     const candidates = await Promise.all(value.split(',').map(part => part.trim()).filter(Boolean).map(part => resolveRoute(part)))
     const selected = candidates.find(row => row.status === 'available' || row.status === 'inherit')
-    return [key, { status: candidates.length === 0 ? 'empty' : selected ? 'available' : 'blocked', candidates,
+    return [key, { status: candidates.length === 0 && !inheritedBlocked ? 'empty' : selected ? 'available' : 'blocked', candidates,
       eligible: candidates.filter(row => row.status === 'available' || row.status === 'inherit'), selected: selected ?? null }] as const
   })))
   const blocked = Object.entries(roles).filter(([, row]) => !['available', 'inherit'].includes(row.status)).map(([key, row]) => `${key} → ${row.route}: ${row.status}`)

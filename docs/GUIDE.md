@@ -74,7 +74,17 @@ Under “独立评审” (Independent review), choose a configured DSH model or 
 
 Under “模型配置” (Model settings), expand “CLI 配置” for executable paths or “模型替换” to replace a model across review, roles and pools. Each model or local CLI appears once with its uses. Select a provider and then a model, or choose a local CLI directly in the provider list. If a binding includes independent review, the target CLI must support read-only review. Click “替换” to update all matching uses in the draft. Compatible reasoning levels stay in place. A warning identifies levels that will reset or be removed when switching to a CLI. Identical pool entries merge. Inherited selections and CLI paths stay unchanged.
 
-“推荐” (Recommend) asks the current default model to compare every configured native model route and local CLI, then fills model roles, reasoning levels, pools and the verification CLI into the unsaved draft. It spends model tokens and reports an error without changing the draft when the evaluation fails.
+Expand “渠道管理” (Channels) below “模型替换”. Each DSH provider is enabled by default. Uncheck a provider and save to disable all of its models in pStack. Re-enable it to restore its existing bindings. DeepSeek Harness API (`deepseek-official`) and DeepSeek Harness Account (`deepseek-account`) have independent switches even for identically named models. The parent conversation and global DSH permissions are unaffected.
+
+“本地 CLI” (Local CLIs) lists discovered and custom CLI IDs separately. Disabling an ID preserves paths and assignments. pStack skips it for startup checks, dispatch and worker optimization. A required review bound to that CLI stays blocked until you enable it or select another reviewer. The switch has no effect on commands outside pStack.
+
+“CLI 配置” shows the local Codex and Cursor defaults when available. Set a model ID to pass `--model` during independent review and worker optimization. You can add the same CLI with different models to the strong, medium and weak pools, for example `cli:codex@model-a` and `cli:codex@model-b`. A pool entry takes precedence over the per-CLI setting. Leave both blank to let the CLI choose. CLI entries do not become native DSH subagents.
+
+The run ledger distinguishes the requested review model from the model reported by the CLI and marks reused reviews. Local defaults are hints only. When the CLI omits model metadata, the ledger shows “未确认” (unconfirmed).
+
+Pools, health checks and worker optimization skip disabled providers. If a role, mandatory reviewer, inherited route or Full worker default depends on a disabled provider, choose another provider or enable it again.
+
+Click “推荐” (Recommend) beside “模型分工” to refresh the native model list. A single DeepSeek Harness Account Flash call (`deepseek-account/deepseek-flash`) assigns each available model to exactly one of the strong, medium and weak pools. This updates enabled routes in all three draft pools and preserves disabled bindings, role assignments, role reasoning levels and independent review settings. Click “保存设置” to apply the draft. The call consumes model tokens. If account Flash is unavailable or the classification omits or duplicates a model, the draft stays intact and an error appears.
 
 ### Health checks
 

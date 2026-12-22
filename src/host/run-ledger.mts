@@ -10,6 +10,7 @@ import type {
   Recording,
   RecordingState,
 } from './ledger-events.mjs'
+import { readCliUsage } from '../shared/models.mjs'
 import { isRecord } from '../shared/contracts.mjs'
 
 export { atomicRun, readRunLedger, runDirectory } from './ledger-storage.mjs'
@@ -285,6 +286,10 @@ export function createRunLedger({
   function outcome(session: LedgerSession, kind: 'verification' | 'closeout', value: unknown) {
     const state = live.get(session.id)
     if (!state) return
+    if (kind === 'verification' && isRecord(value)) {
+      const usage = readCliUsage(value.cliModel)
+      if (usage) (state.row.cliReviews ??= []).push({ ...usage, reused: value.reused === true })
+    }
     state.row[kind].push(id(isRecord(value) ? value.verdict : undefined))
     save(state.run)
   }

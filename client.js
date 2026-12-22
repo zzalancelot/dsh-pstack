@@ -278,6 +278,54 @@ var pstack = (() => {
     return { install, SessionBranch };
   }
 
+  // src/shared/models.mts
+  function validCliList(value) {
+    return Array.isArray(value) && value.every((id) => typeof id === "string" && /^[\w.-]+$/.test(id));
+  }
+  function validProviderList(value) {
+    return Array.isArray(value) && value.every((id) => typeof id === "string" && /^[^/\s,]+$/.test(id) && !id.startsWith("cli:"));
+  }
+  function routeDisabled(policy, route2) {
+    const value = route2.trim();
+    if (value.startsWith("cli:")) return policy.disabledClis?.includes(splitEffort(value)[0].slice(4)) === true;
+    const [provider] = splitRoute(value);
+    return !!provider && policy.disabledProviders?.includes(provider) === true;
+  }
+  var supportsCliModel = (id) => id === "codex" || id === "cursor";
+  function validCliModel(value) {
+    return typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._:+/-]{0,127}$/.test(value);
+  }
+  function readCliUsage(value) {
+    if (!isRecord(value) || typeof value.cli !== "string" || !supportsCliModel(value.cli)) return;
+    const { cli, requested, configured, reported } = value;
+    if ((requested === "" || validCliModel(requested)) && (configured === "" || validCliModel(configured)) && (reported === "" || validCliModel(reported))) return { cli, requested, configured, reported };
+    return;
+  }
+  function cliModelLabel(info) {
+    const request = info.requested || (info.configured ? `CLI 默认（配置为 ${info.configured}）` : "CLI 默认");
+    return `${info.cli} · 请求模型 ${request} · CLI 回报 ${info.reported || "未确认"}`;
+  }
+  function splitRoute(route2) {
+    const cut = (route2 ?? "").indexOf("/");
+    return cut === -1 ? ["", route2] : [route2.slice(0, cut), route2.slice(cut + 1)];
+  }
+  function splitEffort(candidate) {
+    const at = candidate.indexOf("@");
+    return at === -1 ? [candidate, ""] : [candidate.slice(0, at), candidate.slice(at + 1)];
+  }
+  var ROLES = [
+    { key: "feature-refactoring", label: "开发重构", hint: "改代码与结构", shape: "single", upstream: "feature, refactoring" },
+    { key: "bug-fix", label: "缺陷修复", hint: "定位并修一个 bug", shape: "single", upstream: "bug-fix" },
+    { key: "perf-issue", label: "性能优化", hint: "先测量再优化", shape: "single", upstream: "perf-issue" },
+    { key: "hillclimb", label: "持续优化", hint: "一步步爬到目标", shape: "single", upstream: "hillclimb" },
+    { key: "judgment-and-prose", label: "评审撰文", hint: "评审与文档", shape: "single", upstream: "judgment and prose" }
+  ];
+  var POOLS = [
+    { key: "strong", label: "强", hint: "错了代价高", detail: "开发重构、性能优化、评审撰文" },
+    { key: "medium", label: "中", hint: "要推理但范围窄", detail: "缺陷修复、对抗评审" },
+    { key: "weak", label: "弱", hint: "反复跑的活", detail: "持续优化、并行执行" }
+  ];
+
   // src/client/styles.ts
   var S = {
     grid: {
@@ -402,6 +450,51 @@ var pstack = (() => {
     .pstack-settings-grid > .pstack-setting-label { grid-column: 1 / -1 !important; }
   }
 `;
+
+  // src/client/settings/providers.tsx
+  function channelName(provider) {
+    if (provider === "deepseek-account") return "DeepSeek Harness Account";
+    if (provider === "deepseek-official") return "DeepSeek Harness API";
+    return provider;
+  }
+  function providerSettings({
+    draft,
+    setDraft,
+    catalogue: { channels },
+    inventory: { ids },
+    resetChoices
+  }) {
+    const row = (id, field) => {
+      const cli = field === "disabledClis";
+      const enabled = !draft[field].includes(id);
+      const name = cli ? id : channelName(id);
+      return /* @__PURE__ */ React.createElement(
+        "label",
+        {
+          key: field + ":" + id,
+          style: { display: "flex", alignItems: "center", gap: 10, minHeight: 36, cursor: "pointer" }
+        },
+        /* @__PURE__ */ React.createElement(
+          "input",
+          {
+            type: "checkbox",
+            "aria-label": `启用${cli ? " CLI" : "渠道"} ${id}`,
+            checked: enabled,
+            onChange: (event) => {
+              const next = new Set(draft[field]);
+              if (event.target.checked) next.delete(id);
+              else next.add(id);
+              setDraft({ ...draft, [field]: [...next].sort() });
+              resetChoices();
+            }
+          }
+        ),
+        /* @__PURE__ */ React.createElement("span", { style: { overflowWrap: "anywhere" } }, name, name !== id && /* @__PURE__ */ React.createElement("small", { style: S.muted }, "  · ", id)),
+        /* @__PURE__ */ React.createElement("span", { style: { ...S.muted, marginLeft: "auto", flexShrink: 0 } }, enabled ? "已启用" : "已禁用")
+      );
+    };
+    return /* @__PURE__ */ React.createElement("details", { style: { gridColumn: "1 / -1" } }, /* @__PURE__ */ React.createElement("summary", null, "渠道管理"), /* @__PURE__ */ React.createElement("div", { style: { ...S.intro, margin: "8px 0" } }, "勾选启用，取消勾选禁用。保存后仅在 pStack 中生效，保留路径和已有绑定。"), /* @__PURE__ */ React.createElement("div", { style: S.muted }, "模型渠道"), !channels.length && /* @__PURE__ */ React.createElement("div", { style: S.muted }, "未发现已配置的渠道。"), channels.map((id) => row(id, "disabledProviders")), /* @__PURE__ */ React.createElement("div", { style: { ...S.muted, marginTop: 10 } }, "本地 CLI"), !ids.length && /* @__PURE__ */ React.createElement("div", { style: S.muted }, "未发现本地 CLI。"), ids.map((id) => row(id, "disabledClis")));
+  }
 
   // src/client/mode.ts
   function isExecution(value) {
@@ -884,28 +977,6 @@ var pstack = (() => {
     );
   }
 
-  // src/shared/models.mts
-  function splitRoute(route2) {
-    const cut = (route2 ?? "").indexOf("/");
-    return cut === -1 ? ["", route2] : [route2.slice(0, cut), route2.slice(cut + 1)];
-  }
-  function splitEffort(candidate) {
-    const at = candidate.indexOf("@");
-    return at === -1 ? [candidate, ""] : [candidate.slice(0, at), candidate.slice(at + 1)];
-  }
-  var ROLES = [
-    { key: "feature-refactoring", label: "开发重构", hint: "改代码与结构", shape: "single", upstream: "feature, refactoring" },
-    { key: "bug-fix", label: "缺陷修复", hint: "定位并修一个 bug", shape: "single", upstream: "bug-fix" },
-    { key: "perf-issue", label: "性能优化", hint: "先测量再优化", shape: "single", upstream: "perf-issue" },
-    { key: "hillclimb", label: "持续优化", hint: "一步步爬到目标", shape: "single", upstream: "hillclimb" },
-    { key: "judgment-and-prose", label: "评审撰文", hint: "评审与文档", shape: "single", upstream: "judgment and prose" }
-  ];
-  var POOLS = [
-    { key: "strong", label: "强", hint: "错了代价高", detail: "开发重构、性能优化、评审撰文" },
-    { key: "medium", label: "中", hint: "要推理但范围窄", detail: "缺陷修复、对抗评审" },
-    { key: "weak", label: "弱", hint: "反复跑的活", detail: "持续优化、并行执行" }
-  ];
-
   // src/client/settings/catalogue.ts
   function modelCatalogue(state, draft) {
     const catalogue = Array.isArray(state.catalogue) ? state.catalogue : [];
@@ -933,7 +1004,16 @@ var pstack = (() => {
       const model = route2.slice(route2.indexOf("/") + 1);
       return (names.get(model)?.size ?? 0) > 1 ? route2 : model;
     };
-    const providers = catalogue.length > 0 ? catalogue.map((entry) => entry.provider).sort() : [...new Set((state.routes ?? []).map((route2) => splitRoute(route2)[0]))].sort();
+    const discovered = catalogue.length > 0 ? catalogue.map((entry) => entry.provider).sort() : [...new Set((state.routes ?? []).map((route2) => splitRoute(route2)[0]))].sort();
+    const disabled = new Set(draft.disabledProviders);
+    const channels = [.../* @__PURE__ */ new Set([
+      ...discovered,
+      ...discoveryErrors.map((error) => error.provider).filter((provider) => provider !== "*"),
+      ...disabled,
+      ...[...names.values()].flatMap((routes) => [...routes].map((route2) => splitRoute(route2)[0])),
+      ...draft.verificationModel ? [splitRoute(draft.verificationModel)[0]] : []
+    ])].filter(Boolean).sort();
+    const providers = discovered.filter((provider) => !disabled.has(provider));
     const modelsOf = (provider) => {
       const hit = catalogue.find((entry) => entry.provider === provider);
       const models = hit === void 0 ? (state.routes ?? []).filter((route2) => splitRoute(route2)[0] === provider).map((route2) => splitRoute(route2)[1]) : hit.models;
@@ -942,11 +1022,11 @@ var pstack = (() => {
     const nativeRoutes = [
       ...new Set(providers.flatMap((provider) => modelsOf(provider).map((model) => provider + "/" + model)))
     ];
-    return { annotations, discoveryErrors, modelLabel, modelsOf, nativeRoutes, providers };
+    return { channels, annotations, discoveryErrors, modelLabel, modelsOf, nativeRoutes, providers };
   }
 
   // src/client/settings/cli.tsx
-  function cliInventory(state, draft, cliChecks) {
+  function cliInventory(state, draft, cliChecks, savedDisabled = []) {
     const cliLines = draft.extraClis.split("\n").map((line) => line.trim()).filter(Boolean);
     const extraIds = new Set(cliLines.map((line) => line.split("=")[0]));
     const candidates = new Map(
@@ -956,15 +1036,30 @@ var pstack = (() => {
       const [id = "", ...path] = line.split("=");
       candidates.set(id, { ...candidates.get(id), id, path: path.join("="), source: "extra" });
     }
+    const ids = /* @__PURE__ */ new Set([...candidates.keys(), ...draft.disabledClis, ...savedDisabled]);
+    if (draft.verificationCli) ids.add(draft.verificationCli);
+    for (const value of [...Object.values(draft.models), ...Object.values(draft.pools), ...Object.values(state.config?.additionalModels ?? {})]) {
+      for (const part of value.split(",")) {
+        const match = /^cli:([\w.-]+)(?:@.*)?$/.exec(part.trim());
+        if (match?.[1]) ids.add(match[1]);
+      }
+    }
+    function modelHint(id) {
+      const configured = candidates.get(id)?.defaultModel;
+      return draft.cliModels[id]?.trim() || (configured ? `CLI 默认（${configured}）` : "CLI 默认");
+    }
+    const canCheck = (id) => !draft.disabledClis.includes(id) && !savedDisabled.includes(id);
     const cliStatus = (cli) => {
       const path = draft.cliPaths?.[cli.id]?.trim() || cli.path;
       const check = cliChecks[cli.id]?.path === path ? cliChecks[cli.id] : null;
       const initial = (state.acp ?? []).find((item) => item.id === cli.id && item.path === path);
+      const disabled = draft.disabledClis.includes(cli.id);
       const available = check ? check.status === "ready" && check.available === true : initial?.available === true;
       return {
         ...cli,
         path,
-        available,
+        disabled,
+        available: !disabled && available,
         checking: check?.status === "checking",
         checked: !!check || initial?.checked === true,
         reviewSupported: check?.reviewSupported ?? cli.reviewSupported ?? (cli.id === "codex" || cli.id === "cursor")
@@ -974,9 +1069,9 @@ var pstack = (() => {
     const visibleClis = allClis.filter((cli) => !extraIds.has(cli.id));
     const cliOptions = (exclude = "", eligible = (cli) => cli.available) => {
       const choices = allClis.filter((cli) => "cli:" + cli.id !== exclude);
-      return choices.length ? /* @__PURE__ */ React.createElement("optgroup", { key: "cli", label: "本地 CLI" }, choices.map((cli) => /* @__PURE__ */ React.createElement("option", { key: cli.id, value: "cli:" + cli.id, disabled: !eligible(cli) }, cli.id + (!cli.available ? "（不可用）" : !eligible(cli) ? "（不支持独立评审）" : "")))) : null;
+      return choices.length ? /* @__PURE__ */ React.createElement("optgroup", { key: "cli", label: "本地 CLI" }, choices.map((cli) => /* @__PURE__ */ React.createElement("option", { key: cli.id, value: "cli:" + cli.id, disabled: !eligible(cli) }, cli.id + (cli.disabled ? "（已禁用）" : !cli.available ? "（不可用）" : !eligible(cli) ? "（不支持独立评审）" : "")))) : null;
     };
-    return { cliLines, visibleClis, allClis, cliOptions, candidates };
+    return { cliLines, visibleClis, allClis, cliOptions, candidates, modelHint, ids: [...ids].sort(), canCheck };
   }
   function cliConfiguration({
     draft,
@@ -987,8 +1082,9 @@ var pstack = (() => {
     setAdding,
     setCliChecks
   }) {
-    const { cliLines, visibleClis, allClis } = inventory;
+    const { cliLines, visibleClis, allClis, canCheck } = inventory;
     const checkCli = async (id, path) => {
+      if (!canCheck(id)) return;
       cliProbe.requests.get(id)?.abort();
       const controller = new AbortController();
       cliProbe.requests.set(id, controller);
@@ -1028,8 +1124,8 @@ var pstack = (() => {
           "span",
           {
             style: S.dot(cli.available),
-            title: cli.checking ? "检查中" : cli.available ? "可用" : "待检查或不可用",
-            "aria-label": `${cli.id}${cli.checking ? "检查中" : cli.available ? "可用" : "不可用"}`
+            title: cli.disabled ? "已禁用" : cli.checking ? "检查中" : cli.available ? "可用" : "待检查或不可用",
+            "aria-label": `${cli.id}${cli.disabled ? "已禁用" : cli.checking ? "检查中" : cli.available ? "可用" : "不可用"}`
           }
         ), /* @__PURE__ */ React.createElement("span", { style: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, cli.id), /* @__PURE__ */ React.createElement("span", { style: S.badge }, { acp: "ACP", extra: "自定义", scan: "扫描", override: "override" }[cli.source] ?? cli.source)),
         cli.source === "scan" ? /* @__PURE__ */ React.createElement(
@@ -1062,11 +1158,11 @@ var pstack = (() => {
           {
             type: "button",
             style: S.ghost,
-            disabled: cli.checking,
+            disabled: cli.checking || !canCheck(cli.id),
             "aria-label": `检查 ${cli.id}`,
             onClick: () => checkCli(cli.id, cli.path)
           },
-          cli.checking ? "检查中…" : "检查"
+          cli.disabled ? "已禁用" : !canCheck(cli.id) ? "待保存" : cli.checking ? "检查中…" : "检查"
         ))
       ]),
       ...cliLines.flatMap((line) => {
@@ -1077,7 +1173,7 @@ var pstack = (() => {
             "span",
             {
               style: S.dot(cli.available),
-              "aria-label": `${id}${cli.checking ? "检查中" : cli.available ? "可用" : "不可用"}`
+              "aria-label": `${id}${cli.disabled ? "已禁用" : cli.checking ? "检查中" : cli.available ? "可用" : "不可用"}`
             }
           ), /* @__PURE__ */ React.createElement("span", { style: S.badge }, "自定义"), /* @__PURE__ */ React.createElement("span", null, id)),
           /* @__PURE__ */ React.createElement(
@@ -1100,11 +1196,11 @@ var pstack = (() => {
             {
               type: "button",
               style: S.ghost,
-              disabled: cli.checking,
+              disabled: cli.checking || !canCheck(cli.id),
               "aria-label": `检查 ${id}`,
               onClick: () => checkCli(id, cli.path)
             },
-            cli.checking ? "检查中…" : "检查"
+            cli.disabled ? "已禁用" : !canCheck(cli.id) ? "待保存" : cli.checking ? "检查中…" : "检查"
           ), /* @__PURE__ */ React.createElement(
             "button",
             {
@@ -1117,12 +1213,32 @@ var pstack = (() => {
                   ...previous,
                   extraClis: previous.extraClis.split("\n").filter((item) => item.split("=")[0] !== id).join("\n"),
                   cliPaths: { ...previous.cliPaths, [id]: "" },
+                  cliModels: supportsCliModel(id) ? { ...previous.cliModels, [id]: "" } : previous.cliModels,
                   verificationCli: previous.verificationCli === id ? "" : previous.verificationCli
                 }));
               }
             },
             "移除"
           ))
+        ];
+      }),
+      ...allClis.filter((cli) => supportsCliModel(cli.id)).flatMap((cli) => {
+        const model = draft.cliModels[cli.id] ?? "";
+        const invalid = !!model.trim() && !validCliModel(model.trim());
+        return [
+          /* @__PURE__ */ React.createElement("div", { key: cli.id + "-model-name", className: "pstack-setting-label", style: S.cliName }, cli.id, " 模型"),
+          /* @__PURE__ */ React.createElement("div", { key: cli.id + "-model", style: S.wide }, /* @__PURE__ */ React.createElement(
+            "input",
+            {
+              "aria-label": cli.id + " 指定模型",
+              "aria-invalid": invalid,
+              style: { ...S.field, width: "100%" },
+              value: model,
+              disabled: cli.disabled,
+              placeholder: "填写模型 ID，留空跟随 CLI",
+              onChange: (event) => setDraft({ ...draft, cliModels: { ...draft.cliModels, [cli.id]: event.target.value } })
+            }
+          ), /* @__PURE__ */ React.createElement("small", { style: S.muted }, invalid ? "请填写单个模型 ID。" : `CLI 默认模型 · ${cli.defaultModel || "未识别"}`))
         ];
       }),
       /* @__PURE__ */ React.createElement(
@@ -1171,78 +1287,6 @@ var pstack = (() => {
     ));
   }
 
-  // src/client/settings/draft.ts
-  var SETTINGS_DRAFT_KEY = "dsh-pstack:settings-draft:v1";
-  var stageLimitDraft = (limits = {}) => {
-    return Object.fromEntries(Object.entries(stageDefaults).map(([name, value]) => [name, limits?.[name] ?? value]));
-  };
-  var settingsDraft = (config) => ({
-    autoAuthorizeModels: config?.autoAuthorizeModels !== false,
-    verificationTimeoutSeconds: config?.verificationTimeoutSeconds ?? 600,
-    models: { ...config?.models ?? {} },
-    pools: { ...config?.pools ?? {} },
-    efforts: { ...config?.efforts ?? {} },
-    cliPaths: { ...config?.cliPaths ?? {} },
-    verificationModel: config?.verificationModel ?? "",
-    verificationCli: config?.verificationCli ?? "",
-    extraClis: config?.extraClis ?? "",
-    collaboration: config?.collaboration ?? "gated",
-    humanConfirmation: config?.humanConfirmation === true,
-    stageLimits: stageLimitDraft(config?.stageLimits),
-    workerPermissions: config?.workerPermissions ?? "inherit",
-    defaultTaskMode: config?.defaultTaskMode ?? "standard",
-    discussionAgents: config?.discussionAgents ?? 3,
-    taskConcurrency: config?.taskConcurrency ?? 0
-  });
-  function hasModelFields(value) {
-    if (!isRecord(value)) return false;
-    for (const field of ["models", "pools", "efforts", "cliPaths"]) {
-      const mapping = value[field];
-      if (mapping !== void 0 && (!isRecord(mapping) || Object.values(mapping).some((entry) => typeof entry !== "string")))
-        return false;
-    }
-    for (const field of ["autoAuthorizeModels", "humanConfirmation"]) {
-      if (value[field] !== void 0 && typeof value[field] !== "boolean") return false;
-    }
-    for (const field of ["discussionAgents", "taskConcurrency", "verificationTimeoutSeconds"]) {
-      if (value[field] !== void 0 && !Number.isSafeInteger(value[field])) return false;
-    }
-    if (value.stageLimits !== void 0 && (!isRecord(value.stageLimits) || Object.values(value.stageLimits).some((n) => !Number.isSafeInteger(n))))
-      return false;
-    return optionalStrings(value, [
-      "verificationModel",
-      "verificationCli",
-      "extraClis",
-      "collaboration",
-      "defaultTaskMode",
-      "workerPermissions"
-    ]);
-  }
-  function isSettings(value) {
-    return isRecord(value) && value.ok !== false && typeof value.revision === "string" && hasModelFields(value.config) && (value.catalogue === void 0 || Array.isArray(value.catalogue) && value.catalogue.every(
-      (entry) => isRecord(entry) && typeof entry.provider === "string" && strings(entry.models)
-    )) && (value.annotations === void 0 || isRecord(value.annotations) && Object.values(value.annotations).every(
-      (entry) => isRecord(entry) && (entry.efforts === void 0 || strings(entry.efforts)) && optionalStrings(entry, ["error"])
-    )) && (value.routes === void 0 || strings(value.routes)) && (value.acp === void 0 || Array.isArray(value.acp) && value.acp.every(
-      (cli) => isRecord(cli) && typeof cli.id === "string" && optionalStrings(cli, ["source", "path"])
-    )) && (value.discoveryErrors === void 0 || Array.isArray(value.discoveryErrors) && value.discoveryErrors.every(
-      (e) => isRecord(e) && typeof e.provider === "string" && typeof e.message === "string"
-    ));
-  }
-  function readDraft() {
-    try {
-      const local = JSON.parse(window.localStorage.getItem(SETTINGS_DRAFT_KEY) ?? "null");
-      if (isRecord(local) && hasModelFields(local.draft) && isRecord(local.baseline) && typeof local.baseline.revision === "string" && hasModelFields(local.baseline.draft)) {
-        return {
-          draft: settingsDraft(local.draft),
-          baseline: { draft: settingsDraft(local.baseline.draft), revision: local.baseline.revision }
-        };
-      }
-    } catch {
-    }
-    return void 0;
-  }
-
   // src/client/settings/roles.tsx
   function modelRoles({
     draft,
@@ -1251,10 +1295,11 @@ var pstack = (() => {
     catalogue,
     effortsFor,
     suggestion,
-    suggesting,
-    setSuggesting,
-    setSave
+    channelsChanged,
+    recommendation,
+    setRecommendation
   }) {
+    const suggesting = recommendation.phase === "pending";
     const { discoveryErrors, providers, modelsOf } = catalogue;
     const { cliOptions } = inventory;
     const setRole = (role, provider, model) => {
@@ -1264,6 +1309,7 @@ var pstack = (() => {
     const roleRows = ROLES.filter((role) => role.shape === "single").map(({ key: role, label: name, hint: why }) => {
       const current = draft.models[role] ?? "inherit";
       const isCli = current.startsWith("cli:");
+      const disabled = routeDisabled(draft, current);
       const [provider, model] = current === "inherit" ? ["", ""] : isCli ? [current, ""] : splitRoute(current);
       return /* @__PURE__ */ React.createElement("div", { key: role, className: "pstack-role-row" }, /* @__PURE__ */ React.createElement("div", { key: `${role}-label`, style: S.name, title: why }, name), /* @__PURE__ */ React.createElement(
         "select",
@@ -1283,6 +1329,7 @@ var pstack = (() => {
         },
         [
           /* @__PURE__ */ React.createElement("option", { key: "", value: "" }, "跟随会话"),
+          disabled && !isCli ? /* @__PURE__ */ React.createElement("option", { key: provider, value: provider, disabled: true }, provider, "（已禁用）") : null,
           ...providers.map((p) => /* @__PURE__ */ React.createElement("option", { key: p, value: p }, p)),
           cliOptions()
         ]
@@ -1293,11 +1340,11 @@ var pstack = (() => {
           "aria-label": `${name}模型`,
           style: { ...S.field, ...S.model },
           value: model,
-          disabled: provider === "" || isCli,
+          disabled: provider === "" || isCli || disabled,
           onChange: (event) => setRole(role, provider, event.target.value)
         },
         provider === "" || isCli ? [
-          /* @__PURE__ */ React.createElement("option", { key: "", value: "" }, "—")
+          /* @__PURE__ */ React.createElement("option", { key: "", value: "" }, isCli ? inventory.modelHint(provider.slice(4)) : "—")
         ] : modelsOf(provider).map((m) => /* @__PURE__ */ React.createElement("option", { key: m, value: m }, m))
       ), /* @__PURE__ */ React.createElement(
         "select",
@@ -1306,7 +1353,7 @@ var pstack = (() => {
           "aria-label": `${name}推理等级`,
           style: { ...S.field, ...S.effort },
           value: draft.efforts?.[role] ?? "",
-          disabled: provider === "" || isCli,
+          disabled: provider === "" || isCli || disabled,
           title: "推理等级",
           onChange: (event) => setDraft({ ...draft, efforts: { ...draft.efforts, [role]: event.target.value } })
         },
@@ -1341,49 +1388,62 @@ var pstack = (() => {
               textTransform: "none",
               letterSpacing: 0
             },
-            title: "由当前默认模型综合全部已配置模型与 CLI，填写模型分工、推理等级、模型池和验证 CLI，不保存",
-            disabled: suggesting,
+            title: "使用 DeepSeek Harness Account 的 Flash 将全部可用模型分入强、中、弱池，仅更新草稿",
+            disabled: suggesting || channelsChanged,
             onClick: async () => {
               if (suggestion.controller) return;
               const controller = new AbortController();
               suggestion.controller = controller;
-              setSuggesting(true);
+              setRecommendation({ phase: "pending" });
               try {
                 const { response, data } = await fetchBody(
                   `${API_BASE}/recommend`,
                   {
                     method: "POST",
                     credentials: "same-origin",
+                    headers: { "x-pstack-action": "recommend" },
                     signal: controller.signal
                   },
                   12e4
                 );
                 if (controller.signal.aborted) return;
-                if (!response.ok || data?.ok !== true || !hasModelFields(data.recommendation)) {
-                  throw new Error(data?.reason ?? `HTTP ${response.status}`);
+                if (!response.ok || data.ok !== true) throw new Error(data.reason ?? `HTTP ${response.status}`);
+                const pools = isRecord(data.recommendation) ? data.recommendation.pools : void 0;
+                const { strong, medium, weak } = isRecord(pools) ? pools : {};
+                if (typeof strong !== "string" || typeof medium !== "string" || typeof weak !== "string") {
+                  throw new Error("未收到完整的强、中、弱池分类。");
                 }
-                const plan = data.recommendation;
-                setDraft(
-                  (previous) => previous !== draft ? previous : {
-                    ...previous,
-                    models: { ...previous.models, ...plan.models ?? {} },
-                    efforts: { ...previous.efforts, ...plan.efforts ?? {} },
-                    pools: { ...previous.pools, ...plan.pools ?? {} },
-                    ...!previous.verificationModel && typeof plan.verificationCli === "string" ? { verificationCli: plan.verificationCli } : {}
-                  }
-                );
-                setSave("idle");
+                const next = { ...draft.pools, strong, medium, weak };
+                for (const { key } of POOLS) {
+                  const dormant = (draft.pools[key] ?? "").split(",").filter((route2) => route2.trim().startsWith("cli:") || routeDisabled(draft, route2));
+                  next[key] = [next[key], ...dormant].filter(Boolean).join(",");
+                }
+                setDraft((previous) => previous !== draft ? previous : { ...previous, pools: next });
+                const summary = POOLS.map(({ key, label }) => `${label} ${next[key].split(",").filter((route2) => route2 && !route2.trim().startsWith("cli:") && !routeDisabled(draft, route2)).length}`).join(" · ");
+                setRecommendation({ phase: "done", pools: next, message: `Flash 已填入模型池（${summary}）` });
               } catch (error) {
-                if (!controller.signal.aborted) setSave(`error:评估失败 ${String(errorMessage(error))}`);
+                if (!controller.signal.aborted) setRecommendation({ phase: "error", message: `推荐失败。${errorMessage(error)}` });
               } finally {
                 suggestion.controller = null;
-                setSuggesting(false);
+                if (controller.signal.aborted) setRecommendation({ phase: "idle" });
               }
             }
           },
-          suggesting ? "评估中…" : "推荐"
+          suggesting ? "分类中…" : "推荐"
         )
       ),
+      recommendation.message && (!recommendation.pools || recommendation.pools === draft.pools) ? /* @__PURE__ */ React.createElement(
+        "div",
+        {
+          role: recommendation.phase === "error" ? "alert" : "status",
+          style: {
+            ...S.muted,
+            gridColumn: "1 / -1",
+            ...recommendation.phase === "error" ? { color: "var(--dsw-alias-state-error-primary)" } : {}
+          }
+        },
+        recommendation.message
+      ) : null,
       discoveryErrors.length === 0 ? null : /* @__PURE__ */ React.createElement(
         "div",
         {
@@ -1419,7 +1479,8 @@ var pstack = (() => {
         "div",
         { style: { display: "flex", flexDirection: "column", gap: 6 } },
         ...parts.map((entry) => {
-          const [route2, effort] = splitEffort(entry);
+          const [route2, suffix] = splitEffort(entry);
+          const detail = route2.startsWith("cli:") && supportsCliModel(route2.slice(4)) ? suffix || inventory.modelHint(route2.slice(4)) : suffix;
           return /* @__PURE__ */ React.createElement(
             "div",
             {
@@ -1450,7 +1511,8 @@ var pstack = (() => {
                 }
               },
               /* @__PURE__ */ React.createElement(ModelName, { label: modelLabel(route2), route: route2 }),
-              effort === "" ? null : /* @__PURE__ */ React.createElement("span", { style: { ...S.muted, fontSize: 12, flexShrink: 0 } }, effort)
+              routeDisabled(draft, route2) && /* @__PURE__ */ React.createElement("small", { style: S.muted }, "已禁用"),
+              !detail ? null : /* @__PURE__ */ React.createElement("span", { style: { ...S.muted, fontSize: 12, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }, title: detail }, detail)
             ),
             /* @__PURE__ */ React.createElement(
               "button",
@@ -1484,6 +1546,10 @@ var pstack = (() => {
         "添加模型"
       ));
     };
+    const picked = poolDialog ? picker[poolDialog.key] : void 0;
+    const cliId = picked?.provider?.startsWith("cli:") ? picked.provider.slice(4) : "";
+    const cliModel = supportsCliModel(cliId) ? picked?.model?.trim() ?? "" : "";
+    const valid = !cliModel || validCliModel(cliModel);
     const poolDialogView = poolDialog === null ? null : /* @__PURE__ */ React.createElement(
       "div",
       {
@@ -1532,53 +1598,51 @@ var pstack = (() => {
             cliOptions()
           ]
         ),
-        /* @__PURE__ */ React.createElement(
+        cliId ? supportsCliModel(cliId) ? /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement(
+          "input",
+          {
+            "aria-label": "模型池 CLI 模型",
+            style: { ...S.field, width: "100%" },
+            value: picked?.model ?? "",
+            "aria-invalid": !valid,
+            placeholder: `模型 ID，留空使用 ${inventory.modelHint(cliId)}`,
+            onChange: (event) => setPicker({ ...picker, [poolDialog.key]: { ...picked, model: event.target.value } })
+          }
+        ), !valid && /* @__PURE__ */ React.createElement("small", { role: "alert" }, "请填写单个模型 ID。")) : /* @__PURE__ */ React.createElement("span", { style: S.muted }, "由 CLI 决定模型") : /* @__PURE__ */ React.createElement(
           "select",
           {
-            style: { ...S.field },
+            style: S.field,
             "aria-label": "模型池模型",
-            value: (picker[poolDialog.key] ?? {}).model ?? "",
-            disabled: ((picker[poolDialog.key] ?? {}).provider ?? "") === "" || ((picker[poolDialog.key] ?? {}).provider ?? "").startsWith("cli:"),
-            onChange: (event) => setPicker({
-              ...picker,
-              [poolDialog.key]: { ...picker[poolDialog.key] ?? {}, model: event.target.value }
-            })
+            value: picked?.model ?? "",
+            disabled: !picked?.provider,
+            onChange: (event) => setPicker({ ...picker, [poolDialog.key]: { ...picked, model: event.target.value } })
           },
-          ((picker[poolDialog.key] ?? {}).provider ?? "") === "" ? [
-            /* @__PURE__ */ React.createElement("option", { key: "", value: "" }, "选择模型")
-          ] : ((picker[poolDialog.key] ?? {}).provider ?? "").startsWith("cli:") ? [
-            /* @__PURE__ */ React.createElement("option", { key: "", value: "" }, "由 CLI 决定")
-          ] : modelsOf((picker[poolDialog.key] ?? {}).provider).map((m) => /* @__PURE__ */ React.createElement("option", { key: m, value: m }, m))
+          !picked?.provider ? /* @__PURE__ */ React.createElement("option", { value: "" }, "选择模型") : modelsOf(picked.provider).map((id) => /* @__PURE__ */ React.createElement("option", { key: id, value: id }, id))
         ),
-        /* @__PURE__ */ React.createElement(
+        !cliId && /* @__PURE__ */ React.createElement(
           "select",
           {
-            style: { ...S.field },
+            style: S.field,
             "aria-label": "模型池推理等级",
-            value: (picker[poolDialog.key] ?? {}).effort ?? "",
-            disabled: ((picker[poolDialog.key] ?? {}).provider ?? "") === "" || ((picker[poolDialog.key] ?? {}).provider ?? "").startsWith("cli:"),
-            onChange: (event) => setPicker({
-              ...picker,
-              [poolDialog.key]: { ...picker[poolDialog.key] ?? {}, effort: event.target.value }
-            })
+            value: picked?.effort ?? "",
+            disabled: !picked?.provider,
+            onChange: (event) => setPicker({ ...picker, [poolDialog.key]: { ...picked, effort: event.target.value } })
           },
-          [
-            /* @__PURE__ */ React.createElement("option", { key: "", value: "" }, "推理强度：默认"),
-            ...effortsFor(
-              ((picker[poolDialog.key] ?? {}).provider ?? "") === "" || ((picker[poolDialog.key] ?? {}).provider ?? "").startsWith("cli:") ? null : `${(picker[poolDialog.key] ?? {}).provider}/${(picker[poolDialog.key] ?? {}).model ?? ""}`
-            ).map((id) => /* @__PURE__ */ React.createElement("option", { key: id, value: id }, id))
-          ]
+          /* @__PURE__ */ React.createElement("option", { value: "" }, "推理强度：默认"),
+          effortsFor(picked?.provider && picked.model ? `${picked.provider}/${picked.model}` : null).map((id) => /* @__PURE__ */ React.createElement("option", { key: id, value: id }, id))
         ),
         /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "flex-end", gap: 8 } }, /* @__PURE__ */ React.createElement("button", { type: "button", style: S.ghost, onClick: () => setPoolDialog(null) }, "取消"), /* @__PURE__ */ React.createElement(
           "button",
           {
             type: "button",
             style: S.primary,
+            disabled: !valid,
             onClick: () => {
-              const picked = picker[poolDialog.key] ?? {};
-              const base = (picked.provider ?? "").startsWith("cli:") ? picked.provider : picked.provider === void 0 || picked.model === void 0 || picked.provider === "" || picked.model === "" ? "" : `${picked.provider}/${picked.model}`;
-              if (!base) return;
-              const route2 = (picked.effort ?? "") === "" ? base : `${base}@${picked.effort}`;
+              const picked2 = picker[poolDialog.key] ?? {};
+              const base = (picked2.provider ?? "").startsWith("cli:") ? picked2.provider : picked2.provider === void 0 || picked2.model === void 0 || picked2.provider === "" || picked2.model === "" ? "" : `${picked2.provider}/${picked2.model}`;
+              if (!base || !valid) return;
+              const suffix = cliId ? cliModel : picked2.effort;
+              const route2 = suffix ? `${base}@${suffix}` : base;
               const parts = String(draft.pools?.[poolDialog.key] ?? "").split(",").map((part) => part.trim()).filter(Boolean);
               if (!parts.includes(route2)) {
                 setDraft({ ...draft, pools: { ...draft.pools, [poolDialog.key]: [...parts, route2].join(",") } });
@@ -1599,7 +1663,85 @@ var pstack = (() => {
     ];
   }
 
+  // src/client/settings/draft.ts
+  var SETTINGS_DRAFT_KEY = "dsh-pstack:settings-draft:v1";
+  var stageLimitDraft = (limits = {}) => {
+    return Object.fromEntries(Object.entries(stageDefaults).map(([name, value]) => [name, limits?.[name] ?? value]));
+  };
+  var settingsDraft = (config) => ({
+    disabledClis: config.disabledClis ?? [],
+    disabledProviders: config.disabledProviders ?? [],
+    autoAuthorizeModels: config?.autoAuthorizeModels !== false,
+    verificationTimeoutSeconds: config?.verificationTimeoutSeconds ?? 600,
+    models: { ...config?.models ?? {} },
+    pools: { ...config?.pools ?? {} },
+    efforts: { ...config?.efforts ?? {} },
+    cliModels: { ...config.cliModels ?? {} },
+    cliPaths: { ...config?.cliPaths ?? {} },
+    verificationModel: config?.verificationModel ?? "",
+    verificationCli: config?.verificationCli ?? "",
+    extraClis: config?.extraClis ?? "",
+    collaboration: config?.collaboration ?? "gated",
+    humanConfirmation: config?.humanConfirmation === true,
+    stageLimits: stageLimitDraft(config?.stageLimits),
+    workerPermissions: config?.workerPermissions ?? "inherit",
+    defaultTaskMode: config?.defaultTaskMode ?? "standard",
+    discussionAgents: config?.discussionAgents ?? 3,
+    taskConcurrency: config?.taskConcurrency ?? 0
+  });
+  function hasModelFields(value) {
+    if (!isRecord(value)) return false;
+    if (value.disabledClis !== void 0 && !validCliList(value.disabledClis)) return false;
+    if (value.disabledProviders !== void 0 && !validProviderList(value.disabledProviders)) return false;
+    for (const field of ["models", "pools", "efforts", "cliModels", "cliPaths"]) {
+      const mapping = value[field];
+      if (mapping !== void 0 && (!isRecord(mapping) || Object.values(mapping).some((entry) => typeof entry !== "string")))
+        return false;
+    }
+    for (const field of ["autoAuthorizeModels", "humanConfirmation"]) {
+      if (value[field] !== void 0 && typeof value[field] !== "boolean") return false;
+    }
+    for (const field of ["discussionAgents", "taskConcurrency", "verificationTimeoutSeconds"]) {
+      if (value[field] !== void 0 && !Number.isSafeInteger(value[field])) return false;
+    }
+    if (value.stageLimits !== void 0 && (!isRecord(value.stageLimits) || Object.values(value.stageLimits).some((n) => !Number.isSafeInteger(n))))
+      return false;
+    return optionalStrings(value, [
+      "verificationModel",
+      "verificationCli",
+      "extraClis",
+      "collaboration",
+      "defaultTaskMode",
+      "workerPermissions"
+    ]);
+  }
+  function isSettings(value) {
+    return isRecord(value) && value.ok !== false && typeof value.revision === "string" && hasModelFields(value.config) && (value.catalogue === void 0 || Array.isArray(value.catalogue) && value.catalogue.every(
+      (entry) => isRecord(entry) && typeof entry.provider === "string" && strings(entry.models)
+    )) && (value.annotations === void 0 || isRecord(value.annotations) && Object.values(value.annotations).every(
+      (entry) => isRecord(entry) && (entry.efforts === void 0 || strings(entry.efforts)) && optionalStrings(entry, ["error"])
+    )) && (value.routes === void 0 || strings(value.routes)) && (value.acp === void 0 || Array.isArray(value.acp) && value.acp.every(
+      (cli) => isRecord(cli) && typeof cli.id === "string" && optionalStrings(cli, ["source", "path", "defaultModel"])
+    )) && (value.discoveryErrors === void 0 || Array.isArray(value.discoveryErrors) && value.discoveryErrors.every(
+      (e) => isRecord(e) && typeof e.provider === "string" && typeof e.message === "string"
+    ));
+  }
+  function readDraft() {
+    try {
+      const local = JSON.parse(window.localStorage.getItem(SETTINGS_DRAFT_KEY) ?? "null");
+      if (isRecord(local) && hasModelFields(local.draft) && isRecord(local.baseline) && typeof local.baseline.revision === "string" && hasModelFields(local.baseline.draft)) {
+        return {
+          draft: settingsDraft(local.draft),
+          baseline: { draft: settingsDraft(local.baseline.draft), revision: local.baseline.revision }
+        };
+      }
+    } catch {
+    }
+    return void 0;
+  }
+
   // src/client/settings/replacement.tsx
+  var memberParts = (value) => value.startsWith("cli:") ? [value, ""] : splitEffort(value);
   function modelReplacement({
     draft,
     setDraft,
@@ -1623,7 +1765,7 @@ var pstack = (() => {
     for (const { key, label } of ROLES) track(draft.models[key]?.trim(), label, draft.efforts[key]);
     for (const { key, label } of POOLS) {
       for (const member of (draft.pools[key] || "").split(",")) {
-        const [route2, effort] = member.trim().split("@");
+        const [route2, effort] = memberParts(member.trim());
         track(route2, label + "池", effort);
       }
     }
@@ -1658,11 +1800,11 @@ var pstack = (() => {
       }
       for (const { key } of POOLS) {
         const members = (pools[key] || "").split(",").map((part) => part.trim()).filter(Boolean);
-        if (!members.some((part) => part.split("@")[0] === source)) continue;
+        if (!members.some((part) => memberParts(part)[0] === source)) continue;
         pools[key] = [
           ...new Set(
             members.map((part) => {
-              const [route2, effort] = part.split("@");
+              const [route2, effort] = memberParts(part);
               if (route2 !== source) return part;
               const next = level(effort);
               return next ? target + "@" + next : target;
@@ -1759,7 +1901,7 @@ var pstack = (() => {
           /* @__PURE__ */ React.createElement("option", { key: "", value: "" }, "不启用"),
           /* @__PURE__ */ React.createElement("optgroup", { key: "native", label: "已配置模型" }, routeOptions),
           ...draft.verificationModel && !nativeRoutes.includes(draft.verificationModel) ? [
-            /* @__PURE__ */ React.createElement("option", { key: "missing", value: draft.verificationModel, disabled: true }, draft.verificationModel + "（不可用）")
+            /* @__PURE__ */ React.createElement("option", { key: "missing", value: draft.verificationModel, disabled: true }, draft.verificationModel + (routeDisabled(draft, draft.verificationModel) ? "（渠道已禁用）" : "（不可用）"))
           ] : [],
           ...allClis.map((cli) => /* @__PURE__ */ React.createElement(
             "option",
@@ -1768,7 +1910,7 @@ var pstack = (() => {
               value: cli.id,
               disabled: !cli.available || !cli.reviewSupported
             },
-            `${cli.id}（${cli.checking ? "检查中" : !cli.available ? cli.checked ? "不可用" : "待检查" : cli.reviewSupported ? "只读独立评审" : "暂不支持独立评审"}）`
+            `${cli.id}（${cli.disabled ? "已禁用" : cli.checking ? "检查中" : !cli.available ? cli.checked ? "不可用" : "待检查" : cli.reviewSupported ? "只读独立评审" : "暂不支持独立评审"}）`
           )),
           ...draft.verificationCli && !candidates.has(draft.verificationCli) ? [
             /* @__PURE__ */ React.createElement(
@@ -1783,6 +1925,7 @@ var pstack = (() => {
           ] : []
         ]
       ),
+      draft.verificationCli && supportsCliModel(draft.verificationCli) && /* @__PURE__ */ React.createElement("div", { style: S.intro }, `评审模型 · ${inventory.modelHint(draft.verificationCli)}，可在「CLI 配置」中指定。`),
       draft.verificationModel && /* @__PURE__ */ React.createElement("div", { style: S.intro }, "将任务范围和变更证据发送给所选模型单独评审。模型无法调用工具或运行测试。"),
       /* @__PURE__ */ React.createElement("div", { className: "pstack-setting-label", style: S.name }, "评审超时（秒）"),
       /* @__PURE__ */ React.createElement(
@@ -1928,9 +2071,12 @@ var pstack = (() => {
     const view = props?.view === "summary" ? "summary" : "page";
     const [state, setState] = React.useState({ status: "loading" });
     const [draft, setDraft] = React.useState({
+      disabledProviders: [],
+      disabledClis: [],
       models: {},
       pools: {},
       efforts: {},
+      cliModels: {},
       cliPaths: {},
       verificationModel: "",
       verificationCli: "",
@@ -1996,9 +2142,10 @@ var pstack = (() => {
         if (!response.ok || data?.ok !== true || typeof data.route !== "string" || !data.route || !Number.isInteger(data.count)) {
           throw new Error("优化接口响应异常（HTTP " + response.status + "），无法确认是否已保存。");
         }
+        const usage = readCliUsage(data.cliModel);
         setOptimization({
           phase: "done",
-          message: data.route + " 已生成优化方案，选中 " + data.count + " 类提示。新子对话首步不加载工具。" + (data.classified ? " 已分类 " + data.classified + " 个工具。" : "")
+          message: (usage ? cliModelLabel(usage) : data.route) + " 已生成优化方案，选中 " + data.count + " 类提示。新子对话首步不加载工具。" + (data.classified ? " 已分类 " + data.classified + " 个工具。" : "")
         });
       } catch (error) {
         setOptimization({
@@ -2007,7 +2154,7 @@ var pstack = (() => {
         });
       }
     }
-    const [suggesting, setSuggesting] = React.useState(false);
+    const [recommendation, setRecommendation] = React.useState({ phase: "idle" });
     const [suggestion] = React.useState({ controller: null });
     const [poolDialog, setPoolDialog] = React.useState(null);
     const [health, setHealth] = React.useState({ key: "", checking: false, result: null, error: "" });
@@ -2081,7 +2228,7 @@ var pstack = (() => {
       };
     }, [reload]);
     const picked = poolDialog && picker[poolDialog.key];
-    const routes = new Set(Object.values(draft.models));
+    const routes = new Set(Object.values(draft.models).filter((route2) => !routeDisabled(draft, route2)));
     if (picked?.provider && picked.model) routes.add(picked.provider + "/" + picked.model);
     React.useEffect(() => {
       if (view === "summary" || state.status !== "ready") return;
@@ -2114,10 +2261,11 @@ var pstack = (() => {
       return /* @__PURE__ */ React.createElement("div", { style: { ...S.muted, color: "var(--dsw-alias-state-error-primary)" } }, state.error);
     const catalogue = modelCatalogue(state, draft);
     const { annotations, nativeRoutes } = catalogue;
-    const inventory = cliInventory(state, draft, cliChecks);
+    const inventory = cliInventory(state, draft, cliChecks, baseline?.draft.disabledClis);
     const { cliLines } = inventory;
     const editor = { draft, setDraft };
     const modelProps = { ...editor, catalogue, inventory };
+    const channelsChanged = !!baseline && (JSON.stringify(baseline.draft.disabledProviders) !== JSON.stringify(draft.disabledProviders) || JSON.stringify(baseline.draft.disabledClis) !== JSON.stringify(draft.disabledClis));
     const effortsFor = (route2) => {
       if (route2 === null || route2 === "") return [];
       const annotated = annotations[route2]?.efforts;
@@ -2125,10 +2273,13 @@ var pstack = (() => {
       return effortCache[route2] ?? [];
     };
     const healthInput = {
+      disabledClis: draft.disabledClis,
+      disabledProviders: draft.disabledProviders,
       models: draft.models,
       pools: draft.pools,
       efforts: draft.efforts,
       cliPaths: draft.cliPaths,
+      cliModels: draft.cliModels,
       verificationModel: draft.verificationModel,
       verificationCli: draft.verificationCli,
       extraClis: draft.extraClis
@@ -2191,7 +2342,7 @@ var pstack = (() => {
       "div",
       { className: "pstack-settings-grid", style: S.grid },
       /* @__PURE__ */ React.createElement("style", null, MODEL_NAME_CSS),
-      ...modelRoles({ ...modelProps, effortsFor, suggesting, setSuggesting, setSave, suggestion }),
+      ...modelRoles({ ...modelProps, effortsFor, recommendation, setRecommendation, suggestion, channelsChanged }),
       ...modelPools({ ...modelProps, picker, setPicker, poolDialog, setPoolDialog, effortsFor }),
       ...independentReview({ ...editor, inventory, nativeRoutes }),
       ...collaborationSettings(editor),
@@ -2199,6 +2350,10 @@ var pstack = (() => {
       /* @__PURE__ */ React.createElement("div", { style: S.sectionTitle }, "模型配置"),
       cliConfiguration({ ...editor, inventory, cliProbe, adding, setAdding, setCliChecks }),
       modelReplacement({ ...modelProps, replacements, setReplacements }),
+      providerSettings({ ...modelProps, resetChoices: () => {
+        setPicker({});
+        setReplacements({});
+      } }),
       /* @__PURE__ */ React.createElement("div", { style: S.divider }),
       /* @__PURE__ */ React.createElement("div", { style: S.sectionTitle }, "运行账本"),
       /* @__PURE__ */ React.createElement("div", { style: { gridColumn: "1 / -1", display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" } }, /* @__PURE__ */ React.createElement("span", { style: { ...S.muted, marginRight: "auto" } }, "仅自动记录 /pstack 任务及其子会话，数据保存在本机。"), clear.phase === "confirm" ? /* @__PURE__ */ React.createElement(
@@ -2236,9 +2391,9 @@ var pstack = (() => {
         {
           type: "button",
           style: S.ghost,
-          disabled: health.checking,
+          disabled: health.checking || channelsChanged,
           onClick: checkHealth,
-          title: "检查当前选择，会消耗少量模型 Token。"
+          title: "原生模型检查会消耗少量 Token。CLI 只检查能否启动，无法确认模型是否可用。"
         },
         health.checking ? "检查中…" : "健康度检查"
       ), /* @__PURE__ */ React.createElement(
@@ -2247,7 +2402,7 @@ var pstack = (() => {
           type: "button",
           style: S.ghost,
           onClick: optimizeWorkers,
-          disabled: optimization.phase === "pending" || save === "saving",
+          disabled: optimization.phase === "pending" || save === "saving" || channelsChanged,
           title: "基础裁剪和首步隐藏工具默认生效。点击后调用已保存强池中的一个 Agent，进一步精简新子对话。"
         },
         optimization.phase === "pending" ? "优化中…" : "子对话优化"
@@ -2262,7 +2417,7 @@ var pstack = (() => {
           }
         },
         healthError || healthResult?.message
-      ) : null), /* @__PURE__ */ React.createElement("span", { style: { ...S.muted, flexBasis: "100%", order: 3 } }, "健康度检查、推荐和子对话优化会消耗模型 Token。子对话优化使用已保存的强池。"), save === "saved" && !dirty ? /* @__PURE__ */ React.createElement("div", { style: { color: "var(--dsw-alias-state-success-primary)", fontSize: 12 } }, "已保存") : null, save.startsWith("error:") ? /* @__PURE__ */ React.createElement("div", { role: "alert", style: { color: "var(--dsw-alias-state-error-primary)", fontSize: 12 } }, save.slice(6)) : null, recovery ? /* @__PURE__ */ React.createElement("div", { role: "status", style: S.muted }, recovery) : null, dirty ? /* @__PURE__ */ React.createElement("span", { style: S.muted }, "有未保存的修改") : null, /* @__PURE__ */ React.createElement(
+      ) : null), /* @__PURE__ */ React.createElement("span", { style: { ...S.muted, flexBasis: "100%", order: 3 } }, channelsChanged ? "渠道设置已修改，请先保存，再使用推荐、健康度检查或子对话优化。" : "健康度检查、推荐和子对话优化会消耗模型 Token。子对话优化使用已保存的强池。"), save === "saved" && !dirty ? /* @__PURE__ */ React.createElement("div", { style: { color: "var(--dsw-alias-state-success-primary)", fontSize: 12 } }, "已保存") : null, save.startsWith("error:") ? /* @__PURE__ */ React.createElement("div", { role: "alert", style: { color: "var(--dsw-alias-state-error-primary)", fontSize: 12 } }, save.slice(6)) : null, recovery ? /* @__PURE__ */ React.createElement("div", { role: "status", style: S.muted }, recovery) : null, dirty ? /* @__PURE__ */ React.createElement("span", { style: S.muted }, "有未保存的修改") : null, /* @__PURE__ */ React.createElement(
         "button",
         {
           type: "button",
@@ -2275,6 +2430,7 @@ var pstack = (() => {
             } catch {
             }
             suggestion.controller?.abort();
+            setRecommendation({ phase: "idle" });
             setState({ status: "loading" });
             setSave("idle");
             setReload((value) => value + 1);
@@ -2317,7 +2473,7 @@ var pstack = (() => {
     );
   }
   function runSession(row) {
-    return typeof row.id === "string" && typeof row.role === "string" && optionalStrings(row, ["status", "preset", "task"]) && strings(row.skills) && strings(row.verification) && strings(row.closeout) && rows(row.tools, (tool) => typeof tool.name === "string" && typeof tool.outcome === "string") && (row.calls === void 0 || Number.isFinite(row.calls)) && Number.isFinite(row.retries) && (row.tokens == null || Number.isFinite(row.tokens));
+    return typeof row.id === "string" && typeof row.role === "string" && optionalStrings(row, ["status", "preset", "task"]) && strings(row.skills) && (row.cliReviews === void 0 || rows(row.cliReviews, (item) => !!readCliUsage(item) && typeof item.reused === "boolean")) && strings(row.verification) && strings(row.closeout) && rows(row.tools, (tool) => typeof tool.name === "string" && typeof tool.outcome === "string") && (row.calls === void 0 || Number.isFinite(row.calls)) && Number.isFinite(row.retries) && (row.tokens == null || Number.isFinite(row.tokens));
   }
   function isRuns(value) {
     return rows(
@@ -2422,6 +2578,7 @@ var pstack = (() => {
           tools: [],
           skills: /* @__PURE__ */ new Set(),
           verification: [],
+          cliReviews: [],
           closeout: []
         };
         item.calls += row.calls ?? 0;
@@ -2429,6 +2586,7 @@ var pstack = (() => {
         item.tokens = add(item.tokens, row.tokens);
         for (const skill of row.skills) item.skills.add(skill);
         for (const field of ["verification", "closeout"]) item[field].push(...row[field]);
+        item.cliReviews?.push(...row.cliReviews ?? []);
         item.tools.push(...row.tools);
         group.sessions.set(row.id, item);
       }
@@ -2480,7 +2638,7 @@ var pstack = (() => {
       {
         style: { background: "#508dea", width: (total ? 100 * (m.tokens ?? 0) / total : 0) + "%" }
       }
-    )))) : /* @__PURE__ */ React.createElement("small", null, "暂无模型记录"), /* @__PURE__ */ React.createElement("div", { className: "section" }, "会话明细 · ", run.sessions.length), run.sessions.map((s, i) => /* @__PURE__ */ React.createElement("details", { key: i }, /* @__PURE__ */ React.createElement("summary", null, s.role === "root" ? "主会话" : s.role === "worker" ? "工作会话" : "子代理", " · ", s.role === "worker" ? s.task : s.preset, " · ", s.status, " · ", runCount(s.tokens), " Tokens"), /* @__PURE__ */ React.createElement("small", null, s.id), /* @__PURE__ */ React.createElement("div", null, s.calls, " 次模型调用 · ", s.retries, " 次重试 · ", s.tools.length, " 次工具调用"), s.skills.length > 0 && /* @__PURE__ */ React.createElement("div", null, "技能 · ", s.skills.join("、")), s.tools.length > 0 && /* @__PURE__ */ React.createElement("div", null, "工具 · ", s.tools.map((tool, j) => /* @__PURE__ */ React.createElement("span", { key: j, className: tool.outcome === "ok" ? "" : "warn" }, j ? "、" : "", tool.name, tool.outcome === "ok" ? "" : tool.outcome === "failed" ? "（失败）" : "（未知）"))), s.verification.length > 0 && /* @__PURE__ */ React.createElement("div", null, "验证 · ", s.verification.join(" / ")), s.closeout.length > 0 && /* @__PURE__ */ React.createElement("div", null, "收尾 · ", s.closeout.join(" / ")))), /* @__PURE__ */ React.createElement("small", null, run === group ? "主会话 ID · " : "运行 ID · ", run === group ? group.rootSession : "taskId" in run ? run.taskId : void 0));
+    )))) : /* @__PURE__ */ React.createElement("small", null, "暂无模型记录"), /* @__PURE__ */ React.createElement("div", { className: "section" }, "会话明细 · ", run.sessions.length), run.sessions.map((s, i) => /* @__PURE__ */ React.createElement("details", { key: i }, /* @__PURE__ */ React.createElement("summary", null, s.role === "root" ? "主会话" : s.role === "worker" ? "工作会话" : "子代理", " · ", s.role === "worker" ? s.task : s.preset, " · ", s.status, " · ", runCount(s.tokens), " Tokens"), /* @__PURE__ */ React.createElement("small", null, s.id), /* @__PURE__ */ React.createElement("div", null, s.calls, " 次模型调用 · ", s.retries, " 次重试 · ", s.tools.length, " 次工具调用"), s.skills.length > 0 && /* @__PURE__ */ React.createElement("div", null, "技能 · ", s.skills.join("、")), s.tools.length > 0 && /* @__PURE__ */ React.createElement("div", null, "工具 · ", s.tools.map((tool, j) => /* @__PURE__ */ React.createElement("span", { key: j, className: tool.outcome === "ok" ? "" : "warn" }, j ? "、" : "", tool.name, tool.outcome === "ok" ? "" : tool.outcome === "failed" ? "（失败）" : "（未知）"))), s.verification.length > 0 && /* @__PURE__ */ React.createElement("div", null, "验证 · ", s.verification.join(" / ")), s.cliReviews?.map((review, index) => /* @__PURE__ */ React.createElement("div", { key: index }, review.reused ? "复用评审 · " : "CLI 评审 · ", cliModelLabel(review))), s.closeout.length > 0 && /* @__PURE__ */ React.createElement("div", null, "收尾 · ", s.closeout.join(" / ")))), /* @__PURE__ */ React.createElement("small", null, run === group ? "主会话 ID · " : "运行 ID · ", run === group ? group.rootSession : "taskId" in run ? run.taskId : void 0));
   }
   function groupLedgerModels(groups) {
     const models = /* @__PURE__ */ new Map();

@@ -69,6 +69,12 @@ function assignmentPath(cwd: string, sessionId: string) {
 // assignment synchronously. Publishing a replacement follows persistence.
 export function createWorkerAssignments(ctx: WorkspaceContext, options: AssignmentOptions) {
   const { settings, runtime, cwdOf, validateSession, persist, profile, preparePrompt } = options
+  function checkProvider(agent: Agent) {
+    const provider = agent.model?.current?.()?.provider
+    if (provider && settings.disabledProviders?.includes(provider)) {
+      throw new Error(`子会话默认渠道 ${provider} 已禁用，请更换 DSH 默认渠道或在 pStack 中重新启用。`)
+    }
+  }
   const workers = new Map<string, Assignment>()
   const restricted = new WeakMap<Agent, {context: Assignment['context'], dispose: () => void}>()
   const taskTools = ['create', 'control', 'output', 'status', 'batch'].map(name => 'pstack_task_' + name)
@@ -171,6 +177,7 @@ export function createWorkerAssignments(ctx: WorkspaceContext, options: Assignme
     const { agent } = await ctx.get('sessionController').resolveAgent(sessionId)
     validateSession(agent?.session, sessionId)
     if (!agent) throw new Error('Worker session unavailable')
+    checkProvider(agent)
     if (stopped()) return
     if (cwdOf(agent.session) !== tree.cwd) throw new Error('Worker workspace changed')
     if (task.continueFrom) {
@@ -232,6 +239,7 @@ export function createWorkerAssignments(ctx: WorkspaceContext, options: Assignme
     if (cwdOf(agent.session) !== tree.cwd) throw new Error('Worker directory differs from the coordinator workspace')
     restrictWorker(agent)
     appendModeInstruction(agent.session, 'pstack', `Enter /pstack for shared module ${task.id}. Use independent multi-agent collaboration. Only the coordinator can schedule sessions.`)
+    checkProvider(agent)
     await ctx.get('sessions')?.flush?.(agent.session)
     if (stopped()) return
     if (!runtime.isActive(agent.session)) throw new Error('Child pstack mode activation failed')

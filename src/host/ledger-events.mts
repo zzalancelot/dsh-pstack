@@ -84,6 +84,7 @@ export interface Row {
   skills: { kind: 'invoke' | 'load'; name: string }[]
   retries: Step[]
   ends: string[]
+  cliReviews?: import('../shared/ledger.mjs').CliReview[]
   verification: string[]
   closeout: string[]
   runtimeTaskId?: string

@@ -38,7 +38,7 @@ test('single CLI endpoint checks an unsaved path without touching settings or an
     const ctx = { effect() { }, get: (name) => name === 'webServer' ? { register: (spec) => { handler = spec.handler; } }
             : name === 'configEditor' ? { edit: () => assert.fail('probe must not save') }
                 : name === 'llm' ? assert.fail('probe must not use a model') : undefined };
-    registerConfigRoute(ctx, normalizeConfig({}));
+    registerConfigRoute(ctx, normalizeConfig({ disabledClis: ['blocked'] }));
     const request = async (body, method = 'POST') => {
         let status, result = {};
         await handler({ method, url: '/api/dsh-pstack/cli-check', async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify(body)); } }, { writeHead: (code) => { status = code; }, end: (bytes) => { result = JSON.parse(bytes); } });
@@ -49,6 +49,7 @@ test('single CLI endpoint checks an unsaved path without touching settings or an
     assert.equal((await request({ id: 'codex', path: path + '.missing' })).result.cli.available, false);
     assert.equal((await request({ id: 'codex', path: 'relative/path' })).status, 400);
     assert.equal((await request({ id: 'bad id', path })).status, 400);
+    assert.equal((await request({ id: 'blocked', path })).status, 403);
     assert.equal((await request(null)).status, 400);
     assert.equal((await request({}, 'GET')).status, 405);
 });
@@ -106,4 +107,51 @@ test('CLI cache is scoped to id and path and invalidates replaced symlink target
     await rm(replacement);
     cache.remember(cli, before);
     assert.equal(cache.get('codex', link).checked, false, 'a binary changed during probing cannot be cached');
+});
+test('a saved CLI switch survives reload, preserves paths and blocks all probes until re-enabled', async (t) => {
+    const { path, cwd } = await fixture(t);
+    const marker = join(cwd, 'invoked');
+    await writeFile(path, `#!/bin/sh\necho invoked >> '${marker}'\n`);
+    const bindings = { cliPaths: { codex: path }, verificationCli: 'codex', pools: { strong: 'cli:codex' } };
+    const entry = { options: { config: { ...bindings, autoAuthorizeModels: false } } };
+    let handler;
+    const ctx = { fiber: { entry }, effect() { }, get: (key) => key === 'webServer' ? { register: (spec) => { handler = spec.handler; } }
+            : key === 'configEditor' ? { edit: async (_, apply) => {
+                    entry.options.config = apply(entry.options.config);
+                } } : undefined };
+    const mount = () => registerConfigRoute(ctx, normalizeConfig(entry.options.config));
+    const request = async (endpoint, body) => {
+        let status, result = {};
+        await handler({ method: body ? 'POST' : 'GET', url: '/api/dsh-pstack/' + endpoint,
+            async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify(body)); } }, { writeHead: (code) => { status = code; }, end: (bytes) => { result = JSON.parse(bytes); } });
+        return { status, result };
+    };
+    mount();
+    const save = async (disabledClis, fields = {}) => request('config', { revision: (await request('config')).result.revision, ...bindings, disabledClis, ...fields });
+    assert.equal((await save([], { cliModels: { codex: '--bad' } })).status, 400);
+    assert.equal((await save([], { cliModels: { other: 'unknown' } })).status, 400);
+    assert.equal((await save([], { pools: { strong: 'cli:codex@invalid@effort' } })).status, 400);
+    const pools = { strong: 'cli:codex@large', medium: 'cli:codex@provider/model', weak: 'cli:codex@small' };
+    assert.equal((await save([], { cliModels: { codex: ' review-v2 ', cursor: 'auto' }, pools })).status, 200);
+    mount();
+    const saved = (await request('config')).result.config;
+    assert.deepEqual(saved.cliModels, { codex: 'review-v2', cursor: 'auto' });
+    assert.deepEqual(saved.pools, pools);
+    assert.equal((await save([], { cliModels: { codex: '' } })).status, 200);
+    assert.deepEqual((await request('config')).result.config.cliModels, { codex: '', cursor: 'auto' });
+    assert.equal((await save(['cli:codex'])).status, 400);
+    assert.equal((await save(['codex'])).status, 200);
+    assert.equal((await request('cli-check', { id: 'codex', path })).status, 403);
+    mount();
+    const { config } = (await request('config')).result;
+    assert.deepEqual(config.disabledClis, ['codex']);
+    assert.equal(config.verificationCli, 'codex');
+    assert.equal(config.cliPaths.codex, path);
+    assert.equal(config.pools.strong, 'cli:codex');
+    assert.equal((await checkCli(config, 'codex')).available, false);
+    assert.match((await request('health', { ...bindings, disabledClis: [] })).result.message, /跳过/);
+    await assert.rejects(readFile(marker), { code: 'ENOENT' });
+    assert.equal((await save([])).status, 200);
+    assert.equal((await request('cli-check', { id: 'codex', path })).result.cli.available, true);
+    assert.equal(await readFile(marker, 'utf8'), 'invoked\n');
 });

@@ -6191,3 +6191,20 @@ test('Full development requires a fresh passing suite after changes and allows b
     await f.check(task);
     assert.equal((await submit()).accepted, true);
 });
+test('Full does not prompt a worker whose DSH default provider is disabled', async (t) => {
+    const f = await fullFixture(t);
+    f.settings.disabledProviders.push('disabled');
+    const controller = f.services.sessionController;
+    const create = controller.create;
+    controller.create = async (request) => {
+        const result = await create(request);
+        f.agents.get(result.sessionId).model = { current: () => ({ provider: 'disabled', model: 'flash' }) };
+        return result;
+    };
+    intakeRequest(f, '/pstack calculate the total');
+    const task = await forward(f);
+    assert.equal(task.status, 'failed');
+    assert.match(task.error, /disabled 已禁用/);
+    // The coordinator still receives the failure notification.
+    assert.deepEqual(f.calls.filter(([name]) => name === 'prompt').map(([, input]) => input.sessionId), ['root']);
+});

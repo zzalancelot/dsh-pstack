@@ -217,7 +217,7 @@ function loadClient({ gate = 'gated', host = {}, notes = new Map(), withEffect =
             }
             if (String(url).endsWith('/recommend')) {
                 await host.recommendWait?.();
-                host.recommendCalls = [...(host.recommendCalls ?? []), { method: options?.method, credentials: options?.credentials }];
+                host.recommendCalls = [...(host.recommendCalls ?? []), { action: options?.headers?.['x-pstack-action'], method: options?.method, credentials: options?.credentials }];
                 if (host.rejectRecommend)
                     return { ok: false, status: 502, json: async () => ({ ok: false, reason: 'model unavailable' }) };
                 return { ok: true, status: 200, json: async () => ({ ok: true, recommendation: JSON.parse(JSON.stringify(host.recommendation ?? {})) }) };
@@ -2071,24 +2071,110 @@ if (card !== undefined) {
     instance.unmount();
 }
 {
+    const host = { payload: { ...PAYLOAD, acp: [{ ...PAYLOAD.acp[0], defaultModel: 'config-default' }] } };
+    const instance = loadClient({ host });
+    const nodes = (node) => !node || typeof node !== 'object' ? [] : Array.isArray(node)
+        ? node.flatMap(nodes) : [node, ...node.children.flatMap(nodes)];
+    const render = () => nodes(instance.render(instance.seats['dsh-pstack'], { view: 'page' }));
+    const field = (label) => required(render().find(node => node.props?.['aria-label'] === label));
+    const button = (label, index = 0) => required(render().filter(node => node.type === 'button' && node.children.includes(label))[index]);
+    const change = (label, value) => field(label).props.onChange({ target: { value } });
+    render();
+    await instance.settle();
+    if (!render().some(node => node.children.includes('CLI 默认模型 · config-default')) || field('codex 指定模型').props.value)
+        failures.push('CLI defaults should be shown without turning them into explicit overrides');
+    change('codex 指定模型', 'review-v2');
+    for (const [index, model] of ['large', 'standard', 'small'].entries()) {
+        button('添加模型', index).props.onClick();
+        change('模型池厂商', 'cli:codex');
+        change('模型池 CLI 模型', '--invalid');
+        if (!button('添加').props.disabled)
+            failures.push('invalid CLI model was selectable');
+        change('模型池 CLI 模型', model);
+        button('添加').props.onClick();
+    }
+    await button('保存设置').props.onClick();
+    if (host.savedConfig?.cliModels?.codex !== 'review-v2' || host.savedConfig.pools.strong !== 'cli:codex@large' ||
+        host.savedConfig.pools.medium !== 'cli:codex@standard' || host.savedConfig.pools.weak !== 'cli:codex@small')
+        failures.push('CLI pool models and review model did not save independently');
+    await change('替换厂商 cli:codex@standard', 'cli:codex');
+    field('应用替换 cli:codex@standard').props.onClick();
+    await button('保存设置').props.onClick();
+    if (host.savedConfig.pools.medium !== 'cli:codex' || host.savedConfig.pools.weak !== 'cli:codex@small' ||
+        host.savedConfig.pools.strong !== 'cli:codex@large')
+        failures.push('replacement changed unrelated CLI models');
+    instance.unmount();
+}
+{
+    const route = 'deepseek-official/deepseek-flash';
+    const account = 'deepseek-account/deepseek-flash';
+    const host = {
+        payload: { ...PAYLOAD, catalogue: [...PAYLOAD.catalogue, { provider: 'deepseek-account', models: ['deepseek-flash'] }],
+            config: { ...PAYLOAD.config, pools: { strong: route + '@high', medium: 'cli:codex', weak: account } } },
+        recommendation: { pools: { strong: 'openai/gpt-5.4', medium: '', weak: account } },
+    };
+    const instance = loadClient({ host });
+    const nodes = (node) => !node || typeof node !== 'object' ? [] : Array.isArray(node)
+        ? node.flatMap(nodes) : [node, ...node.children.flatMap(nodes)];
+    const render = () => nodes(instance.render(instance.seats['dsh-pstack'], { view: 'page' }));
+    const field = (label) => required(render().find(node => node.props?.['aria-label'] === label));
+    const button = (label) => required(render().find(node => node.type === 'button' && node.children.includes(label)));
+    render();
+    await instance.settle();
+    const sections = render().filter(node => node.type === 'summary').map(node => node.children[0]);
+    if (sections.indexOf('渠道管理') !== sections.indexOf('模型替换') + 1)
+        failures.push('channel management must follow model replacement');
+    const api = () => field('启用渠道 deepseek-official');
+    if (!api().props.checked || render().filter(node => node.props?.['aria-label'] === '启用渠道 deepseek-official').length !== 1)
+        failures.push('expected one enabled checkbox per provider');
+    const codex = () => field('启用 CLI codex');
+    if (!codex().props.checked)
+        failures.push('CLI should default to enabled');
+    codex().props.onChange({ target: { checked: false } });
+    if (codex().props.checked || !api().props.checked || !field('检查 codex').props.disabled ||
+        !nodes(field('评审模型或 CLI')).find(item => item.type === 'option' && item.props?.value === 'codex')?.props.disabled ||
+        !nodes(field('缺陷修复厂商')).find(item => item.props?.value === 'cli:codex')?.props.disabled)
+        failures.push('disabled CLI was still selectable or probeable');
+    api().props.onChange({ target: { checked: false } });
+    if (api().props.checked || !field('启用渠道 deepseek-account').props.checked || !button('推荐').props.disabled)
+        failures.push('channel toggle changed another channel or allowed stale recommendations');
+    if (nodes(field('评审模型或 CLI')).some(node => node.props?.value === route) ||
+        !nodes(field('评审模型或 CLI')).some(node => node.props?.value === account))
+        failures.push('provider selection failed to distinguish same-name models');
+    await button('保存设置').props.onClick();
+    if (host.savedConfig?.disabledClis?.join() !== 'codex' || host.savedConfig.verificationCli !== 'codex' ||
+        host.savedConfig.cliPaths.codex !== '/fixture/codex')
+        failures.push('disabled CLI lost path or review binding');
+    if (host.savedConfig?.disabledProviders?.join() !== 'deepseek-official' || host.savedConfig.pools.strong !== route + '@high')
+        failures.push('disabled channel lost bindings on save');
+    await button('推荐').props.onClick();
+    await button('保存设置').props.onClick();
+    if (host.savedConfig.pools.medium !== 'cli:codex')
+        failures.push('recommendation discarded disabled CLI');
+    if (host.savedConfig.pools.strong !== 'openai/gpt-5.4,' + route + '@high')
+        failures.push('recommendation discarded a disabled channel binding');
+    codex().props.onChange({ target: { checked: true } });
+    api().props.onChange({ target: { checked: true } });
+    if (!nodes(field('评审模型或 CLI')).some(node => node.props?.value === route))
+        failures.push('re-enabled provider did not restore available models');
+    await button('保存设置').props.onClick();
+    if (host.savedConfig.disabledClis.length || field('检查 codex').props.disabled ||
+        nodes(field('评审模型或 CLI')).find(item => item.type === 'option' && item.props?.value === 'codex')?.props.disabled)
+        failures.push('re-enabling CLI did not restore access');
+    if (host.savedConfig.disabledProviders.length !== 0)
+        failures.push('re-enabled provider remained disabled after save');
+    instance.unmount();
+}
+{
     const recommendation = {
-        models: {
-            'feature-refactoring': 'openai/gpt-5.4',
-            'bug-fix': 'openai/gpt-5.4',
-            'perf-issue': 'openai/gpt-5.4',
-            hillclimb: 'deepseek-official/deepseek-flash',
-            'judgment-and-prose': 'deepseek-official/deepseek-v4-pro',
-        },
-        efforts: {
-            'feature-refactoring': 'high', 'bug-fix': 'medium', 'perf-issue': 'high', hillclimb: '',
-            'judgment-and-prose': 'high',
-        },
         pools: {
-            strong: 'openai/gpt-5.4@high,deepseek-official/deepseek-v4-pro@high',
-            medium: 'deepseek-official/deepseek-flash@high',
-            weak: 'deepseek-official/deepseek-flash@low',
+            strong: 'openai/gpt-6.1-sol,deepseek-official/deepseek-v4-pro',
+            medium: 'openai/gpt-5.4',
+            weak: 'deepseek-official/deepseek-flash',
         },
-        verificationCli: 'codex',
+        models: { 'bug-fix': 'openai/gpt-5.4' },
+        efforts: { 'feature-refactoring': 'low' },
+        verificationCli: '',
     };
     const host = { recommendation };
     const instance = loadClient({ host });
@@ -2099,18 +2185,26 @@ if (card !== undefined) {
     renderCard();
     await instance.settle();
     const button = nodes(renderCard()).find(node => node.type === 'button' && node.children.includes('推荐'));
-    if (!button || button.props.title !== '由当前默认模型综合全部已配置模型与 CLI，填写模型分工、推理等级、模型池和验证 CLI，不保存')
-        failures.push('recommendation button did not advertise model-backed evaluation');
-    await required(button).props.onClick();
-    if (host.recommendCalls?.length !== 1 || host.recommendCalls[0].method !== 'POST' || host.recommendCalls[0].credentials !== 'same-origin')
-        failures.push('recommendation did not ask the host to run model evaluation');
+    if (!button?.props.title.includes('DeepSeek Harness Account') || !button.props.title.includes('Flash'))
+        failures.push('recommendation did not identify account Flash');
+    await Promise.all([required(button).props.onClick(), required(button).props.onClick()]);
+    if (host.recommendCalls?.length !== 1 || host.recommendCalls[0].method !== 'POST' || host.recommendCalls[0].credentials !== 'same-origin' ||
+        host.recommendCalls[0].action !== 'recommend')
+        failures.push('recommendation must request exactly one host evaluation');
+    const form = nodes(renderCard());
+    if (host.savedConfig || !form.some(node => node.props?.role === 'status' && node.children.includes('Flash 已填入模型池（强 2 · 中 1 · 弱 1）')))
+        failures.push('recommendation did not preview the three pools before saving');
+    host.rejectRecommend = true;
+    await required(form.find(node => node.type === 'button' && node.children.includes('推荐'))).props.onClick();
+    if (!nodes(renderCard()).some(node => node.props?.role === 'alert' && node.children.includes('推荐失败。model unavailable')))
+        failures.push('recommendation error was hidden');
     required(nodes(renderCard()).find(node => node.type === 'button' && node.children.includes('保存设置'))).props.onClick();
     await instance.settle();
-    if (host.savedConfig?.models?.['bug-fix'] !== 'openai/gpt-5.4' ||
-        host.savedConfig?.efforts?.['bug-fix'] !== 'medium' ||
-        host.savedConfig?.pools?.weak !== 'deepseek-official/deepseek-flash@low' ||
+    if (host.savedConfig?.models?.['bug-fix'] !== 'inherit' ||
+        host.savedConfig?.efforts?.['feature-refactoring'] !== 'high' ||
+        JSON.stringify(host.savedConfig?.pools) !== JSON.stringify(recommendation.pools) ||
         host.savedConfig?.verificationCli !== 'codex')
-        failures.push('recommendation did not fill the complete model configuration draft');
+        failures.push('recommendation failed to preserve the pools or changed unrelated fields');
     instance.unmount();
 }
 {
@@ -2118,7 +2212,7 @@ if (card !== undefined) {
     const host = {
         payload: { ...PAYLOAD, config: { ...PAYLOAD.config, models: { ...PAYLOAD.config.models,
                     'bug-fix': 'deepseek-official/deepseek-flash' } } },
-        recommendation: { models: { 'bug-fix': 'openai/gpt-5.4' } },
+        recommendation: { pools: { strong: 'openai/gpt-5.4', medium: '', weak: '' } },
         recommendWait: () => new Promise(resolve => { release = resolve; }),
         effortCalls: [],
     };
@@ -2139,7 +2233,7 @@ if (card !== undefined) {
     render();
     required(release)();
     await first;
-    if (required(provider()).props.value !== '')
+    if (required(provider()).props.value !== '' || nodes(render()).some(node => node.props?.title === '从该池移除'))
         failures.push('late recommendation overwrote a manual edit');
     const second = required(button('推荐')).props.onClick();
     required(button('重新读取')).props.onClick();
@@ -2148,7 +2242,7 @@ if (card !== undefined) {
     render();
     required(release)();
     await second;
-    if (required(provider()).props.value !== 'deepseek-official')
+    if (required(provider()).props.value !== 'deepseek-official' || nodes(render()).some(node => node.props?.title === '从该池移除'))
         failures.push('late recommendation overwrote reloaded settings');
     if (host.effortCalls.length !== 2)
         failures.push('reasoning efforts were not refreshed after reload');

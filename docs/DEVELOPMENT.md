@@ -114,7 +114,7 @@ The thin `index.js` entry re-exports `src/host/bootstrap.mts` through generated 
 
 - `lib/settings.mjs`: roles, pools, defaults, legacy migration and Active settings.
 - `lib/settings-route.mjs`: authenticated settings, catalogue, mode, audit and panel endpoints.
-- `lib/recommend-config.mjs`: one-shot model-backed settings recommendation from the live catalogue and local CLIs; validates every route, effort and reviewer before returning it.
+- `lib/recommend-config.mjs` asks account Flash to classify a fresh snapshot of available native models in one call. It validates that every catalogue ID appears exactly once before mapping IDs back to draft pool routes.
 - `lib/model-catalog.mjs`: catalogue discovery, reasoning levels, route collection and effective session authorization.
 - `lib/detect-models.mjs`: configuration and local CLI discovery; credential values are not returned.
 - `lib/mode-state.mjs`: exact-session mode tracking from committed skill instructions; restoration never grants permission.

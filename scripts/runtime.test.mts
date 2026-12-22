@@ -1085,3 +1085,73 @@ test('invalid review input cannot spend an acceptance revision', async t => {
   await assert.rejects(f.call('pstack_verify', { scope: 'ok' }), /missing its audit log/)
   assert.equal(revisions, 0)
 })
+
+test('channel policy blocks explicit and inherited routing and keeps enabled pool members eligible', async t => {
+  const f = await fixture(t)
+  f.parent.append('subagent/model-selection-policy', { allowedModels: [
+    { provider: 'openai', model: 'code' }, { provider: 'deepseek', model: 'flash' }, { provider: 'deepseek', model: 'pro' },
+  ] })
+  f.settings.disabledProviders.push('deepseek')
+  const result = await f.prepare({ binding: 'pool:strong' })
+  assert.equal(result.resolved.route, 'openai/code')
+  assert.deepEqual(result.pools.strong.eligible.map((item: Fixture) => item.route), ['openai/code'])
+  assert.equal(result.roles['judgment-and-prose'].status, 'blocked')
+  assert.equal(result.roles['bug-fix'].status, 'blocked')
+  assert.equal((await f.prepare({ binding: 'pool:medium' })).resolved.status, 'blocked')
+  assert.equal((await f.prepare({ binding: 'pool:weak' })).resolved.status, 'blocked')
+  assert.equal((await f.before({ provider: 'deepseek', model: 'pro' })).kind, 'deny')
+  assert.equal((await f.before({})).kind, 'deny')
+  await assert.rejects(verifyProject({ ...f.settings, verificationModel: 'deepseek/flash' }, f.cwd, 'scope', new AbortController().signal), /评审渠道已禁用/)
+  f.settings.disabledProviders.length = 0
+  assert.equal((await f.prepare({ binding: 'pool:medium' })).resolved.route, 'deepseek/flash')
+  assert.equal((await f.prepare({ binding: 'pool:weak' })).resolved.status, 'inherit')
+})
+
+test('CLI exclusion is independent of native providers, cannot bypass mandatory review and reverses cleanly', async t => {
+  const f = await fixture(t)
+  f.settings.pools.strong = 'cli:codex,deepseek/flash'
+  f.settings.disabledClis.push('codex')
+  const result = await f.prepare({ binding: 'pool:strong' })
+  assert.equal(result.resolved.route, 'deepseek/flash')
+  assert.equal(result.pools.strong.candidates[0].status, 'blocked')
+  assert.equal(result.extraBindings.requirements.status, 'blocked')
+  assert.ok(!renderSettings(f.settings, []).includes(f.binary))
+  await assert.rejects(verifyProject(f.settings, f.cwd, 'scope', new AbortController().signal), /评审渠道已禁用/)
+  f.settings.disabledClis.length = 0
+  f.settings.disabledProviders.push('codex')
+  const restored = await f.prepare({ binding: 'pool:strong' })
+  assert.equal(restored.pools.strong.candidates[0].status, 'available')
+  assert.equal(restored.extraBindings.requirements.path, f.binary)
+})
+
+test('Codex CLI uses one explicit model argument, reports only CLI metadata and resolves pool overrides', async t => {
+  const f = await fixture(t)
+  const oldHome = process.env.CODEX_HOME
+  process.env.CODEX_HOME = f.cwd
+  t.after(() => { if (oldHome === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = oldHome })
+  await writeFile(join(f.cwd, 'config.toml'), 'model = "default-model" # hint\n[profile.foo]\nmodel = "ignored"\n')
+  await writeFile(f.binary, `#!/bin/sh
+if [ "$1" = "--version" ]; then echo fixture; exit; fi
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --model) shift; model="$1";;
+    --output-last-message) shift; output="$1";;
+  esac
+  shift
+done
+[ "$model" = "override-1" ] || exit 7
+echo '{"type":"item.completed","item":{"type":"agent_message","model":"invented"}}'
+echo '{"type":"turn.completed","model":"reported-1"}'
+echo '{"verdict":"PASS","summary":"fixture","findings":[]}' > "$output"
+`)
+  f.settings.cliModels.codex = 'override-1'
+  f.settings.pools.strong = 'cli:codex@large'
+  f.settings.pools.medium = 'cli:codex@small'
+  const plan = await f.prepare()
+  assert.equal(plan.pools.strong.selected.cliModel, 'large')
+  assert.equal(plan.pools.medium.selected.cliModel, 'small')
+  assert.equal(plan.extraBindings.requirements.cliModel, 'override-1')
+  const result = await verifyProject(f.settings, f.cwd, 'review', new AbortController().signal)
+  assert.equal(result.verdict, 'PASS')
+  assert.deepEqual(result.cliModel, { cli: 'codex', configured: 'default-model', requested: 'override-1', reported: 'reported-1' })
+})

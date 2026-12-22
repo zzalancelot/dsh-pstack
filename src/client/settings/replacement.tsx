@@ -2,10 +2,13 @@ import { responseBody } from '../http'
 import { strings } from './draft'
 import { BASE, h, React } from '../host'
 import { S } from '../styles'
-import { ROLES, POOLS, splitRoute as split } from '../../shared/models.mjs'
+import { ROLES, POOLS, splitEffort, splitRoute as split } from '../../shared/models.mjs'
 import type { Catalogue } from './catalogue'
 import type { Inventory } from './cli'
 import type { Editable, Change, Replacement, CliStatus, Usage } from './types'
+
+// A CLI pool member's model is part of its identity. Only native routes have an effort.
+const memberParts = (value: string): [string, string] => value.startsWith('cli:') ? [value, ''] : splitEffort(value)
 
 type Choices = Record<string, Replacement | null>
 interface ReplacementProps extends Editable {
@@ -38,7 +41,7 @@ export function modelReplacement({
   for (const { key, label } of ROLES) track(draft.models[key]?.trim(), label, draft.efforts[key])
   for (const { key, label } of POOLS) {
     for (const member of (draft.pools[key] || '').split(',')) {
-      const [route, effort] = member.trim().split('@')
+      const [route, effort] = memberParts(member.trim())
       track(route, label + '池', effort)
     }
   }
@@ -80,11 +83,11 @@ export function modelReplacement({
         .split(',')
         .map((part) => part.trim())
         .filter(Boolean)
-      if (!members.some((part) => part.split('@')[0] === source)) continue
+      if (!members.some((part) => memberParts(part)[0] === source)) continue
       pools[key] = [
         ...new Set(
           members.map((part) => {
-            const [route, effort] = part.split('@')
+            const [route, effort] = memberParts(part)
             if (route !== source) return part
             const next = level(effort)
             return next ? target + '@' + next : target

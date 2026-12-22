@@ -21,7 +21,7 @@ interface HostEvents {
   'approval/request': Parameters<Parameters<NonNullable<Parameters<typeof nativeApprovals>[0]['ctx']['on']>>[1]>
   'session/event': [Session, SessionEvent]
   'session/disposed': [Session]
-  'agent/pre-step': [{agent: Agent, step: number, turn: number}, () => Promise<Decision>]
+  'agent/pre-step': [{agent: Agent, modelSelection?: import('../shared/models.mjs').NativeRoute, step: number, turn: number}, () => Promise<Decision>]
   'agent/created': [{agent: Agent}]
   'tools/post-execute': [TaskExecution, {content?: Part[], isError?: boolean}, () => Promise<{kind: string, content?: Part[]}>]
   'ready': []
@@ -89,6 +89,7 @@ export interface WorkspaceRuntime {
   attachWorkspaceTasks?(service: import("./runtime-services.mjs").Work): void
 }
 export interface WorkspaceSettings {
+  disabledProviders?: readonly string[]
   verificationModel?: string
   verificationCli?: string
   aliases?: readonly string[]

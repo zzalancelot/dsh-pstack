@@ -77,6 +77,7 @@ test "$PWD" != "${process.cwd()}" || exit 4
 while [ "$1" != "--output-last-message" ]; do shift; done
 grep -q pstack || exit 2
 echo '{"omit":["tool:schedule"]}' > "$2"`, { mode: 0o700 })
+  await assert.rejects(opt.optimize({ disabledClis: ['codex'], pools: { strong: 'cli:codex' }, cliPaths: { codex: binary } }), /强池/)
   const result = await opt.optimize({ pools: { strong: 'cli:codex' }, cliPaths: { codex: binary } })
   assert.equal(result.route, 'cli:codex')
   assert.equal(f.requests.length, 0)
@@ -560,4 +561,26 @@ test('idle projection removes only named tool hints from a mixed system update',
   assert.deepEqual(update.content.map((part: Fixture) => part.text), ['sandbox', 'approval', 'read hints'])
   assert.deepEqual(update.source.sections.map((s: Fixture) => s.contentIndex), [0, 1, 2])
   assert.equal(message.content.length, 4)
+})
+
+test('optimizer skips a disabled provider even when DSH authorizes its strong model', async t => {
+  const f = await fixture(t)
+  await assert.rejects(f.make().optimize({ ...f.settings, disabledProviders: ['test'] }), /强池/)
+  assert.equal(f.requests.length, 0)
+})
+
+test('a CLI pool model overrides the global selection in the actual optimizer command', async t => {
+  const f = await fixture(t)
+  const binary = join(f.home, 'codex')
+  await writeFile(binary, `#!/bin/sh
+[ "$1" = "exec" ] && [ "$2" = "--model" ] && [ "$3" = "pool-model" ] || exit 4
+while [ "$1" != "--output-last-message" ]; do shift; done
+grep -q pstack || exit 2
+echo '{"omit":["tool:schedule"]}' > "$2"
+echo '{"type":"turn.completed","model":"served-model"}'`, { mode: 0o700 })
+  const result = await f.make().optimize({ pools: { strong: 'cli:codex@pool-model' },
+    cliModels: { codex: 'global-model' }, cliPaths: { codex: binary } })
+  assert.equal(result.route, 'cli:codex@pool-model')
+  assert.equal(result.cliModel.requested, 'pool-model')
+  assert.equal(result.cliModel.reported, 'served-model')
 })

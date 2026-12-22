@@ -1,7 +1,7 @@
 import { stageDefaults } from '../shared/contracts.mjs'
 export { stageDefaults }
 import { detectModels, detectLocalClis, mergedClis } from './detect-models.mjs'
-import { ROLES as roles, POOLS as tiers } from '../shared/models.mjs'
+import { routeDisabled, supportsCliModel, validCliModel, validCliList, validProviderList, ROLES as roles, POOLS as tiers } from '../shared/models.mjs'
 import type { RoleKey } from '../shared/models.mjs'
 import type { RouteHealth } from './model-catalog.mjs'
 
@@ -44,6 +44,8 @@ export function validLimit(key: string, value: unknown): value is number {
 export const DEFAULTS = {
   stageLimits: stageDefaults,
   autoAuthorizeModels: true,
+  disabledProviders: [] as string[],
+  disabledClis: [] as string[],
   aliases: '',
   autoInvoke: false,
   decisionLog: 'decisions.tsv',
@@ -99,6 +101,8 @@ export function normalizeConfig(config: unknown) {
   const rawAliases = typeof raw.aliases === 'string' ? raw.aliases
     : raw.aliases === undefined && typeof raw.alias === 'string' ? raw.alias : DEFAULTS.aliases
   return {
+    disabledClis: validCliList(merged.disabledClis) ? [...new Set(merged.disabledClis)].sort() : [],
+    disabledProviders: validProviderList(merged.disabledProviders) ? [...new Set(merged.disabledProviders)].sort() : [],
     autoAuthorizeModels: merged.autoAuthorizeModels !== false,
     stageLimits: normalizeLimits(merged.stageLimits),
     workerPermissions: workerPermissions === 'strict' || workerPermissions === 'ask' ? workerPermissions : 'inherit',
@@ -121,6 +125,8 @@ export function normalizeConfig(config: unknown) {
       ? merged.decisionLog.trim()
       : DEFAULTS.decisionLog,
     verificationBar: merged.verificationBar === 'strict' ? 'strict' : 'standard',
+    cliModels: Object.fromEntries(Object.entries(fields(merged.cliModels))
+      .filter((entry): entry is [string, string] => supportsCliModel(entry[0]) && (entry[1] === '' || validCliModel(entry[1])))),
     cliPaths: Object.fromEntries(Object.entries(merged.cliPaths ?? {})
       .filter((entry): entry is [string, string] => /^[a-z0-9][a-z0-9-]*$/.test(entry[0]) && typeof entry[1] === 'string')
       .map(([id, value]) => [id, value.trim()])),
@@ -200,6 +206,9 @@ export function renderSettings(settings: Settings, health: RouteHealth[], collab
     collaborationPanel ? 'pstack_collaboration available.' : 'Host live panels are unavailable. Report inline.',
     settings.humanConfirmation ? 'Human confirmation required. Finish, expose buttons and wait for user selection before continuing.' : 'Choose by evidence.',
     `Host model auto-authorization ${settings.autoAuthorizeModels ? 'enabled' : 'disabled'}. Report actual entry audit and issues. Session preflight controls access.`,
+    Object.values(settings.cliModels ?? {}).some(Boolean) && `CLI --model overrides: ${JSON.stringify(settings.cliModels)}. Pool cli:id@model takes precedence.`,
+    settings.disabledClis?.length && `Disabled CLIs (do not invoke): ${JSON.stringify(settings.disabledClis)}`,
+    settings.disabledProviders?.length && `Disabled providers (never dispatch or inherit): ${JSON.stringify(settings.disabledProviders)}`,
     `Roles (provider/model@effort): ${JSON.stringify(roles)}`,
     `Pools: ${JSON.stringify(settings.pools)}`,
     'Arena strong + medium across vendors. Cross-review strong outside author vendor. Swarm weak. Adversaries medium across vendors.',
@@ -211,7 +220,7 @@ export function renderSettings(settings: Settings, health: RouteHealth[], collab
     lines.push('Catalogue only, NOT session spawn authorization. Efforts and defaults or errors:',
       ...health.map(row => JSON.stringify(row.served ? [row.route, row.efforts, row.defaultEffort] : [row.route, row.error])))
   }
-  const ids = [...new Set(Object.values(roles).filter(route => route.startsWith('cli:')).map(route => route.slice(4)))]
+  const ids = [...new Set(Object.values(roles).filter(route => route.startsWith('cli:') && !routeDisabled(settings, route)).map(route => route.slice(4)))]
   if (ids.length) {
     const clis = mergedClis(settings)
     lines.push('CLI roles run separately with noninteractive flags. Ask once if unclear.',

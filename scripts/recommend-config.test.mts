@@ -2,153 +2,122 @@ import { required } from './fixture-values.mjs'
 import type { Fixture } from './fixtures.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { buildRecommendationPrompt, recommendConfiguration, validateRecommendation } from '../lib/recommend-config.mjs'
+import { recommendConfiguration } from '../lib/recommend-config.mjs'
 import { registerConfigRoute } from '../lib/settings-route.mjs'
 import { normalizeConfig } from '../lib/settings.mjs'
 
+const flash = { provider: 'deepseek-account', model: 'deepseek-flash' }
 const rows = [
-  { route: 'vendor/code', provider: 'vendor', model: 'code', name: 'Code', contextWindow: 200000, maxTokens: 32000,
-    efforts: ['low', 'high'], defaultEffort: 'high', modalities: ['text'] },
-  { route: 'other/pro', provider: 'other', model: 'pro', name: 'Pro', contextWindow: 400000, maxTokens: 64000,
-    efforts: ['high', 'max'], defaultEffort: 'max', modalities: ['text', 'image'] },
+  { route: 'vendor/code', provider: 'vendor', model: 'code', name: 'Code', contextWindow: 200000, efforts: ['high'] },
+  { route: 'deepseek-official/deepseek-flash', provider: 'deepseek-official', model: 'deepseek-flash' },
   { route: 'broken/model', provider: 'broken', model: 'model', error: 'missing credential' },
+  { route: 'deepseek-account/deepseek-flash', ...flash },
 ]
+const reply = { strong: [1], medium: [3, 2], weak: [] }
+const pools = { strong: 'vendor/code', medium: 'deepseek-account/deepseek-flash,deepseek-official/deepseek-flash', weak: '' }
 
-const plan = {
-  models: {
-    'feature-refactoring': 'vendor/code',
-    'bug-fix': 'vendor/code',
-    'perf-issue': 'vendor/code',
-    hillclimb: 'vendor/code',
-    'judgment-and-prose': 'other/pro',
-  },
-  efforts: {
-    'feature-refactoring': 'high',
-    'bug-fix': 'high',
-    'perf-issue': 'high',
-    hillclimb: 'low',
-    'judgment-and-prose': 'max',
-  },
-  pools: {
-    strong: 'vendor/code@high,other/pro@max',
-    medium: 'other/pro@high',
-    weak: 'vendor/code@low',
-  },
-  verificationCli: 'codex',
-}
-
-test('recommendation prompt includes every configured route, capability and local CLI', () => {
-  const prompt = buildRecommendationPrompt({
-    rows,
-    clis: [{ id: 'codex', available: true, path: '/bin/codex' }, { id: 'cursor', available: true, path: '/bin/agent' }],
-    current: { models: { hillclimb: 'vendor/code' }, efforts: { hillclimb: 'high' }, pools: {}, verificationCli: 'codex' },
-  })
-  for (const route of ['vendor/code', 'other/pro', 'broken/model']) assert.ok(prompt.includes(route))
-  assert.ok(prompt.includes('UNAVAILABLE: missing credential'))
-  assert.ok(prompt.includes('cli:codex') && prompt.includes('independentReview=yes'))
-  assert.ok(prompt.includes('cli:cursor') && prompt.includes('independentReview=yes'))
-  assert.ok(prompt.includes('efforts=low,high'))
-  assert.ok(prompt.includes('不能写进 models 或 pools'))
-})
-
-test('recommendation accepts fenced JSON and uses the host default model', async () => {
+function fixture(answer: unknown, finish = 'stop') {
   const calls: Fixture[] = []
   const ctx = { get: (name: string) => name === 'llm' ? {
     async *stream(options: Fixture) {
       calls.push(options)
-      yield { type: 'text-delta', text: '```json\n' + JSON.stringify(plan) + '\n```' }
-      yield { type: 'finish', reason: { kind: 'stop' } }
-    },
-  } : name === 'agentDefaultModel' ? { currentSelection: () => ({ provider: 'vendor', model: 'code', reasoningEffort: 'high' }) } : undefined }
-  const result = await recommendConfiguration(ctx, { rows, clis: [{ id: 'codex', available: true, path: '/bin/codex' }],
-    current: { models: {}, efforts: {}, pools: {}, verificationCli: '' } })
-  assert.deepEqual(result.recommendation, plan)
-  assert.deepEqual(result.source, { provider: 'vendor', model: 'code', reasoningEffort: 'high' })
-  assert.equal(calls.length, 1)
-  assert.equal(calls[0].provider, 'vendor')
-  assert.equal(calls[0].model, 'code')
-  assert.equal(calls[0].reasoningEffort, 'high')
-  assert.equal(calls[0].tools, undefined)
-  assert.ok(calls[0].messages[0].content[0].text.includes('vendor/code'))
-})
-
-test('recommendation rejects invented routes, unsupported efforts and CLI pool candidates', () => {
-  const clis = [{ id: 'codex', available: true, path: '/bin/codex' }, { id: 'cursor', available: true, path: '/bin/agent' }]
-  assert.throws(() => validateRecommendation({ ...plan, models: { ...plan.models, 'bug-fix': 'vendor/missing' } }, rows, clis),
-    /not an available native route/)
-  assert.throws(() => validateRecommendation({ ...plan, efforts: { ...plan.efforts, hillclimb: 'max' } }, rows, clis),
-    /not offered by vendor\/code/)
-  assert.throws(() => validateRecommendation({ ...plan, pools: { ...plan.pools, medium: 'cli:cursor' } }, rows, clis),
-    /unavailable route/)
-  assert.throws(() => validateRecommendation({ ...plan, pools: { ...plan.pools, strong: 'vendor/code@max' } }, rows, clis),
-    /unsupported effort/)
-  assert.equal(validateRecommendation({ ...plan, verificationCli: 'cursor' }, rows, clis).verificationCli, 'cursor')
-  assert.throws(() => validateRecommendation({ ...plan, verificationCli: 'kimi' }, rows, clis),
-    /unavailable or unsupported/)
-  assert.throws(() => validateRecommendation({ ...plan, verificationCli: 'codex' }, rows, []),
-    /unavailable or unsupported/)
-})
-
-test('recommendation allows deliberate inheritance and rejects unfinished streams', async () => {
-  const inherited = validateRecommendation({
-    ...plan,
-    models: { ...plan.models, hillclimb: 'inherit' },
-    efforts: { ...plan.efforts, hillclimb: '' },
-  }, rows, [{ id: 'codex', available: true, path: '/bin/codex' }])
-  assert.ok('hillclimb' in inherited.models)
-  assert.ok('hillclimb' in inherited.efforts)
-  assert.equal(inherited.models.hillclimb, 'inherit')
-  assert.equal(inherited.efforts.hillclimb, '')
-
-  const ctx = { get: (name: string) => name === 'llm' ? {
-    async *stream() {
-      yield { type: 'text-delta', text: JSON.stringify(plan) }
-      yield { type: 'finish', reason: { kind: 'error' } }
+      yield { type: 'text-delta', text: '```json\n' }
+      yield { type: 'text-delta', text: JSON.stringify(answer) + '\n```' }
+      if (finish) yield { type: 'finish', reason: { kind: finish } }
     },
   } : name === 'agentDefaultModel' ? { currentSelection: () => ({ provider: 'vendor', model: 'code' }) } : undefined }
-  await assert.rejects(recommendConfiguration(ctx, { rows, clis: [], current: {} }), /did not complete/)
+  return { ctx, calls }
+}
+
+test('one account Flash call classifies every available route once and preserves rank within a pool', async () => {
+  const { ctx, calls } = fixture(reply)
+  const signal = new AbortController().signal
+  const result = await recommendConfiguration(ctx, { rows: [...rows, rows[0]], signal })
+  assert.deepEqual(result, { source: flash, recommendation: { pools } })
+  assert.equal(calls.length, 1)
+  const [call] = calls
+  assert.equal(call.provider, flash.provider)
+  assert.equal(call.model, flash.model)
+  assert.equal(call.signal, signal)
+  assert.equal(call.tools, undefined)
+  assert.equal(call.messages.length, 1)
+  const prompt = call.messages[0].content[0].text
+  assert.match(prompt, /我希望你可以把我当前配置下的所有可用模型，按照强中弱三个等级分分类/)
+  assert.match(prompt, /200000/)
+  assert.doesNotMatch(prompt, /broken|missing credential/)
+  assert.deepEqual(JSON.parse(prompt.split('\n').at(-1)).map((item: Fixture) => item.route),
+    ['vendor/code', 'deepseek-official/deepseek-flash', 'deepseek-account/deepseek-flash'])
 })
 
-test('recommend endpoint composes the catalogue and returns a validated plan without saving', async () => {
+test('missing or unavailable account Flash never spends tokens on the default or API-key model', async () => {
+  const { ctx, calls } = fixture(reply)
+  for (const catalogue of [rows.slice(0, 3), [...rows.slice(0, 3), { ...rows[3], error: 'signed out' }]]) {
+    await assert.rejects(recommendConfiguration(ctx, { rows: catalogue }), /Flash 模型不可用/)
+  }
+  assert.equal(calls.length, 0)
+})
+
+test('invalid classifications and incomplete streams never return partial pools or retry', async () => {
+  for (const [answer, finish] of [
+    [{ ...reply, medium: [3] }, 'stop'],
+    [{ ...reply, weak: [1] }, 'stop'],
+    [{ ...reply, strong: [1, 1] }, 'stop'],
+    [{ ...reply, medium: [3, 4] }, 'stop'],
+    [{ ...reply, weak: ['cli:codex'] }, 'stop'],
+    [{ strong: [1], medium: [2, 3] }, 'stop'],
+    [reply, 'error'], [reply, 'max-tokens'], [reply, ''],
+  ] as const) {
+    const { ctx, calls } = fixture(answer, finish)
+    await assert.rejects(recommendConfiguration(ctx, { rows }), /Flash/)
+    assert.equal(calls.length, 1)
+  }
+})
+
+test('catalogues over 300 routes are classified without truncation', async () => {
+  const extra = Array.from({ length: 310 }, (_, i) => ({ provider: 'vendor', model: 'm' + i, route: 'vendor/m' + i }))
+  const { ctx, calls } = fixture({ ...reply, weak: extra.map((_, i) => i + 4) })
+  const result = await recommendConfiguration(ctx, { rows: [...rows, ...extra] })
+  assert.match(calls[0].messages[0].content[0].text, /vendor\/m309/)
+  assert.deepEqual(result.recommendation.pools, { ...pools, weak: extra.map(row => row.route).join(',') })
+})
+
+test('recommend endpoint uses fresh discovery without sending local CLI paths or writing settings', async () => {
   let handler: ((req: Fixture, res: Fixture) => Promise<void>) | undefined
-  const streams: Fixture[] = []
-  // The endpoint checks executable availability without running the reviewer.
-  // Use a known executable so this fixture never depends on a Codex installation.
-  const config = { models: { 'bug-fix': 'vendor/code' }, cliPaths: { codex: process.execPath }, verificationCli: '' }
+  const config = { models: { 'bug-fix': 'vendor/code' }, cliPaths: { codex: '/private/bin/codex' }, pools: { weak: 'vendor/code' } }
+  const { ctx: model, calls } = fixture(reply)
   const ctx = {
     effect() {},
     fiber: { entry: { options: { config } } },
     get: (name: string) => name === 'webServer' ? { register: (spec: Fixture) => { handler = spec.handler } }
       : name === 'llm' ? {
-        listProviders: () => [{ id: 'vendor' }, { id: 'other' }],
-        listModels: async (provider: string) => provider === 'vendor' ? ['code'] : ['pro'],
-        resolveModelInfo: async (provider: string, model: string) => {
-          const row = required(rows.find(item => item.provider === provider && item.model === model))
-          if (row.error) throw new Error(row.error)
-          return { name: row.name, context: { contextWindow: row.contextWindow }, defaultMaxTokens: row.maxTokens,
-            reasoning: { efforts: required(row.efforts).map(id => ({ id })), defaultEffort: row.defaultEffort },
-            inputModalities: row.modalities }
+        ...model.get('llm'),
+        listProviders: () => rows.map(row => ({ id: row.provider })),
+        listModels: async (provider: string) => rows.filter(row => row.provider === provider).map(row => row.model),
+        resolveModelInfo: async (provider: string) => {
+          if (provider === 'broken') throw new Error('missing credential')
+          return {}
         },
-        async *stream(options: Fixture) {
-          streams.push(options)
-          yield { type: 'text-delta', text: JSON.stringify(plan) }
-          yield { type: 'finish', reason: { kind: 'stop' } }
-        },
-      }
-      : name === 'agentDefaultModel' ? { currentSelection: () => ({ provider: 'vendor', model: 'code' }) }
-        : undefined,
+      } : undefined,
   }
   registerConfigRoute(ctx, normalizeConfig(config))
   let status: number | undefined, data: Fixture = {}
-  await required(handler)({ method: 'POST', url: '/api/dsh-pstack/recommend' },
+  const post = (headers: Fixture) => required(handler)({ method: 'POST', url: '/api/dsh-pstack/recommend', headers },
     { writeHead: (code: number) => { status = code }, end: (bytes: string) => { data = JSON.parse(bytes) } })
+  await post({ 'sec-fetch-site': 'cross-site', 'x-pstack-action': 'recommend' })
+  assert.equal(status, 403)
+  await post({ 'x-pstack-action': 'recommend' })
   assert.equal(status, 200, data.reason)
-  assert.equal(data.ok, true)
-  assert.deepEqual(data.recommendation, plan)
-  assert.equal(config.verificationCli, '')
-  assert.equal(streams.length, 1)
-  const prompt = streams[0].messages[0].content[0].text
-  assert.ok(prompt.includes('vendor/code'))
-  assert.ok(prompt.includes('cli:codex') && prompt.includes(process.execPath))
-  assert.ok(!JSON.stringify(data).includes('missing credential'))
+  assert.deepEqual(data, { ok: true, source: flash, recommendation: { pools } })
+  assert.deepEqual(config.pools, { weak: 'vendor/code' })
+  assert.equal(calls.length, 1)
+  assert.doesNotMatch(calls[0].messages[0].content[0].text, /codex|missing credential|bug-fix/)
+})
+
+test('channel exclusions apply to the classifier and its input independently of model name', async () => {
+  const { ctx, calls } = fixture({ strong: [1], medium: [], weak: [2] })
+  await assert.rejects(recommendConfiguration(ctx, { rows, disabledProviders: ['deepseek-account'] }), /渠道已禁用/)
+  assert.equal(calls.length, 0)
+  const answer = await recommendConfiguration(ctx, { rows, disabledProviders: ['deepseek-official'] })
+  assert.deepEqual(answer.recommendation.pools, { strong: 'vendor/code', medium: '', weak: rows[3].route })
+  assert.doesNotMatch(calls[0].messages[0].content[0].text, /deepseek-official/)
 })

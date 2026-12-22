@@ -1,9 +1,9 @@
-import { isNativeRoute, nativeKey, splitEffort, parseModelRoute } from '../shared/models.mjs'
+import { routeDisabled, type ProviderPolicy, isNativeRoute, nativeKey, splitEffort, parseModelRoute } from '../shared/models.mjs'
 import type { NativeRoute } from '../shared/models.mjs'
 import type { ModelAgent, ModelContext } from './model-context-services.mjs'
 
 
-export interface Bindings {
+export interface Bindings extends ProviderPolicy {
   models?: Record<string, string>
   additionalModels?: Record<string, string>
   pools?: Record<string, string>
@@ -126,7 +126,7 @@ export function routesInUse(settings: Bindings) {
     if (typeof value !== 'string') continue
     for (const part of value.split(',')) {
       const route = parseModelRoute(splitEffort(part.trim())[0])
-      if (route?.kind === 'model') found.add(nativeKey(route))
+      if (route?.kind === 'model' && !routeDisabled(settings, part)) found.add(nativeKey(route))
     }
   }
   return [...found]

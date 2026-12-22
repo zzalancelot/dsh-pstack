@@ -462,6 +462,12 @@ export function registerSessionRuntime(ctx: RuntimeContext, settings: Settings, 
         issue(exec.agent.session, 'usage', usageError)
         return { kind: 'deny', reason: usageError }
       }
+      const provider = explicitSelection(args) ? args.provider : currentSelection(exec.agent)?.provider
+      if (typeof provider === 'string' && settings.disabledProviders?.includes(provider.trim())) {
+        const reason = `pStack 已禁用渠道 ${provider}，请更换渠道或在渠道管理中重新启用。`
+        issue(exec.agent.session, 'routing', reason)
+        return { kind: 'deny', reason }
+      }
       if (explicitSelection(args)) {
         const authorization = sessionAuthorization(exec.agent, undefined, ctx)
         const route = `${args.provider ?? ''}/${args.model ?? ''}`
