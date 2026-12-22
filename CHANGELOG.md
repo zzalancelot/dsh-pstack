@@ -1,3 +1,54 @@
+## v0.82.0
+
+**Fewer tokens, more reuse, and a parent that stays in control.**
+
+**更省 Token，更会复用，父会话专注派单与控制。**
+
+### Worker sessions take follow-ups / 子会话直接承接追问
+
+Requests can now be routed into a worker session, so follow-up questions and bounded corrections for read-only reports land in the worker that already holds the context. The parent stays on dispatch and control, and worker pause and blocker states are visible while the work runs. Idle workers are reused for related requests, and the coordinator can reference a prior goal; session ownership and availability are checked before handoff, while grants and evidence stay scoped to each task.
+
+现在可以把请求路由进 worker 会话：追问和对只读报告的有界修正直接交给已掌握上下文的 worker。父会话专注派单与控制，任务运行中可以查看暂停与阻塞状态。空闲 worker 会按关联复用，协调者也可以引用之前的目标；交接前会检查会话归属与可用性，授权和证据仍按任务隔离。
+
+### Settings and model routing / 设置与模型路由
+
+Settings can manage model pools, channel availability and CLI model selection: native models are classified against the account's Flash models, provider and CLI switches are enforced, and each pool can pick its own Codex or Cursor model. Requested and CLI-reported review models are recorded separately, and review reuse is tied to the selected model.
+
+设置页现在可以管理模型池、渠道可用性与命令行模型选择：原生模型按账号的 Flash 模型归类，渠道与 CLI 开关得到强制执行，每个模型池可以单独选择 Codex 或 Cursor 模型。请求的评审模型和 CLI 实际报告的模型分开记录，评审复用也绑定到所选模型。
+
+### Verification and sandboxed checks / 验收与沙箱检查
+
+macOS Seatbelt restrictions are composed with the host policy so local checks run under both. File discovery is kept separate from test evidence, and workers get guidance for recoverable report and capability errors. Acceptance closeout is bound to the verified report version, direct answers are preserved, and the L2 verification path and worker context got leaner.
+
+macOS 的 Seatbelt 限制现在会与宿主策略叠加，本地检查同时受两者约束。文件发现与测试证据分开，worker 遇到可恢复的报告或能力错误时会得到纠正指引。验收收尾绑定到已被核验的报告版本，直接回答会被保留；L2 验收路径和 worker 上下文也更精简。
+
+### Benchmark / 实测
+
+On the 100-task benchmark (three rounds each, 110 independent parent sessions per run), R12 answered 92% of tasks correctly in all three rounds versus 89% for native Agent-SubAgent, used 14.5% fewer tokens (16,536,735 vs 19,342,255) and averaged 108.9 s per task versus 65.8 s. Native was allowed to delegate but created no sub-sessions in its archived run; the two runs used different concurrency, and cost depends on how cached and uncached tokens are priced.
+
+在 100 题三轮实测（每批 110 个独立父会话）中，R12 的三轮全对率为 92%，原生 Agent-SubAgent 为 89%；总 Token 为 16,536,735，比原生的 19,342,255 低 14.5%；平均每题耗时 108.9 s，原生为 65.8 s。原生允许委派但该批归档记录中实际未创建子会话，两组并发条件不同，实际费用取决于缓存与非缓存 Token 的计价方式。
+
+测试结果
+
+| 版本 | 三轮全对率 | 总 Token | 平均耗时 |
+| --- | ---: | ---: | ---: |
+| Agent-SubAgent | 89% | 19,342,255 | 65.8 s |
+| R12 | 92% | 16,536,735 | 108.9 s |
+
+```text
+Token 消耗趋势
+原生   ███████████████████             19.34M
+R12    ████████████████                16.54M
+
+平均执行耗时
+原生   █████████████                    65.8s
+R12    ██████████████████████          108.9s
+```
+
+Install / 安装：`npm install ds-harness-pstack@0.82.0`
+
+[Full changelog](https://github.com/zzalancelot/dsh-pstack/compare/v0.81.0...v0.82.0)
+
 ## v0.81.0
 
 **Workers stay where they belong, and the parent stays a coordinator.**

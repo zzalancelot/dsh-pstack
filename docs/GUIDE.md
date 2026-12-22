@@ -13,7 +13,7 @@ Read in order: [install](#install) → [enter and exit](#entry-consent-and-exit)
 Open **Plugins → Add plugin** in Harness and enter the npm package name and version.
 
 ```text
-ds-harness-pstack@0.81.0
+ds-harness-pstack@0.82.0
 ```
 
 Confirm installation, enable the plugin and restart if prompted. Configure models and workflow options on the **Plugins → DSH pstack** detail page. Installation does not configure model credentials.
@@ -27,7 +27,7 @@ For GitHub Packages users, the alternative package is `@zzalancelot/ds-harness-p
 Open Desktop once to initialize its profile, then fully quit the app. Use the `dsh` launcher supplied by that Desktop installation to add the npm package to the Desktop profile.
 
 ```sh
-dsh plugin --profile desktop add -w ds-harness-pstack@0.81.0
+dsh plugin --profile desktop add -w ds-harness-pstack@0.82.0
 ```
 
 For a standalone Web Host, use its own `dsh`, `DSH_HOME` and profile, replacing `desktop` with the actual name (usually `web`). A separate global CLI cannot manage Desktop's reserved `desktop` profile in place of its launcher.
