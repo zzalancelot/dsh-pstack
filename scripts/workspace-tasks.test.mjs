@@ -5186,6 +5186,60 @@ test('Full keeps a topic on one worker across turns, with separate outputs and f
     const independent = f.calls.find(([name, req]) => name === 'prompt' && req.sessionId === other.sessionId);
     assert.doesNotMatch(independent?.[1].content[0].text, /画展|远山|continuation/);
 });
+test('Full follows the last acceptance stage while keeping verification and usage on the original goal', async (t) => {
+    const f = await fullFixture(t);
+    intakeRequest(f, 'Implement the export');
+    const author = await selectRoute(f, await forward(f), 'direct', { acceptanceLevel: 'L2' });
+    await f.plan(author, 'src');
+    await f.finish(author);
+    const review = await f.started((await f.view()).goals[0].tasks.at(-1));
+    assert.equal(review.role, 'acceptance');
+    assert.equal(review.sessionId, author.sessionId);
+    const child = f.agents.get(review.sessionId).session;
+    const usage = (turn, inputTokens) => child.append('assistant/message', {
+        turn, step: 1, usage: { inputTokens, outputTokens: 3, cacheReadTokens: 0, cacheWriteTokens: 0 },
+    });
+    usage(1, 20);
+    await f.check(review);
+    await f.work(review, { action: 'report', verdict: 'PASS', evidence: 'verified', coverage: ['verified'] });
+    finishChild(f, review);
+    f.stop(review);
+    await f.sync();
+    f.states.get('root').running = false;
+    intakeRequest(f, 'Explain the export');
+    const next = await forward(f, { followUpOf: author.goalId }, 'explain');
+    assert.equal(next.sessionId, author.sessionId);
+    assert.equal(f.tasks.assignment(child).taskId, next.id);
+    usage(2, 10);
+    await naturalReply(f, next, 'The exporter writes CSV.');
+    const { goals } = await f.view();
+    assert.equal(goals[0].tasks.at(-1).tokens, 23);
+    assert.equal(goals[1].tasks[0].tokens, 13);
+    assert.equal(goals[1].tasks[0].checks, undefined);
+    assert.equal(goals[1].acceptanceLevel, 'L0');
+    assert.equal(goals[0].acceptanceLevel, 'L2');
+});
+test('Full drops a follow-up preference if the worker changes workspace during resolution', async (t) => {
+    const f = await fullFixture(t);
+    intakeRequest(f, 'Name the project');
+    const first = await forward(f);
+    await naturalReply(f, first, 'River');
+    f.states.get('root').running = false;
+    const child = f.agents.get(first.sessionId).session;
+    const state = f.services.sessionController.state;
+    f.services.sessionController.state = (request) => {
+        if (request.sessionId === first.sessionId)
+            child.header.cwd = join(f.cwd, 'other');
+        return state(request);
+    };
+    intakeRequest(f, 'Write a tagline');
+    const next = await forward(f, { followUpOf: 'last' }, 'tagline');
+    assert.equal(next.status, 'running');
+    assert.notEqual(next.sessionId, first.sessionId);
+    assert.equal(f.tasks.assignment(child).taskId, first.id);
+    const prompt = f.calls.findLast(([name, req]) => name === 'prompt' && req.sessionId === next.sessionId);
+    assert.doesNotMatch(prompt?.[1].content[0].text, /continuation/);
+});
 test('Full does not reclaim a worker from a newer goal when revising an earlier answer', async (t) => {
     const f = await fullFixture(t);
     intakeRequest(f, '为展览取名');

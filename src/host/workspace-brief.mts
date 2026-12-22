@@ -1,41 +1,11 @@
 import { discussing, nextDecision, requirementsProtocol, productProtocol } from './requirements.mjs'
 import { analystProtocol } from './analysis-handoff.mjs'
-import type { Goal, SessionEvent, Task, Tree } from './workspace-domain.mjs'
+import type { Goal, Task, Tree } from './workspace-domain.mjs'
 import { current, lookup, reportOnly, workerPolicy, allowsInventory } from './workspace-policy.mjs'
 import { numbered } from './report-coverage.mjs'
+import { resumedFrom } from './worker-continuity.mjs'
 import { find } from './workspace-batches.mjs'
 import { isRecord } from '../shared/contracts.mjs'
-
-// Pair a coordinator's own terminal notifications with the answer the user
-// actually saw. Never forward the notification payload, tool results or reasoning.
-export function recentExchanges(tree: Tree, events: SessionEvent[], prior: Goal) {
-  const goals = new Map((tree.data.goals ?? []).filter(g => g === prior || g.id === prior.followUpOf)
-    .filter(g => g.notifyParent && g.status === 'verified' &&
-      g.notified?.startsWith([tree.session.id, g.id, g.revision, 'verified', ''].join('/')))
-    .map(g => [g.notified, g]))
-  if (!goals.size) return
-  const replies = new Map<Goal, string>()
-  let pending: Goal | undefined
-  let answer = ''
-  for (const event of events) {
-    if (event.surfaceOp?.op === 'replace' || tree.session.isOwnSeq?.(event.seq) === false) continue
-    const { type, data } = event
-    if (type === 'user/message' && data.source?.kind === 'user') {
-      pending = goals.get(data.source.rpcId)
-      answer = ''
-    } else if (pending && type === 'assistant/message') {
-      const parts = data.message?.content ?? []
-      answer = parts.some(p => p.type === 'tool-call') ? '' :
-        parts.filter(p => p.type === 'text').map(p => p.text).join('')
-    } else if (pending && type === 'turn/end') {
-      if (data.reason?.kind === 'completed' && answer.trim()) replies.set(pending, answer)
-      pending = undefined
-    }
-  }
-  const clip = (s: string, n: number) => s.length <= n ? s : s.slice(0, n / 2) + '…[truncated]…' + s.slice(-n / 2)
-  if (!replies.size) return
-  return Array.from(replies, ([g, reply]) => ({ user: clip(g.original, 1200), assistant: clip(reply, 2400) }))
-}
 
 function conversation(goal: Goal) {
   if (!goal.recentExchanges?.length) return
@@ -140,14 +110,13 @@ export function goalBrief(tree: Tree, task: Task, environment?: {protocol?: stri
   const prefix = environment?.retained ? '' : protocol + '\n'
   if (task.routing === 'pending') {
     const question = /(?:先|再|只)(?:只)?(?:问|确认)|请问清|限一个问题|\bask (?:only |just )?one question\b/i.test(task.prompt)
-    const previous = task.previousStageId && tree.data.tasks.find(t => t.id === task.previousStageId)
-    const resumed = previous && previous.goalId === goal.followUpOf
+    const previous = resumedFrom(tree, goal, task)
     // A review may have archived the delivery. Supply the public conversation
     // then, and on a cold fallback, without duplicating a live chat transcript.
     return prefix + JSON.stringify({
-      continuation: resumed ? 'Continue this topic. Keep relevant user constraints. Earlier roles, grants and proof expired. Follow the current assignment only.' : undefined,
-      priorFailure: resumed && previous.status === 'failed' ? 'The prior report was rejected. Recheck any findings you rely on. Do not claim that task passed.' : undefined,
-      conversation: resumed && previous.routing === 'answered' ? undefined : conversation(goal), request: task.prompt, constraints: goal.constraints,
+      continuation: previous ? 'Continue this topic. Keep relevant user constraints. Earlier roles, grants and proof expired. Follow the current assignment only.' : undefined,
+      priorFailure: previous?.status === 'failed' ? 'The prior report was rejected. Recheck any findings you rely on. Do not claim that task passed.' : undefined,
+      conversation: previous?.routing === 'answered' ? undefined : conversation(goal), request: task.prompt, constraints: goal.constraints,
       clarification: question ? 'If asked to ask the user first, reply with the requested question in chat. Respect the specified scope. Stop there.' : undefined,
       correction: task.intakeCorrection })
   }

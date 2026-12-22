@@ -1,21 +1,33 @@
-import { discussing } from './requirements.mjs'
+import { createWorkerAssignments } from './worker-assignment.mjs'
 import { registerSessionArchives } from './session-archives.mjs'
 import { validLease } from './workspace-leases.mjs'
-import { isAgent, isTaskStatus } from './workspace-state.mjs'
-import type { Agent, Session, SessionEvent, SessionState, Task, Tree, Workspace } from './workspace-domain.mjs'
+import { isAgent, isTaskStatus, taskEvents, LIVE, RUNNING, SAFE_ID, TERMINAL, occupied, unfinished, unpausedWork } from './workspace-state.mjs'
+import type { Agent, Session, SessionState, Task, Tree, Workspace } from './workspace-domain.mjs'
 import type { Assignment, TaskExecution, TaskInput, WorkspaceContext, WorkspaceRuntime, WorkspaceSettings } from './workspace-services.mjs'
-import { errorMessage as message, isRecord, isSessionId, isWorkerMode } from '../shared/contracts.mjs'
+import { errorMessage as message, isRecord, isWorkerMode } from '../shared/contracts.mjs'
+
+import { capabilityNeeds } from './capability-pool.mjs'
+import { evidenceIndex, partialOutput } from './workspace-evidence.mjs'
+import { rejectedText } from './report-coverage.mjs'
+import { stageUsage, stopReason } from './stage-limits.mjs'
+import { standardWorkers } from './standard-workers.mjs'
+import { createWorkerOptimizer } from './worker-optimizer.mjs'
+import { goalSessionId } from './workspace-goals.mjs'
+import { fullService } from './workspace-full.mjs'
+import { createTaskLifecycle } from './workspace-lifecycle.mjs'
+import { createTaskScheduler } from './workspace-scheduler.mjs'
+import { allTasks, checkCapacity, find, manageBatch, recovered, recovery, restoreBatches, snapshot, summary } from './workspace-batches.mjs'
+import { createResourceScheduler, recoverWaiter, resourceMetrics, resourceIssue, resourceLabel, resourcePools, filePool } from './workspace-resources.mjs'
+import { registerPublicTool } from './tool-surface.mjs'
+import { readFile, writeFile, mkdir, rename } from 'node:fs/promises'
+import { existsSync, readFileSync, renameSync, statSync, unlinkSync } from 'node:fs'
+import { join, dirname, isAbsolute, normalize, relative, resolve } from 'node:path'
+import { randomUUID } from 'node:crypto'
 
 interface LoadOptions { quiet?: boolean }
 interface WriteArgs { file_path?: string, path?: string }
 interface CreateInput {title: string, prompt: string, writeScopes?: string[], preemptiveFiles?: string[] | undefined, resourcePools?: Task['resourcePools']}
 type Store = {path: string, data: object}
-function isAssignment(info: unknown, sessionId: string): info is Assignment {
-  return isRecord(info) && info.sessionId === sessionId && isSessionId(info.coordinatorSessionId) &&
-    typeof info.cwd === 'string' && typeof info.taskId === 'string' &&
-    Array.isArray(info.writeScopes) && info.writeScopes.every(path => typeof path === 'string') &&
-    (info.mode === undefined || isWorkerMode(info.mode))
-}
 function isWorkspace(data: unknown, id: string): data is Workspace {
   return isRecord(data) && data.version === 1 && data.coordinatorSessionId === id && typeof data.enabled === 'boolean' &&
     Array.isArray(data.tasks) && data.tasks.every((task: unknown) => isRecord(task) &&
@@ -24,28 +36,6 @@ function isWorkspace(data: unknown, id: string): data is Workspace {
       (task.mode === undefined || isWorkerMode(task.mode))) &&
     typeof data.nextId === 'number' && Number.isSafeInteger(data.nextId) && data.nextId >= 1
 }
-import { capabilityNeeds } from './capability-pool.mjs'
-import { evidenceIndex, partialOutput } from './workspace-evidence.mjs'
-import { rejectedText } from './report-coverage.mjs'
-import { stageUsage, stopReason } from './stage-limits.mjs'
-import { standardWorkers } from './standard-workers.mjs'
-import { isolateHistory } from './worker-history.mjs'
-import { createWorkerOptimizer } from './worker-optimizer.mjs'
-import { requiredSuites } from './workspace-checks.mjs'
-import { goalSessionId, workerPolicy, workerProtocol, lookup } from './workspace-goals.mjs'
-import { fullService } from './workspace-full.mjs'
-import { createTaskLifecycle, taskEvents, LIVE, RUNNING, SAFE_ID, TERMINAL, occupied, unfinished, unpausedWork } from './workspace-lifecycle.mjs'
-import { createTaskScheduler } from './workspace-scheduler.mjs'
-import { allTasks, checkCapacity, find, manageBatch, recovered, recovery, restoreBatches, snapshot, summary } from './workspace-batches.mjs'
-import { projectFingerprint } from './project-checks.mjs'
-import { createResourceScheduler, recoverWaiter, resourceMetrics, resourceIssue, resourceLabel, resourcePools, filePool } from './workspace-resources.mjs'
-import { registerPublicTool } from './tool-surface.mjs'
-import { readFile, writeFile, mkdir, rename } from 'node:fs/promises'
-import { existsSync, readFileSync, renameSync, statSync, unlinkSync } from 'node:fs'
-import { join, dirname, isAbsolute, normalize, relative, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { randomUUID } from 'node:crypto'
-import { appendModeInstruction } from './mode-command.mjs'
 
 const SWITCH_LOCK_REASON = '任务执行中，暂不能切换多会话任务模式'
 const UNKNOWN_SWITCH_REASON = '执行状态暂不可确认，暂不能切换多会话任务模式'
@@ -163,46 +153,9 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
   const concurrency = settings.taskConcurrency || Infinity
 
   const cwdOf = (session: Session) => workingDirectory()?.get?.(session) ?? session.header?.cwd
-  const workers = new Map<string, Assignment>()
-  const restricted = new WeakMap<Agent, {context: Assignment['context'], dispose: () => void}>()
-  const taskTools = ['create', 'control', 'output', 'status', 'batch'].map(name => 'pstack_task_' + name)
-  function restrictWorker(agent: Agent) {
-    if (!agent?.ctx || agent.ctx === ctx) return
-    const job = assignment(agent.session)
-    const prior = restricted.get(agent)
-    if (!job || (prior && prior.context === job.context)) return
-    const scoped = agent.ctx.get?.('tools')
-    if (typeof scoped?.restrict !== 'function') return
-    const policy = job.context?.policy
-    const deny = [...taskTools]
-    if (job.goalId) {
-      deny.push('skill', 'cua_run_code', 'purge_apply', 'purge_status', 'purge_revert', 'plugin_manager',
-        'workflow', 'create_goal', 'get_goal', 'update_goal', 'web_search', 'web_fetch',
-        'schedule_create', 'schedule_edit', 'schedule_list', 'schedule_view', 'job_kill', 'job_list', 'job_output')
-      if (job.mode === 'lite') deny.push('subagent', 'subagent_fork', 'spawn_agent', 'list_agents', 'send_message', 'wait_agent', 'list_subagent_models')
-    }
-    if (policy?.readOnly) deny.push('write', 'edit', 'write_file', 'edit_file', 'apply_patch', 'pstack_implement')
-    if (policy?.noDelegation) deny.push('subagent', 'subagent_fork', 'spawn_agent', 'workflow', 'pstack_delegate', 'pstack_subagent', 'pstack_implement')
-    const dispose = scoped.restrict({ deny: [...new Set(deny)] })
-    prior?.dispose?.()
-    restricted.set(agent, { context: job.context, dispose })
-  }
-  function assignment(session: Session) {
-    if (!session || !SAFE_ID.test(session.id)) return null
-    const known = workers.get(session.id)
-    if (known) return known
-    const cwd = cwdOf(session)
-    if (!cwd) return null
-    const from = session.header?.cwd
-    const file = join(from && from !== cwd && existsSync(join(from, '.pstack', 'task-sessions', session.id + '.json')) ? from : cwd,
-      '.pstack', 'task-sessions', session.id + '.json')
-    if (!existsSync(file)) return null
-    const info: unknown = JSON.parse(readFileSync(file, 'utf8'))
-    if (!isAssignment(info, session.id)) throw new Error('Invalid worker session record')
-    info.auditLog = `.pstack/task-sessions/${session.id}.tsv`
-    workers.set(session.id, info)
-    return info
-  }
+  const { assignment, cachedAssignment, ownsWorker, restrictWorker, updateWorker, prepareWorker } =
+    createWorkerAssignments(ctx, { settings, runtime, cwdOf, validateSession, persist, profile: optimizer.profile, preparePrompt })
+
   function excluded(session: Session) {
     return session.header?.origin === 'subagent' || !!session.header?.parentSession || !!assignment(session) || worker(cwdOf(session))
   }
@@ -384,162 +337,17 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
   const resources = createResourceScheduler(save, shutdown.signal, locked, trees, withCwdLock, warn)
   const lifecycle = createTaskLifecycle({ controller, sessions, runtime, shutdown, bounded, stateOf, isEnabledNow,
     workspaceRegistry: () => ctx.get('workspaceRegistry'),
-    ownsWorker(tree, task, session) {
-      const job = assignment(session)
-      return cwdOf(session) === tree.cwd && job?.coordinatorSessionId === tree.session.id &&
-        job.cwd === tree.cwd && job.taskId === task.id && job.goalId === task.goalId
-    },
-    prepareWorker, locked, save, resources, trees, load, excluded, warn })
+    ownsWorker, prepareWorker, locked, save, resources, trees, load, excluded, warn })
   const { abortRequested, cancelTreeOnAbort, cancelTask, observeAll, writing, pinWrite } = lifecycle
   const { schedule, refresh, wake, wakePeers: schedulerWakePeers } = createTaskScheduler({ concurrency, lifecycle, save, locked, trees, visible,
     signal: shutdown.signal, warn, advance: tree => full.advance(tree), withCwdLock })
   wakePeers = schedulerWakePeers
-  // The session owns the environment. Rebinding a task replaces its grants,
-  // plan and evidence without copying any of them into the shared context.
-  function workerContext(tree: Tree, task: Task) {
-    const goal = lookup(tree, task.goalId)
-    const policy = workerPolicy(goal, task)
-    const protocol = workerProtocol(task, policy, goal.recentExchanges)
-    const prior = workers.get(task.sessionId ?? '')
-    if (prior?.context?.protocolVersion === 2 && prior.context.protocol === protocol &&
-        JSON.stringify(prior.context.policy) === JSON.stringify(policy) &&
-        JSON.stringify(prior.context.constraints) === JSON.stringify(goal.constraints) &&
-        prior.goalId === task.goalId && prior.coordinatorSessionId === tree.session.id &&
-        prior.role === task.role && prior.mode === task.mode && prior.cwd === tree.cwd &&
-        prior.context.taskType === task.taskType) return prior.context
-    return {
-      taskType: task.taskType, protocolVersion: 2,
-      policy, protocol, constraints: goal.constraints, capabilities: task.capabilities,
-      instructions: ['worker.md', 'SKILL.md'].map(file => fileURLToPath(new URL('../assets/' + file, import.meta.url))),
-    }
-  }
-  async function updateWorker(tree: Tree, task: Task) {
-    if (!task.sessionId) throw new Error('Worker session unavailable')
-    const previous = workers.get(task.sessionId ?? '')
-    const info: Assignment = { routing: task.routing === 'pending', clarifying: discussing(task), sessionId: task.sessionId, coordinatorSessionId: tree.session.id, taskId: task.id,
-      reportVersion: task.report?.version, acceptanceLevel: task.acceptanceLevel, sandboxOverride: task.sandboxOverride,
-      allowPurge: lookup(tree, task.goalId).allowPurge === true,
-      optimization: previous ? previous.optimization : optimizer.profile(),
-      goalId: task.goalId, role: task.role, mode: task.mode, context: workerContext(tree, task), cwd: tree.cwd, writeScopes: task.writeScopes,
-      resourcePools: task.resourcePools, baseline: task.baseline, auditLog: task.auditLog }
-    const path = join(tree.cwd, '.pstack', 'task-sessions', task.sessionId + '.json')
-    await persist({ path, data: info })
-    workers.set(task.sessionId, info)
-  }
   const full = fullService({ ctx, settings, resolveSession, pool: optimizer.pool, runtime, tools, guard, assignment, load, locked, save, schedule, wake, trees,
     visible, scopes, cancelTask, stopTasks: lifecycle.stopTasks, stateOf, controller, signal: shutdown.signal, writing, updateWorker, warn, withCwdLock, wakePeers })
 
   function preparePrompt(agent: Agent, job: Assignment) {
     optimizer.prepare(agent, job.optimization, job.allowPurge,
       () => full.promptContext(agent.session), job)
-  }
-
-  function applyWorkerSandbox(session: Session, readOnly: boolean, marker?: number) {
-    const events = session.snapshotEvents()
-    const policy = (e: SessionEvent) => e.type === 'sandbox/mode' || e.type === 'permission/preset'
-    const last = events.findLastIndex(policy)
-    const mode = events[last]?.type === 'sandbox/mode' && events[last]?.data.mode
-    if (readOnly && mode !== 'read-only') {
-      session.append('sandbox/mode', { mode: 'read-only' })
-      const updated = session.snapshotEvents()
-      if (mode) return updated.at(-1)?.seq ?? updated.length - 1
-      return
-    }
-    // A subsequent host policy change invalidates our override. Restore only
-    // the preceding host mode, never a mode supplied by workspace metadata.
-    if (mode !== 'read-only' || marker !== (events[last]?.seq ?? last)) return
-    if (readOnly) return marker
-    const before = events.slice(0, last).findLast(policy)
-    if (before?.type === 'sandbox/mode' && before.data.mode)
-      session.append('sandbox/mode', { mode: before.data.mode })
-    return undefined
-  }
-
-  async function prepareWorker(tree: Tree, task: Task, stopped: () => boolean) {
-    if (!task.sessionId) throw new Error('Worker session unavailable')
-    if (task.goalId) {
-      if ((task.role === 'worker' || task.assessment) && lookup(tree, task.goalId).acceptanceLevel === 'L1')
-        task.initialFingerprint ??= await projectFingerprint(tree.cwd, task.auditLog, task.writeScopes)
-      if (task.role === 'acceptance') {
-        task.mandatorySuites = task.reportsOnly ? [] : await requiredSuites(tree.cwd)
-        const files: [string, string][] = []
-        task.baseline = { fingerprint: await projectFingerprint(tree.cwd, task.auditLog, undefined, files), files, capturedAt: Date.now() }
-      }
-      if (stopped()) return
-      const { agent } = await controller().resolveAgent(task.sessionId)
-      validateSession(agent?.session, task.sessionId)
-      if (!agent) throw new Error('Worker session unavailable')
-      if (stopped()) return
-      if (cwdOf(agent.session) !== tree.cwd) throw new Error('Worker workspace changed')
-      if (task.continueFrom) {
-        const prior = assignment(agent.session)
-        if (prior && (prior.coordinatorSessionId !== tree.session.id || prior.goalId !== task.goalId ||
-            ![task.previousStageId ?? task.continueFrom, task.id].includes(prior.taskId)))
-          throw new Error('Worker session belongs to another assignment')
-      }
-      const prior = workers.get(task.sessionId ?? '')
-      const previous = prior?.context
-      const followUp = task.previousStageId && !task.continueFrom && lookup(tree, task.goalId).followUpOf
-      const isolated = !followUp && task.role !== 'analyst' && isolateHistory(ctx, agent.session, task)
-      task.permissionMode ??= settings.workerPermissions === 'ask' || settings.workerPermissions === 'strict' ? settings.workerPermissions : 'inherit'
-      const latestMode = (session: Session) => {
-        const last = session.snapshotEvents?.().findLast(e => e.type === 'sandbox/mode' || e.type === 'permission/preset')
-        return last?.type === 'sandbox/mode' ? last.data.mode : undefined
-      }
-      // Never set a more permissive host mode. A parent restriction is a
-      // ceiling, not a grant. Keep the child's own host policy if stricter.
-      const ceiling = latestMode(tree.session)
-      if (ceiling === 'read-only') task.parentReadOnly = true
-      const readOnly = workerPolicy(lookup(tree, task.goalId), task).readOnly
-      task.sandboxOverride = applyWorkerSandbox(agent.session, readOnly, prior?.sandboxOverride)
-      if (ceiling === 'workspace-write' && latestMode(agent.session) === 'danger-full-access') {
-        agent.session.append('sandbox/mode', { mode: 'workspace-write' })
-        await sessions()?.flush?.(agent.session)
-      }
-      await updateWorker(tree, task)
-      restrictWorker(agent)
-      const job = assignment(agent.session)
-      if (!job?.context) throw new Error('Worker context unavailable')
-      const context = job.context
-      if (task.routing === 'pending') {
-        const events = agent.session.snapshotEvents()
-        task.intakeStart = (events.at(-1)?.seq ?? events.length - 1) + 1
-      }
-      if (task.mode === 'standard') {
-        appendModeInstruction(agent.session, 'pstack', 'Standard /pstack')
-      }
-      if (readOnly || prior?.sandboxOverride != null || task.mode === 'standard') await sessions()?.flush?.(agent.session)
-      // Do not assume a previously queued prompt was accepted into model history.
-      const retained = !isolated && previous === context && agent.session.snapshotEvents().some(e =>
-        (!agent.session.surface?.nodes || agent.session.surface.nodes.includes(e.seq)) &&
-        e.type === 'user/message' && e.data?.source?.kind === 'user' &&
-        e.data.content?.some(part => part.text?.startsWith(context.protocol + '\n')))
-      preparePrompt(agent, job)
-      return { protocol: context.protocol, retained }
-    }
-    const info: Assignment = { sessionId: task.sessionId, coordinatorSessionId: tree.session.id, taskId: task.id,
-      cwd: tree.cwd, writeScopes: task.writeScopes, preemptiveFiles: task.preemptiveFiles, auditLog: task.auditLog, resourcePools: task.resourcePools }
-    const files: [string, string][] = []
-    const fingerprint = await projectFingerprint(tree.cwd, task.auditLog, task.writeScopes, files)
-    if (stopped()) return
-    info.baseline = { capturedAt: Date.now(), fingerprint, files }
-    workers.set(task.sessionId, info)
-    const directory = join(tree.cwd, '.pstack', 'task-sessions')
-    await mkdir(directory, { recursive: true })
-    await writeFile(join(directory, task.sessionId + '.json'), JSON.stringify(info) + '\n', { flag: 'wx', mode: 0o600 })
-    if (stopped()) return
-    const resolved = await controller().resolveAgent(task.sessionId)
-    if (stopped()) return
-    const agent = resolved?.agent
-    validateSession(agent?.session, task.sessionId)
-    if (!agent) throw new Error('Worker session unavailable')
-    if (cwdOf(agent.session) !== tree.cwd) throw new Error('Worker directory differs from the coordinator workspace')
-    restrictWorker(agent)
-    appendModeInstruction(agent.session, 'pstack', `Enter /pstack for shared module ${task.id}. Use independent multi-agent collaboration. Only the coordinator can schedule sessions.`)
-    await sessions()?.flush?.(agent.session)
-    if (stopped()) return
-    if (!runtime.isActive(agent.session)) throw new Error('Child pstack mode activation failed')
-    return undefined
   }
 
   // UI reads and closeout must not dispatch queued work.
@@ -766,7 +574,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
     },
     isWorker(id: string) {
       const session = sessions()?.get?.(id)
-      return workers.has(id) || (!!session && excluded(session))
+      return !!cachedAssignment(id) || (!!session && excluded(session))
     },
     get enabled() { return isEnabledNow() },
     unavailableReason,
@@ -1174,7 +982,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
     }
     let job
     try {
-      job = workers.get(session.id) ?? (event.type === 'turn/end' ? assignment(session) : null)
+      job = cachedAssignment(session.id) ?? (event.type === 'turn/end' ? assignment(session) : null)
     } catch (error) {
       // A malformed worker record must never break event dispatch.
       ctx.logger?.warn?.(`workspace task worker record invalid: ${message(error)}`)

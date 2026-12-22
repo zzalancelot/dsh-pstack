@@ -1,3 +1,4 @@
+import { inTaskRange } from './workspace-state.mjs'
 import type { Session, Task } from './workspace-domain.mjs'
 import type { Agent } from './capability-services.mjs'
 import type { createCapabilityPool } from './capability-pool.mjs'
@@ -85,7 +86,7 @@ export function readPage(task: PageTask, id: string | undefined, offset: number 
   // logged result. Re-derive the source so later host redactions still apply.
   if (/^(?:read|tool)-\d+$/.test(id) && session?.id === task.sessionId) {
     const seq = Number(id.slice(5))
-    if (Number.isSafeInteger(seq) && seq >= (task.eventStart ?? 0) && seq < (task.eventEnd ?? Infinity) && session.isOwnSeq?.(seq)) {
+    if (Number.isSafeInteger(seq) && inTaskRange(task, seq) && session.isOwnSeq?.(seq)) {
       const marker = session.surface?.nodes?.map(i => session.eventAt?.(i)).find(e =>
         e?.type === 'tool/result' && e.surfaceOp?.op === 'replace' && e.surfaceOp.startSeq === seq &&
         e.surfaceOp.endSeq === seq && e.sourceEventSeqs?.[0] === seq &&
@@ -94,7 +95,7 @@ export function readPage(task: PageTask, id: string | undefined, offset: number 
       const callId = marker?.data.message?.toolCallId
       if (typeof callId === 'string' && callId && original?.type === 'tool/result' && callId === original.data.message?.toolCallId) {
         if (id.startsWith('tool-')) {
-          const call = session.snapshotEvents().findLast(e => e.seq < seq && e.seq >= (task.eventStart ?? 0) &&
+          const call = session.snapshotEvents().findLast(e => e.seq < seq && inTaskRange(task, e.seq) &&
             e.type === 'assistant/message' && session.isOwnSeq?.(e.seq) &&
             e.data.message?.content.some(p => p.type === 'tool-call' && p.id === callId))
           const name = call?.data.message?.content.find(p => p.type === 'tool-call' && p.id === callId)?.name

@@ -1,3 +1,4 @@
+import { inTaskRange } from './workspace-state.mjs'
 import type { Session, SessionEvent, Task, Evidence } from './workspace-domain.mjs'
 import type { WorkspaceContext } from './workspace-services.mjs'
 export type HistoryTask = Pick<Task, 'taskType' | 'sessionId' | 'eventStart' | 'eventEnd' | 'previousStageId'> & {native?: boolean}
@@ -122,7 +123,7 @@ export function pruneReads(ctx: WorkspaceContext, session: Session, task: Histor
   for (const e of view.nodes) {
     if (!e || session.isOwnSeq?.(e.seq) === false) continue
     if (expired?.size && e.type === 'system/message') retireHints(view, session, e, expired)
-    if (e.seq < (task.eventStart ?? 0) || e.seq >= (task.eventEnd ?? Infinity) || e.surfaceOp?.op === 'replace') continue
+    if (!inTaskRange(task, e.seq) || e.surfaceOp?.op === 'replace') continue
     if (e.type === 'assistant/message') {
       for (const p of e.data.message?.content ?? []) {
         if (p.type === 'tool-call' && typeof p.id === 'string' && p.id && p.name) calls.set(p.id, p.name)
