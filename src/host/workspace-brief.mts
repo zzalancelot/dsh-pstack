@@ -66,7 +66,7 @@ export function workerProtocol(task: Partial<Task>, policy: Partial<ReturnType<t
     const end = task.delivery === 'hold' ? 'Save only the first requested stage, immediately call pstack_work action=checkpoint hold=true with evidence. End there.'
       : task.delivery === 'fail' ? 'Run the requested negative case via pstack_check suite=custom. Preserve the real exit status. Host stops on exit ' + task.stopOnExit + '.'
       : 'Finish now. Run pstack_check for your own deliverable. Use suite=custom script for isolated assertions (print a result) or suite=node without script for node --test. Submit pstack_work action=report verdict=PASS with concise evidence and coverage. Omit stages. Report BLOCKED if impossible. Never checkpoint.'
-    return 'Independent Lite worker. No delegation, polling, clock collection or .pstack access. Host handles all coordination. ' + plan + ' ' + end
+    return 'Independent Lite worker. No delegation, polling, clock collection or .pstack access. Host handles all coordination. Use small incremental tool calls. Check actual boundary cases across public entry points. Report immediately after verification. ' + plan + ' ' + end
   }
   const local = /https?:\/\/(?:localhost|127\.0\.0\.1)(?=[:/\s]|$)/i
   const web = local.test(task.prompt ?? '') || ((task.taskType === 'test' || task.taskType === 'research') && history?.some(pair => local.test(pair.user)))
@@ -181,6 +181,17 @@ export function goalBrief(tree: Tree, task: Task, environment?: {protocol?: stri
   if (task.continuation) info.continuation = 'Resume now. Re-read inputs. This supersedes the original stop: ' + task.continuation
   if (task.parallelId) {
     info.job = task.parallelId
+    // Pass only historical digest claims, never raw worker text or session data.
+    if (/指纹|哈希|摘要值|sha-?256|fingerprint|checksum|hash/i.test(task.prompt)) {
+      const claims = tree.data.tasks.flatMap(source => {
+        if (!source.parallelId || source.goalId === goal.id || source.status !== 'completed' ||
+            source.role !== 'worker' || source.report?.verdict !== 'PASS' ||
+            !task.prompt.includes(source.parallelId)) return []
+        const hashes = source.report.evidence.match(/\b[a-f0-9]{64}\b/gi)
+        return hashes ? [{ task: source.id, job: source.parallelId, hashes: [...new Set(hashes)] }] : []
+      })
+      if (claims.length) info.historicalDigestClaims = claims
+    }
     if (task.delivery) {
       info.delivery = task.delivery
       if (!task.continuation && !task.retryOf && task.revision === 1) {
@@ -204,6 +215,7 @@ export function goalBrief(tree: Tree, task: Task, environment?: {protocol?: stri
   if (task.resumedBeforeWrite) info.recovery = task.delivery
     ? 'No delivery was recorded after preparation. Continue in place. Use the granted tools, then follow delivery. Do not return a plain answer.'
     : 'Output truncated before the first edit. Keep budget. Register if needed. After grant, take one concrete step at a time. Start with a short function, then extend it, test and report.'
+  if (task.interruptedWork) info.recovery = 'Truncated. Inspect current files first. Never replay writes or side effects. Finish missing work in small tool calls, verify current state and submit the required delivery immediately. If uncertain report BLOCKED.'
   if (task.assessment) info.assignment = 'Read-only analysis report only. No implementation or handoff.'
   else if (task.role === 'analyst') info.taskCount = goal.analysis?.mode === 'single' ? 'exactly one object in a JSON array, combine all steps including tests into that single task' : '1-8, ordered by dependencies'
   if (task.plannedDependencies) info.completedDependencies = task.plannedDependencies

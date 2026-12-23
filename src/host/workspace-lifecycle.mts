@@ -503,6 +503,24 @@ export function createTaskLifecycle({ stageLimits, controller, workspaceRegistry
             return
           }
         }
+        // Preserve the grant and the same child. A truncated implementation
+        // needs a fresh check and normal delivery, never an inferred PASS.
+        if (child && task.goalId && task.role === 'worker' && task.parallelId && task.granted &&
+            !task.interruptedWork && !task.deliveryRecovery && !task.report && !task.pendingReport &&
+            !task.finalAttempt && !task.approvalId && !task.pauseRequested && !task.checkpoint &&
+            !task.resourceLease && !task.resourcePools?.length && !task.stopOnExit &&
+            !writing(task) && !resourceIssue(task) && !abortRequested(tree)) {
+          const events = taskEvents(child, task)
+          if (events.findLast(e => e.type === 'turn/end')?.data.reason?.kind === 'max-tokens' &&
+              !stopReason(stageUsage(events), task, stageLimits ?? {})) {
+            task.interruptedWork = true
+            record(lookup(tree, task.goalId), 'resume-interrupted-work', task.id)
+            delete task.promptRequestId
+            task.status = 'queued'
+            task.updatedAt = Date.now()
+            return
+          }
+        }
         // A direct worker can also end normally after preparation with no report. Resume only a quiet,
         // development task whose event history rules out prior edits.
         if (task.goalId && task.role === 'worker' && task.mode === 'lite' && task.taskType === 'development' &&
