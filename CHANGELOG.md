@@ -4,6 +4,10 @@
 
 **多个 Worker 并行开工，同一文件排队交接，中断后可以接着做。**
 
+**第三轮测试题已打包附在本版本的 GitHub Release 附件中：`task-benchmark-v3.zip`。**
+
+**The third-round benchmark question bank is packaged and attached to this version's GitHub Release as `task-benchmark-v3.zip`.**
+
 ### Parallel dispatch and file handoffs / 并行派单与文件交接
 
 In Full mode, ask pStack to fix a bug, update the docs, and audit the changes in parallel. The parent can dispatch a batch with explicit dependencies. A worker can save a checkpoint and free its execution slot while keeping write access to a file. When it releases the file, the next writer in line can take over. Explicitly paused tasks still need a resume command.
@@ -23,6 +27,10 @@ Task Center shows who holds a file and why a task is waiting. The host records o
 在任务中心可以查看谁持有文件、哪些任务正在等待，以及等待原因。宿主分别记录执行槽占用时间和不同 Worker 实际操作重叠的时间。验收者可以追踪文件改动、跨会话核对文件指纹。集成独立 Git 工作树的改动时，pStack 会核对已批准的差异和仓库基线，再运行指定的验证命令。
 
 ### Benchmark / 实测
+
+**第三轮测试题已打包附在 Release 附件 `task-benchmark-v3.zip` 中**：110 道题，含离线预览、逐题评审稿、`cases.json`、基准运行器与本地 shop 样例。题库不放入源码仓库，请从 Release 附件下载。
+
+The third-round benchmark questions are attached to the release as **`task-benchmark-v3.zip`**: 110 tasks with an offline preview, per-task review copy, `cases.json`, the benchmark runner and a local shop fixture. The question bank is not kept in the source tree; download it from the release assets.
 
 **Model access / 模型调用方式**
 

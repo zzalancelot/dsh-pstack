@@ -135,6 +135,10 @@ sequenceDiagram
 
 插件设置中的「清除账本」会清除本机所有工作区的账本记录，保留会话、任务和导出副本。详见[按任务比较用量](docs/GUIDE.zh.md#按任务比较用量)。
 
+## 实测题库
+
+R17–R19 使用的第三轮测试题不存放在本仓库中，而是已打包作为附件 [`task-benchmark-v3.zip`](https://github.com/user-attachments/files/36770104/task-benchmark-v3.zip) 附在 GitHub Release 上：110 道题，包含离线预览、逐题评审稿、`cases.json`、基准运行器与本地 shop 样例。
+
 ## 项目快捷动作
 
 输入 `/pill 工作区 单测 运行当前项目的单元测试`，即可在输入框上方创建快捷按钮。将“工作区”换成“全局”可跨项目使用。

@@ -135,6 +135,10 @@ Open **运行账本** beside the mode name in the conversation header to see usa
 
 **清除账本** in plugin settings clears ledger records across all local workspaces. Conversations, tasks and exported copies are preserved.
 
+## Benchmark question bank
+
+The third-round benchmark questions used for the R17–R19 results are not stored in this repository. They are packaged and attached to the GitHub Release as [`task-benchmark-v3.zip`](https://github.com/user-attachments/files/36770104/task-benchmark-v3.zip): 110 tasks with an offline preview, per-task review copy, `cases.json`, the benchmark runner and a local shop fixture.
+
 ## Project actions
 
 Use `/pill workspace Tests Run the project unit tests` to create a shortcut above the composer. Use `global` instead of `workspace` to share it across projects.
