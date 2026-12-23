@@ -1,3 +1,4 @@
+import { BoardGraph } from './board-graph'
 import { React } from './host'
 import type { Goal } from './tasks'
 
@@ -8,6 +9,7 @@ interface Props {
 }
 
 export function Board({goal, busy, act}: Props) {
+  const [expanded, setExpanded] = React.useState(false)
   const [member, setMember] = React.useState('')
   const [prompt, setPrompt] = React.useState('')
   const [readOnly, setReadOnly] = React.useState(true)
@@ -60,6 +62,10 @@ export function Board({goal, busy, act}: Props) {
         {name(c.task)} · {c.id} · {c.suite} · {c.passed ? '通过' : '失败'}
       </button>)}
       {selected && <pre style={{whiteSpace:'pre-wrap'}}>{selected.id} {selected.output}</pre>}
+    </details>
+    <details onToggle={e=>setExpanded(e.currentTarget.open)}>
+      <summary>关系图与事件回放</summary>
+      {expanded && <BoardGraph goal={goal} />}
     </details>
   </div>
 }

@@ -43,6 +43,7 @@ export function captureTransition(task: Task) {
   const timeline = task.timeline ??= []
   const state = { status: task.status, session: task.sessionId, paused: !!task.paused,
     held: task.granted && unfinished(task) ? [...task.writeScopes] : [],
+    dependencies: [...task.plannedDependencies ?? task.dependencies ?? [], ...task.afterCheckpoint ? [task.afterCheckpoint] : []],
     blockers: unfinished(task) ? [...task.blockers ?? []] : [],
     checkpoint: task.checkpoint?.at, checks: task.checks?.map(c => c.id) ?? [], lease: task.resourceLease?.leaseId }
   const prev = timeline.at(-1)

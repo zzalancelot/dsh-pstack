@@ -127,7 +127,7 @@ var pstack = (() => {
     let timer;
     let request;
     function publish() {
-      const { ids, byId } = catalog.list.getSnapshot();
+      const { ids: ids2, byId } = catalog.list.getSnapshot();
       const { items, archivedSessionIds } = workspaces.list.getSnapshot();
       const archived = new Set(archivedSessionIds);
       const next = /* @__PURE__ */ new Map();
@@ -146,7 +146,7 @@ var pstack = (() => {
         next.set(sessionId, "child");
       }
       const grouped = new Set(items.flatMap((item) => item.sessionIds));
-      const loose = ids.filter((id) => {
+      const loose = ids2.filter((id) => {
         const row = byId[id];
         return row && !archived.has(id) && !grouped.has(id) && row.origin !== "subagent" && row.origin !== "side" && (!row.blank || row.retainedBy?.mainView);
       });
@@ -168,8 +168,8 @@ var pstack = (() => {
       }
     }
     function update() {
-      const { ids, byId } = catalog.list.getSnapshot();
-      const idsNow = ids.filter((id) => !byId[id]?.blank);
+      const { ids: ids2, byId } = catalog.list.getSnapshot();
+      const idsNow = ids2.filter((id) => !byId[id]?.blank);
       if (idsNow.length !== members.size || idsNow.some((id) => !members.has(id))) {
         members = new Set(idsNow);
         clearTimeout(timer);
@@ -461,7 +461,7 @@ var pstack = (() => {
     draft,
     setDraft,
     catalogue: { channels },
-    inventory: { ids },
+    inventory: { ids: ids2 },
     resetChoices
   }) {
     const row = (id, field) => {
@@ -493,7 +493,7 @@ var pstack = (() => {
         /* @__PURE__ */ React.createElement("span", { style: { ...S.muted, marginLeft: "auto", flexShrink: 0 } }, enabled ? "已启用" : "已禁用")
       );
     };
-    return /* @__PURE__ */ React.createElement("details", { style: { gridColumn: "1 / -1" } }, /* @__PURE__ */ React.createElement("summary", null, "渠道管理"), /* @__PURE__ */ React.createElement("div", { style: { ...S.intro, margin: "8px 0" } }, "勾选启用，取消勾选禁用。保存后仅在 pStack 中生效，保留路径和已有绑定。"), /* @__PURE__ */ React.createElement("div", { style: S.muted }, "模型渠道"), !channels.length && /* @__PURE__ */ React.createElement("div", { style: S.muted }, "未发现已配置的渠道。"), channels.map((id) => row(id, "disabledProviders")), /* @__PURE__ */ React.createElement("div", { style: { ...S.muted, marginTop: 10 } }, "本地 CLI"), !ids.length && /* @__PURE__ */ React.createElement("div", { style: S.muted }, "未发现本地 CLI。"), ids.map((id) => row(id, "disabledClis")));
+    return /* @__PURE__ */ React.createElement("details", { style: { gridColumn: "1 / -1" } }, /* @__PURE__ */ React.createElement("summary", null, "渠道管理"), /* @__PURE__ */ React.createElement("div", { style: { ...S.intro, margin: "8px 0" } }, "勾选启用，取消勾选禁用。保存后仅在 pStack 中生效，保留路径和已有绑定。"), /* @__PURE__ */ React.createElement("div", { style: S.muted }, "模型渠道"), !channels.length && /* @__PURE__ */ React.createElement("div", { style: S.muted }, "未发现已配置的渠道。"), channels.map((id) => row(id, "disabledProviders")), /* @__PURE__ */ React.createElement("div", { style: { ...S.muted, marginTop: 10 } }, "本地 CLI"), !ids2.length && /* @__PURE__ */ React.createElement("div", { style: S.muted }, "未发现本地 CLI。"), ids2.map((id) => row(id, "disabledClis")));
   }
 
   // src/client/mode.ts
@@ -1036,12 +1036,12 @@ var pstack = (() => {
       const [id = "", ...path] = line.split("=");
       candidates.set(id, { ...candidates.get(id), id, path: path.join("="), source: "extra" });
     }
-    const ids = /* @__PURE__ */ new Set([...candidates.keys(), ...draft.disabledClis, ...savedDisabled]);
-    if (draft.verificationCli) ids.add(draft.verificationCli);
+    const ids2 = /* @__PURE__ */ new Set([...candidates.keys(), ...draft.disabledClis, ...savedDisabled]);
+    if (draft.verificationCli) ids2.add(draft.verificationCli);
     for (const value of [...Object.values(draft.models), ...Object.values(draft.pools), ...Object.values(state.config?.additionalModels ?? {})]) {
       for (const part of value.split(",")) {
         const match = /^cli:([\w.-]+)(?:@.*)?$/.exec(part.trim());
-        if (match?.[1]) ids.add(match[1]);
+        if (match?.[1]) ids2.add(match[1]);
       }
     }
     function modelHint(id) {
@@ -1071,7 +1071,7 @@ var pstack = (() => {
       const choices = allClis.filter((cli) => "cli:" + cli.id !== exclude);
       return choices.length ? /* @__PURE__ */ React.createElement("optgroup", { key: "cli", label: "本地 CLI" }, choices.map((cli) => /* @__PURE__ */ React.createElement("option", { key: cli.id, value: "cli:" + cli.id, disabled: !eligible(cli) }, cli.id + (cli.disabled ? "（已禁用）" : !cli.available ? "（不可用）" : !eligible(cli) ? "（不支持独立评审）" : "")))) : null;
     };
-    return { cliLines, visibleClis, allClis, cliOptions, candidates, modelHint, ids: [...ids].sort(), canCheck };
+    return { cliLines, visibleClis, allClis, cliOptions, candidates, modelHint, ids: [...ids2].sort(), canCheck };
   }
   function cliConfiguration({
     draft,
@@ -2852,8 +2852,166 @@ var pstack = (() => {
     ));
   }
 
+  // src/shared/board-graph.mts
+  var ids = (value) => Array.isArray(value) && value.every((v) => typeof v === "string");
+  function transition(v) {
+    if (!isRecord(v) || typeof v.at !== "number" || !Number.isFinite(v.at) || typeof v.status !== "string" || !ids(v.held) || !ids(v.blockers)) return;
+    return {
+      at: v.at,
+      status: v.status,
+      paused: v.paused === true,
+      seq: v.seq,
+      held: v.held,
+      blockers: v.blockers,
+      dependencies: ids(v.dependencies) ? v.dependencies : void 0,
+      lease: typeof v.lease === "string" ? v.lease : void 0
+    };
+  }
+  function boardHistory(tasks, posts = []) {
+    const members = tasks.filter((t) => t.job);
+    const events = posts.map((post) => ({ at: post.at, post }));
+    let incomplete = posts.some((p, i) => p.seq !== i + 1);
+    const intervals = /* @__PURE__ */ new Map();
+    for (const t of members) {
+      const timeline = Array.isArray(t.timeline) ? t.timeline : [];
+      if (!timeline.length) incomplete = true;
+      let last = 0;
+      timeline.forEach((row, i) => {
+        const state = transition(row);
+        if (!state || state.at < last || state.seq !== i + 1 || !state.dependencies) incomplete = true;
+        if (!state) return;
+        last = state.at;
+        events.push({ at: last, id: t.id, state });
+      });
+      const spans = [];
+      for (const row of Array.isArray(t.activity) ? t.activity : []) {
+        if (!isRecord(row) || typeof row.start !== "number" || typeof row.end !== "number" || !Number.isFinite(row.start) || !Number.isFinite(row.end) || row.end < row.start) incomplete = true;
+        else spans.push([row.start, row.end]);
+      }
+      intervals.set(t.id, spans.sort((a, b) => a[0] - b[0]));
+    }
+    events.sort((a, b) => a.at - b.at);
+    function frame(index) {
+      const at = events[index]?.at ?? 0;
+      const states = /* @__PURE__ */ new Map();
+      const waits = /* @__PURE__ */ new Map();
+      const messages = [];
+      function accrue(id, end) {
+        const prev = states.get(id);
+        if (prev && !prev.paused && (prev.blockers.length || ["waiting", "parked", "queued"].includes(prev.status)))
+          waits.set(id, (waits.get(id) ?? 0) + end - prev.at);
+      }
+      for (const event of events.slice(0, index + 1)) {
+        if ("post" in event) messages.push(event.post);
+        else {
+          accrue(event.id, event.at);
+          states.set(event.id, event.state);
+        }
+      }
+      const nodes = members.flatMap((t) => {
+        const state = states.get(t.id);
+        if (!state) return [];
+        accrue(t.id, at);
+        let end = 0, toolMs = 0;
+        const spans = intervals.get(t.id) ?? [];
+        for (const [start, stop] of spans) {
+          toolMs += Math.max(0, Math.min(at, stop) - Math.max(start, end));
+          end = Math.max(end, stop);
+        }
+        return [{ ...state, id: t.id, job: t.job, waitMs: waits.get(t.id) ?? 0, toolMs: spans.length ? toolMs : void 0 }];
+      });
+      return { at, nodes, messages };
+    }
+    return { events, incomplete, frame };
+  }
+
+  // src/client/board-graph.tsx
+  function BoardGraph({ goal }) {
+    const history = React.useMemo(() => boardHistory(goal.tasks, goal.board), [goal]);
+    const [cursor, seek] = React.useState(null);
+    const [playing, play] = React.useState(false);
+    const last = history.events.length - 1;
+    const index = Math.min(cursor ?? last, last);
+    React.useEffect(() => {
+      if (!playing) return;
+      if (index >= last) {
+        play(false);
+        return;
+      }
+      const timer = setTimeout(() => seek(index + 1), 750);
+      return () => clearTimeout(timer);
+    }, [index, last, playing]);
+    if (last < 0) return /* @__PURE__ */ React.createElement("p", null, "暂无可回放的事件");
+    const { at, nodes, messages } = history.frame(index);
+    const name = (id) => (goal.tasks.find((t) => t.id === id)?.job ?? "") + " " + id;
+    const label = (kind, ids2) => ids2.length ? /* @__PURE__ */ React.createElement("div", null, kind, " → ", ids2.map(name).join("、")) : null;
+    const edges = nodes.flatMap((t) => [
+      ...(t.dependencies ?? []).map((id) => [name(t.id), "依赖", name(id)]),
+      ...t.blockers.map((id) => [name(t.id), "等待", name(id)]),
+      ...t.held.map((path) => [name(t.id), "写权", path]),
+      ...t.lease ? [[name(t.id), "资源", t.lease]] : [],
+      ...messages.filter((p) => p.from === t.id).flatMap((p) => p.to.map((id) => [name(t.id), "消息", name(id)]))
+    ]);
+    const links = [...new Map(edges.map((edge) => [JSON.stringify(edge), edge])).values()];
+    const compact = (s = "") => s.length > 16 ? s.slice(0, 7) + "…" + s.slice(-8) : s;
+    return /* @__PURE__ */ React.createElement("div", null, history.incomplete && /* @__PURE__ */ React.createElement("p", null, "历史不完整，缺失的关系和时长无法还原。"), /* @__PURE__ */ React.createElement("button", { type: "button", onClick: () => {
+      if (index === last) seek(0);
+      play(!playing);
+    } }, playing ? "暂停回放" : "播放"), /* @__PURE__ */ React.createElement(
+      "input",
+      {
+        type: "range",
+        min: 0,
+        max: last,
+        "aria-label": "事件位置",
+        value: index,
+        onChange: (e) => {
+          play(false);
+          seek(Number(e.target.value));
+        }
+      }
+    ), /* @__PURE__ */ React.createElement("button", { type: "button", onClick: () => {
+      play(false);
+      seek(null);
+    } }, "最新"), /* @__PURE__ */ React.createElement("div", null, index + 1, "/", last + 1, " · ", new Date(at).toLocaleString()), links.length > 0 && /* @__PURE__ */ React.createElement("div", { style: { maxHeight: 240, overflow: "auto" } }, /* @__PURE__ */ React.createElement(
+      "svg",
+      {
+        role: "img",
+        "aria-label": "成员、消息与资源关系",
+        width: "100%",
+        style: { minWidth: 340 },
+        viewBox: "0 0 400 " + links.length * 36
+      },
+      links.map(([from, kind, to], i) => /* @__PURE__ */ React.createElement(
+        "g",
+        {
+          key: i,
+          transform: "translate(0 " + (i * 36 + 18) + ")",
+          fontSize: 11,
+          fill: "currentColor",
+          textAnchor: "middle"
+        },
+        /* @__PURE__ */ React.createElement("title", null, from, " → ", kind, " → ", to),
+        [0, 252].map((x) => /* @__PURE__ */ React.createElement("rect", { key: x, x, y: -14, width: 148, height: 28, rx: 6, opacity: 0.09 })),
+        /* @__PURE__ */ React.createElement("text", { x: 74, y: 4 }, compact(from)),
+        /* @__PURE__ */ React.createElement("text", { x: 326, y: 4 }, compact(to)),
+        /* @__PURE__ */ React.createElement("text", { x: 200, y: -3 }, kind),
+        /* @__PURE__ */ React.createElement(
+          "path",
+          {
+            d: "M148 4 H250 M244 -1 L250 4 L244 9",
+            fill: "none",
+            strokeWidth: 1.6,
+            stroke: kind === "等待" ? "#d38b28" : kind === "消息" ? "#538ce8" : "currentColor"
+          }
+        )
+      ))
+    )), nodes.map((t) => /* @__PURE__ */ React.createElement("div", { key: t.id, style: { borderLeft: "3px solid currentColor", paddingLeft: 8, marginBlock: 10 } }, /* @__PURE__ */ React.createElement("b", null, name(t.id)), " · ", t.paused ? "暂停" : t.status, label("依赖", t.dependencies ?? []), label("等待", t.blockers), t.held.length > 0 && /* @__PURE__ */ React.createElement("div", null, "写权 → ", t.held.join("、")), t.lease && /* @__PURE__ */ React.createElement("div", null, "资源 → ", t.lease), messages.filter((p) => p.from === t.id).map((p) => /* @__PURE__ */ React.createElement("div", { key: p.seq }, "消息 #", p.seq, " → ", p.to.map(name).join("、"), " · ", p.message)), /* @__PURE__ */ React.createElement("small", null, "等待 ", t.waitMs, " ms · 工具 ", t.toolMs == null ? "未知" : t.toolMs + " ms"))), /* @__PURE__ */ React.createElement("div", null, "当前累计 Token（不随回放变化）"), goal.tasks.filter((t) => t.job).map((t) => /* @__PURE__ */ React.createElement("div", { key: t.id }, name(t.id), " · ", t.tokens ?? "未知")));
+  }
+
   // src/client/board.tsx
   function Board({ goal, busy, act }) {
+    const [expanded, setExpanded] = React.useState(false);
     const [member, setMember] = React.useState("");
     const [prompt, setPrompt] = React.useState("");
     const [readOnly, setReadOnly] = React.useState(true);
@@ -2879,7 +3037,7 @@ var pstack = (() => {
         /* @__PURE__ */ React.createElement("option", { value: "", disabled: true }, goal.routes?.length ? "切换模型" : "无可切换模型"),
         goal.routes?.map((r) => /* @__PURE__ */ React.createElement("option", { key: r, value: r }, r))
       ), /* @__PURE__ */ React.createElement("button", { type: "button", onClick: () => act("replace-member", fields) }, "新会话交接并重派依赖")));
-    }), editable && /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("input", { "aria-label": "成员名", placeholder: "成员名", maxLength: 40, value: member, onChange: (e) => setMember(e.target.value) }), /* @__PURE__ */ React.createElement("textarea", { "aria-label": "分工", placeholder: "分工与验收要求", maxLength: 2e3, value: prompt, onChange: (e) => setPrompt(e.target.value) }), /* @__PURE__ */ React.createElement("label", null, /* @__PURE__ */ React.createElement("input", { type: "checkbox", checked: readOnly, onChange: (e) => setReadOnly(e.target.checked) }), "只读"), /* @__PURE__ */ React.createElement("button", { type: "button", disabled: !member.trim() || !prompt.trim(), onClick: () => act("add-member", { member, prompt, readOnly }) }, "加入团队"))), /* @__PURE__ */ React.createElement("details", null, /* @__PURE__ */ React.createElement("summary", null, "消息与证据 · ", posts.length, " 条消息 · ", checks.length, " 次检查"), /* @__PURE__ */ React.createElement("select", { "aria-label": "按收发成员筛选", value: filter, onChange: (e) => setFilter(e.target.value) }, /* @__PURE__ */ React.createElement("option", { value: "" }, "全部成员"), members.map((t) => /* @__PURE__ */ React.createElement("option", { key: t.id, value: t.id }, t.job, " · ", t.id))), posts.map((p) => /* @__PURE__ */ React.createElement("p", { key: p.seq }, "R", p.revision, " #", p.seq, " ", name(p.from), " → ", p.to.map(name).join("、"), " · ", p.kind, " ", p.message, p.checkId && /* @__PURE__ */ React.createElement("button", { type: "button", onClick: () => setEvidence(p.from + "/" + p.checkId) }, p.checkId))), checks.map((c) => /* @__PURE__ */ React.createElement("button", { type: "button", key: c.task + "/" + c.id, onClick: () => setEvidence(c.task + "/" + c.id) }, name(c.task), " · ", c.id, " · ", c.suite, " · ", c.passed ? "通过" : "失败")), selected && /* @__PURE__ */ React.createElement("pre", { style: { whiteSpace: "pre-wrap" } }, selected.id, " ", selected.output)));
+    }), editable && /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("input", { "aria-label": "成员名", placeholder: "成员名", maxLength: 40, value: member, onChange: (e) => setMember(e.target.value) }), /* @__PURE__ */ React.createElement("textarea", { "aria-label": "分工", placeholder: "分工与验收要求", maxLength: 2e3, value: prompt, onChange: (e) => setPrompt(e.target.value) }), /* @__PURE__ */ React.createElement("label", null, /* @__PURE__ */ React.createElement("input", { type: "checkbox", checked: readOnly, onChange: (e) => setReadOnly(e.target.checked) }), "只读"), /* @__PURE__ */ React.createElement("button", { type: "button", disabled: !member.trim() || !prompt.trim(), onClick: () => act("add-member", { member, prompt, readOnly }) }, "加入团队"))), /* @__PURE__ */ React.createElement("details", null, /* @__PURE__ */ React.createElement("summary", null, "消息与证据 · ", posts.length, " 条消息 · ", checks.length, " 次检查"), /* @__PURE__ */ React.createElement("select", { "aria-label": "按收发成员筛选", value: filter, onChange: (e) => setFilter(e.target.value) }, /* @__PURE__ */ React.createElement("option", { value: "" }, "全部成员"), members.map((t) => /* @__PURE__ */ React.createElement("option", { key: t.id, value: t.id }, t.job, " · ", t.id))), posts.map((p) => /* @__PURE__ */ React.createElement("p", { key: p.seq }, "R", p.revision, " #", p.seq, " ", name(p.from), " → ", p.to.map(name).join("、"), " · ", p.kind, " ", p.message, p.checkId && /* @__PURE__ */ React.createElement("button", { type: "button", onClick: () => setEvidence(p.from + "/" + p.checkId) }, p.checkId))), checks.map((c) => /* @__PURE__ */ React.createElement("button", { type: "button", key: c.task + "/" + c.id, onClick: () => setEvidence(c.task + "/" + c.id) }, name(c.task), " · ", c.id, " · ", c.suite, " · ", c.passed ? "通过" : "失败")), selected && /* @__PURE__ */ React.createElement("pre", { style: { whiteSpace: "pre-wrap" } }, selected.id, " ", selected.output)), /* @__PURE__ */ React.createElement("details", { onToggle: (e) => setExpanded(e.currentTarget.open) }, /* @__PURE__ */ React.createElement("summary", null, "关系图与事件回放"), expanded && /* @__PURE__ */ React.createElement(BoardGraph, { goal })));
   }
 
   // src/client/tasks.tsx
