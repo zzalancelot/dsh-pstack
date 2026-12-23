@@ -1,3 +1,4 @@
+import { repairDecision } from './workspace-repair.mjs'
 import { parallelPlan } from "./parallel-work.mjs"
 import { applyInterview, discussing, initialRequirements, needsConfirmation } from './requirements.mjs'
 import { parseHandoff, route, type Route } from './analysis-handoff.mjs'
@@ -463,6 +464,7 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
   for (const goal of tree.data.goals ?? []) {
     if (['verified', 'cancelled'].includes(goal.status)) continue
     const group = current(tree, goal)
+    if (goal.repairBlock && group.at(-1)?.id !== goal.repairBlock.review) delete goal.repairBlock
     for (const approval of goal.approvals) {
       if (approval.status === 'pending' && !group.some(t => unfinished(t) && t.approvalId === approval.id)) approval.status = 'expired'
     }
@@ -576,6 +578,13 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
       }
       const owner = group.find(t => t.id === last.report?.taskId && t.role !== 'acceptance')
       if (last.report?.verdict !== 'ISSUES' || !owner || goal.repairs >= 2) { stage(goal, 'failed'); continue }
+      const decision = repairDecision(goal, group, last, owner)
+      if ('block' in decision) {
+        if (goal.repairBlock?.review !== last.id) record(goal, 'repair-blocked', decision.block)
+        goal.repairBlock = decision.block
+        stage(goal, 'failed')
+        continue
+      }
       const available = detect()
       const missing = owner.requiredCapabilities?.find(name => !available || !Object.hasOwn(available, name) || !Reflect.get(available, name))
       if (missing) {
@@ -587,7 +596,8 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
       const fix = newTask(tree.data, goal, { title: '修复 ' + owner.title,
         prompt: JSON.stringify({ original: owner.prompt, defect: last.report.evidence }), criteria: owner.criteria, taskType: owner.taskType, requiredCapabilities: owner.requiredCapabilities }, 'repair', available)
       if (owner.parentReadOnly) fix.parentReadOnly = true
-      fix.repairOf = owner.id
+      fix.repairOf = decision.target ?? owner.id
+      if (decision.signature) fix.repairSignature = decision.signature
       if (last.sessionId === goal.sessionId && last.sessionId) fix.continueFrom = last.id
       stage(goal, 'repair')
       continue

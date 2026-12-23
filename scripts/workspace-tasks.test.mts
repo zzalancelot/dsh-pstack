@@ -6751,3 +6751,85 @@ test('Independent acceptance sees the host timeline for direct workers', async t
   assert.match(brief, /"job":"two"/)
   assert.match(brief, /"slots":\{"transitions":/)
 })
+
+test('Full recovery retains a completed read-only check once across an interrupted verification', async t => {
+  const f = await fullFixture(t)
+  const receipt = await dispatchBatch(f, [{ id: 'read', prompt: 'Inspect', readOnly: true }])
+  const worker = await f.started(receipt.tasks[0])
+  await f.check(worker)
+  const session = f.agents.get(worker.sessionId).session
+  const interrupt = async () => {
+    session.append('assistant/message', { message: { content: [] } })
+    session.append('turn/end', { reason: { kind: 'max-tokens' } })
+    f.states.get(worker.sessionId).running = false
+    await f.sync()
+  }
+  await interrupt()
+  const resumed = await waitForFull(f, g => g.tasks[0].status === 'running' && g.tasks[0])
+  assert.equal(resumed.sessionId, worker.sessionId)
+  assert.equal(resumed.checks.length, 1)
+  assert.match(f.calls.filter(([name]) => name === 'prompt').at(-1)?.[1].content[0].text, /Resume interrupted delivery once/)
+  await interrupt()
+  assert.equal((await f.view()).goals[0].tasks[0].status, 'failed')
+})
+
+test('Full cancelling a queued writer preserves the next original waiter and the held file digest', async t => {
+  const f = await fullFixture(t)
+  const outputFile = 'handoff.txt'
+  const receipt = await dispatchBatch(f, [
+    { id: 'A', prompt: 'Save', holdFile: outputFile },
+    { id: 'C', prompt: 'Extend', outputFile },
+    { id: 'D', prompt: 'Take over', outputFile, afterCheckpoint: 'C' },
+  ])
+  const [first, c, d] = receipt.tasks
+  const owner = await f.started(first)
+  await f.plan(owner, outputFile)
+  await writeFile(join(f.cwd, outputFile), 'saved')
+  await f.work(owner, { action: 'checkpoint', evidence: 'saved', hold: true })
+  f.stop(owner)
+  await f.sync()
+  await f.control(receipt.goalId, { action: 'cancel', taskId: c.id })
+  const waiting = await f.tasks.get(f.root, d.id)
+  assert.equal(waiting.status, 'parked')
+  assert.deepEqual(waiting.blockers, [owner.id])
+  await f.control(receipt.goalId, { action: 'cancel', taskId: owner.id })
+  const next = await f.started(f.tasks.get(f.root, d.id))
+  assert.equal(next.id, d.id)
+  assert.deepEqual(next.held, [outputFile])
+  const snapshot = (await f.view()).goals[0].tasks[0].cancellationSnapshot
+  assert.match(snapshot.digest, /^[0-9a-f]{64}$/)
+  await writeFile(join(f.cwd, outputFile), 'changed')
+  assert.deepEqual((await f.view()).goals[0].tasks[0].cancellationSnapshot, snapshot)
+})
+
+test('An empty parallel checkpoint summary gets one compact redelivery without restarting workers', async t => {
+  const f = await fullFixture(t)
+  const receipt = await dispatchBatch(f, [{ id: 'A', prompt: 'Save', holdFile: 'draft.txt' }])
+  const owner = await f.started(receipt.tasks[0])
+  await f.plan(owner, 'draft.txt')
+  await writeFile(join(f.cwd, 'draft.txt'), 'saved')
+  await f.work(owner, { action: 'checkpoint', evidence: 'saved', hold: true })
+  f.stop(owner)
+  await f.sync()
+  const summaries = () => f.calls.filter(([kind, req]) => kind === 'prompt' && req.sessionId === 'root')
+  const respond = async (rpcId: string) => {
+    const session = f.root.session
+    for (const [type, data] of [
+      ['user/message', { source: { kind: 'user', rpcId }, content: [{ type: 'text', text: '[pstack-result] checkpoint' }] }],
+      ['assistant/message', { message: { content: [] } }],
+      ['turn/end', { reason: { kind: 'completed' } }],
+    ] as const) {
+      session.append(type, data)
+      f.ctx.hooks.get('session/event')(session, { type, data })
+    }
+    f.states.get('root').running = false
+    await f.sync()
+  }
+  const first = await waitForFull(f, g => g.stageNotified)
+  await respond(first)
+  const second = await waitForFull(f, g => g.stageNotified !== first && g.stageNotified)
+  assert.equal(second, first + '/redeliver')
+  await respond(second)
+  assert.equal(summaries().length, 2)
+  assert.equal((await f.view()).goals[0].tasks.length, 1)
+})

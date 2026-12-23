@@ -1,11 +1,12 @@
+import { scopes, preemptiveFiles, mergedResourcePools } from './workspace-scopes.mjs'
+import { isWorkspace, prepare, persist } from './workspace-store.mjs'
 import { createWorkerAssignments } from './worker-assignment.mjs'
 import { registerSessionArchives } from './session-archives.mjs'
-import { validLease } from './workspace-leases.mjs'
 import { activityRecorder, captureTransition } from "./parallel-work.mjs"
-import { isAgent, isTaskStatus, taskEvents, LIVE, RUNNING, SAFE_ID, TERMINAL, occupied, unfinished, unpausedWork } from './workspace-state.mjs'
+import { isAgent, taskEvents, LIVE, RUNNING, SAFE_ID, TERMINAL, occupied, unfinished, unpausedWork } from './workspace-state.mjs'
 import type { Agent, Session, SessionState, Task, Tree, Workspace } from './workspace-domain.mjs'
 import type { Assignment, TaskExecution, TaskInput, WorkspaceContext, WorkspaceRuntime, WorkspaceSettings } from './workspace-services.mjs'
-import { errorMessage as message, isRecord, isWorkerMode } from '../shared/contracts.mjs'
+import { errorMessage as message, isRecord } from '../shared/contracts.mjs'
 
 import { capabilityNeeds } from './capability-pool.mjs'
 import { evidenceIndex, partialOutput } from './workspace-evidence.mjs'
@@ -20,75 +21,17 @@ import { createTaskScheduler } from './workspace-scheduler.mjs'
 import { allTasks, checkCapacity, find, manageBatch, recovered, recovery, restoreBatches, snapshot, summary } from './workspace-batches.mjs'
 import { createResourceScheduler, recoverWaiter, resourceMetrics, resourceIssue, resourceLabel, resourcePools, filePool } from './workspace-resources.mjs'
 import { registerPublicTool } from './tool-surface.mjs'
-import { readFile, writeFile, mkdir, rename } from 'node:fs/promises'
-import { existsSync, readFileSync, renameSync, statSync, unlinkSync } from 'node:fs'
-import { join, dirname, isAbsolute, normalize, relative, resolve } from 'node:path'
+import { readFile } from 'node:fs/promises'
+import { existsSync, readFileSync, renameSync, unlinkSync } from 'node:fs'
+import { join, dirname, isAbsolute, relative, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 
 interface LoadOptions { quiet?: boolean }
 interface WriteArgs { file_path?: string, path?: string }
 interface CreateInput {title: string, prompt: string, writeScopes?: string[], preemptiveFiles?: string[] | undefined, resourcePools?: Task['resourcePools']}
-type Store = {path: string, data: object}
-function isWorkspace(data: unknown, id: string): data is Workspace {
-  return isRecord(data) && data.version === 1 && data.coordinatorSessionId === id && typeof data.enabled === 'boolean' &&
-    Array.isArray(data.tasks) && data.tasks.every((task: unknown) => isRecord(task) &&
-      typeof task.id === 'string' && isTaskStatus(task.status) &&
-      (task.resourceLease == null || validLease(task.resourceLease)) &&
-      (task.mode === undefined || isWorkerMode(task.mode))) &&
-    typeof data.nextId === 'number' && Number.isSafeInteger(data.nextId) && data.nextId >= 1
-}
-
 const SWITCH_LOCK_REASON = '任务执行中，暂不能切换多会话任务模式'
 const UNKNOWN_SWITCH_REASON = '执行状态暂不可确认，暂不能切换多会话任务模式'
 const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value))
-function scopes(values: unknown = []) {
-  if (!Array.isArray(values)) throw new Error('writeScopes must be an array')
-  return [...new Set(values.map(value => {
-    if (typeof value !== 'string' || !value.trim() || isAbsolute(value) || value.includes('\\') || value.includes('\0') ||
-      value.split('/').includes('..')) throw new Error('writeScopes must contain relative paths within the workspace')
-    const path = normalize(value).replace(/\/$/, '').normalize('NFC')
-    if (!path || path === '.' || /^(?:\.git|\.pstack)(?:\/|$)/i.test(path)) throw new Error('Specify a module path within the workspace')
-    return path
-  }))]
-}
-// A preemptive file is an exact writeScopes entry that becomes an implicit
-// exclusive resource pool, so same-file edits serialize only at the edit step.
-// It must name an exact file path, never a directory: an existing directory or
-// an explicit trailing slash is rejected, while a missing path stays allowed so
-// a file created later in the task can still be guarded by its lease.
-function existingDirectory(cwd: string, path: string) {
-  if (!cwd) return false
-  try { return statSync(resolve(cwd, path)).isDirectory() } catch { return false }
-}
-function preemptiveFiles(values: unknown = [], writeScopes: string[] = [], cwd: string) {
-  if (values === undefined) return undefined
-  if (!Array.isArray(values)) throw new Error('preemptiveFiles must be an array')
-  const files = [...new Set(values.map(value => {
-    if (typeof value !== 'string' || !value.trim() || isAbsolute(value) || value.includes('\\') || value.includes('\0') ||
-      value.split('/').includes('..')) throw new Error('preemptiveFiles must contain relative paths within the workspace')
-    if (value.endsWith('/')) throw new Error(`preemptiveFiles must name exact file paths without a trailing slash: ${value}`)
-    const path = normalize(value).replace(/\/$/, '').normalize('NFC')
-    // resourcePools() trims identifiers, so a leading/trailing-space file name
-    // would produce a lease whose pool name no longer equals the untrimmed name
-    // writeDenial() compares. Check the normalized name, not just the raw input:
-    // `report.txt /.` passes a raw trim but normalizes to a trailing-space name.
-    if (path !== path.trim()) throw new Error(`preemptiveFiles must not have leading or trailing whitespace: ${value}`)
-    if (!path || path === '.' || /^(?:\.git|\.pstack)(?:\/|$)/i.test(path)) throw new Error('Specify a module path within the workspace')
-    return path
-  }))]
-  for (const file of files) {
-    if (!writeScopes.includes(file)) throw new Error(`preemptiveFiles must be exact writeScopes entries: ${file}`)
-    if (existingDirectory(cwd, file)) throw new Error(`preemptiveFiles must name exact files, not directories: ${file}`)
-  }
-  return files
-}
-// Merge each preemptive file into an implicit file:<path> pool with any explicit
-// resourcePools. resourcePools() keeps the duplicate-name/candidate validation.
-function mergedResourcePools(preemptive: string[] = [], explicit: Task['resourcePools']) {
-  const implicit = preemptive.map(filePool).map(name => ({ name, candidates: [name] }))
-  const combined = [...implicit, ...(explicit ?? [])]
-  return combined.length ? resourcePools(combined) : undefined
-}
 const taskLabels: Record<string, string> = { queued: '排队中', starting: '启动中', cancelling: '停止中', running: '执行中', waiting: '等待输入' }
 
 function worker(cwd?: string) {
@@ -247,25 +190,6 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
     restoring.delete(id)
     syncHold(tree)
     return tree
-  }
-  async function prepare(tree: Store) {
-    await mkdir(dirname(tree.path), { recursive: true })
-    const temporary = `${tree.path}.${randomUUID()}.tmp`
-    try {
-      await writeFile(temporary, JSON.stringify(tree.data, null, 2) + '\n', { mode: 0o600 })
-      return temporary
-    } catch (error) {
-      try { unlinkSync(temporary) } catch { /* The write may not have created a file. */ }
-      throw error
-    }
-  }
-  async function persist(tree: Store) {
-    const temporary = await prepare(tree)
-    try { await rename(temporary, tree.path) }
-    catch (error) {
-      try { unlinkSync(temporary) } catch { /* Preserve the original persistence error. */ }
-      throw error
-    }
   }
   async function save(tree: Tree) {
     const canonical = trees.get(tree.session?.id) ?? tree

@@ -38,7 +38,9 @@ export interface Check {
   passed: boolean
   terminal?: boolean
 }
+export type IssueType = typeof import('./workspace-repair.mjs').issueTypes[number]
 export interface Report {
+  issueType?: IssueType
   version?: number
   verdict: Stage['verdict'] | 'PARTIAL'
   evidence: string
@@ -75,6 +77,7 @@ export interface Task extends ResourceAssignment {
   intakeStart?: number
   intakeCorrection?: string
   intakeRetries?: number
+  deliveryRecovery?: { checks: string[], missing: string[] }
   resumedBeforeWrite?: boolean
   exploring?: boolean
   routing?: 'pending' | 'selected' | 'answered'
@@ -119,7 +122,8 @@ export interface Task extends ResourceAssignment {
   stopOnExit?: number
   afterCheckpoint?: string
   checkpoint?: { at: number, evidence: string, hold: boolean }
-  timeline?: { at: number, status: TaskStatus, session?: string, held: string[], blockers: string[], paused: boolean, checkpoint?: number, checks: string[], lease?: string }[]
+  cancellationSnapshot?: { at: number, file: string, digest: string | null }
+  timeline?: { seq?: number, at: number, status: TaskStatus, session?: string, held: string[], blockers: string[], paused: boolean, checkpoint?: number, checks: string[], lease?: string }[]
   activity?: { start: number, end: number, tool: string, callId: string }[]
   paused?: boolean
   granted?: boolean
@@ -179,6 +183,7 @@ export interface Task extends ResourceAssignment {
   acceptanceLevel?: Level | undefined
   priorRounds?: number
   reportsOnly?: boolean | undefined
+  repairSignature?: string
   repairOf?: string | undefined
   updatedDependency?: string
   resumeFrom?: {taskId: string, plan?: string | undefined, writeScopes: string[], readFiles?: string[] | undefined}
@@ -211,6 +216,7 @@ export interface Approval {
   at: number
 }
 export interface Goal {
+  repairBlock?: { review: string, owner: string, route: string, reason: string }
   analysis?: { mode: 'single' | 'parallel', requiredCapabilities: string[] }
   id: string
   deliverable?: 'clickable-prototype'

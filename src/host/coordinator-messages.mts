@@ -65,7 +65,7 @@ export function recentExchanges(tree: Tree, events: SessionEvent[], prior: Goal)
 // including JSON escaping. Keep truncation explicit and JSON parseable.
 function terminalEvidence(goal: Goal, group: Task[], status: string) {
   const proof = goal.acceptanceProof
-  const header = { goalId: goal.id, revision: goal.revision, status, acceptanceLevel: goal.acceptanceLevel,
+  const header = { goalId: goal.id, revision: goal.revision, status, repairBlock: goal.repairBlock, acceptanceLevel: goal.acceptanceLevel,
     ...(group.some(discussing) ? { verification: 'Advice or plan only. Present it faithfully. No implementation, tests or independent review.' } : {}),
     ...(proof ? { verification: 'Worker self-check and programmatic inventory only. No independent review.',
       ...(JSON.stringify(proof.counts)?.length <= 2048 ? { counts: proof.counts } : { countsTruncated: true }) } : {}) }

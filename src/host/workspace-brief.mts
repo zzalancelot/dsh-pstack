@@ -99,10 +99,13 @@ function reviewBrief(tree: Tree, goal: Goal, task: Task, prefix: string) {
   const payload = acceptanceContext(task.prompt)
   const data: Record<string, unknown> = { conversation: conversation(goal), acceptanceLevel: task.acceptanceLevel, id: task.id, goalId: goal.id, revision: task.revision, constraints: goal.constraints,
     criteria: numbered(task.criteria ?? []), mandatorySuites: task.mandatorySuites, decision: task.answer }
+  if (task.deliveryRecovery) data.recovery = task.deliveryRecovery
   if (goal.parallel) {
-    const jobs = tree.data.tasks.filter(t => t.goalId === goal.id && t.parallelId)
+    const jobs = tree.data.tasks.filter(t => t.goalId === goal.id && t.revision === goal.revision && t.parallelId)
     data.hostEvents = parallelEvidence(jobs)
-    data.reviewScope = 'Use hostEvents for scheduling facts. Events are [epoch ms,status,held files,blockers]. slots counts occupied time. peak and overlapMs measure successful tool steps across sessions. Review current assignments and their files. Respect cancellations, continuations and retries. Never ask workers to recreate prior timing or locks, or to inspect host logs. Report irrecoverable missing proof as BLOCKED. Use ISSUES only for repairable defects.'
+    data.request = goal.original
+    data.changes = goal.changes
+    data.reviewScope = 'Use hostEvents for scheduling facts. Events are [epoch ms,status,held files,blockers]. slots counts occupied time. peak and overlapMs measure successful tool steps across sessions. Review current assignments and their files. Respect cancellations, continuations and retries. Never ask workers to recreate prior timing or locks, or to inspect host logs. Report irrecoverable missing proof as BLOCKED. Independently compute expected outcomes from the original inputs. Verify requested overlap between the named jobs, never infer it from slots. Use ISSUES with issueType implementation only for repairable code. State, resource, approval or evidence problems must not be sent to a read-only coder.'
   }
   if (task.acceptanceLevel === 'L2' && goal.l1Failure) {
     const { reason, gaps, criteria } = goal.l1Failure
@@ -143,7 +146,8 @@ function reviewBrief(tree: Tree, goal: Goal, task: Task, prefix: string) {
 export function goalBrief(tree: Tree, task: Task, environment?: {protocol?: string, retained?: boolean}) {
   const goal = lookup(tree, task.goalId)
   const protocol = environment?.protocol ?? workerProtocol(task, workerPolicy(goal, task), goal.recentExchanges)
-  const prefix = environment?.retained ? '' : protocol + '\n'
+  const prefix = (environment?.retained ? '' : protocol + '\n') + (task.deliveryRecovery
+    ? 'Resume interrupted delivery once. Review current check IDs, fill missing evidence only, then submit a short report. Never replay writes.\n' : '')
   if (task.routing === 'pending') {
     const question = asksOneQuestion(task.prompt)
     const previous = resumedFrom(tree, goal, task)
@@ -173,6 +177,7 @@ export function goalBrief(tree: Tree, task: Task, environment?: {protocol?: stri
     taskType: task.taskType, updatedDependency: task.updatedDependency, previousPlanForReference: task.resumeFrom, replanRequired: task.replan, criteria: task.criteria,
     peers: current(tree, goal).filter(t => t.id !== task.id).map(t => [t.id, t.title]),
     mandatorySuites: task.mandatorySuites, decision: task.answer, plan: task.plan, scopes: task.writeScopes, resources: task.resourcePools }
+  if (task.deliveryRecovery) info.recovery = task.deliveryRecovery
   if (task.continuation) info.continuation = 'Resume now. Re-read inputs. This supersedes the original stop: ' + task.continuation
   if (task.parallelId) {
     info.job = task.parallelId

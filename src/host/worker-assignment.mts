@@ -172,7 +172,9 @@ export function createWorkerAssignments(ctx: WorkspaceContext, options: Assignme
     if (task.role === 'acceptance') {
       task.mandatorySuites = task.reportsOnly ? [] : await requiredSuites(tree.cwd)
       const files: [string, string][] = []
-      task.baseline = { fingerprint: await projectFingerprint(tree.cwd, task.auditLog, undefined, files), files, capturedAt: Date.now() }
+      const fingerprint = await projectFingerprint(tree.cwd, task.auditLog, undefined, files)
+      if (task.deliveryRecovery && task.baseline?.fingerprint !== fingerprint) throw new Error('Source changed during delivery recovery')
+      task.baseline = { fingerprint, files, capturedAt: Date.now() }
     }
     if (stopped()) return
     const { agent } = await ctx.get('sessionController').resolveAgent(sessionId)

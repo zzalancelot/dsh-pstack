@@ -1,3 +1,4 @@
+import { interrupted, recoveryChecks } from './worker-delivery.mjs'
 import { discussing } from './requirements.mjs'
 import { stageUsage, stopReason, beforeFirstEdit } from './stage-limits.mjs'
 import { attachWorkerSession } from './session-links.mjs'
@@ -487,6 +488,20 @@ export function createTaskLifecycle({ stageLimits, controller, workspaceRegistry
           task.verdict = 'BLOCKED'
           delete task.progress
           throw new Error('Delivery rejected: ' + task.reportError)
+        }
+        if (child && task.goalId && !task.report && !task.deliveryRecovery && task.checks?.length &&
+            (task.role === 'acceptance' || (task.parallelId && task.parentReadOnly)) &&
+            !writing(task) && !stopReason(stageUsage(taskEvents(child, task)), task, stageLimits ?? {}) &&
+            interrupted(taskEvents(child, task))) {
+          const recovery = recoveryChecks(task, await projectFingerprint(tree.cwd, task.auditLog, task.writeScopes))
+          if (recovery && !abortRequested(tree)) {
+            task.deliveryRecovery = recovery
+            record(lookup(tree, task.goalId), 'resume-delivery', { taskId: task.id, ...recovery })
+            delete task.promptRequestId
+            task.status = 'queued'
+            task.updatedAt = Date.now()
+            return
+          }
         }
         // A direct worker can also end normally after preparation with no report. Resume only a quiet,
         // development task whose event history rules out prior edits.

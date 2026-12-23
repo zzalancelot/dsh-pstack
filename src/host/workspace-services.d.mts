@@ -166,6 +166,7 @@ export interface Control {
   approvalId?: string
 }
 export interface WorkerInput {
+  issueType?: import('./workspace-domain.mjs').IssueType
   hold?: boolean
   constraints?: string[]
   acceptanceLevel?: string

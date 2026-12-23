@@ -1,3 +1,5 @@
+import { checkpointQueue, waitReason } from './workspace-dependencies.mjs'
+import { progress } from './workspace-progress.mjs'
 import { isRecord } from '../shared/contracts.mjs'
 import { parseHandoff } from './analysis-handoff.mjs'
 import type { SessionEvent, Task } from './workspace-domain.mjs'
@@ -24,14 +26,14 @@ export function parallelPlan(input: unknown) {
     return { readOnly, afterCheckpoint, outputFile, holdFile, stopOnExit, spec }
   })
   const seen = new Set<string>()
-  const holders = new Map<string, string>()
+  const checkpoint = checkpointQueue()
   return parseHandoff(options.map(o => o.spec), 'parallel').map((row, i) => {
     const { outputFile, holdFile, readOnly, afterCheckpoint, stopOnExit } = options[i]!
-    const gate = afterCheckpoint ?? (outputFile && holders.get(outputFile))
+    if (afterCheckpoint && !seen.has(afterCheckpoint)) throw new Error('Checkpoint must refer to an earlier independent task')
+    const gate = checkpoint(row.id, outputFile, !!holdFile, afterCheckpoint)
     if (gate !== undefined && (!seen.has(gate) || row.dependencies.includes(gate)))
       throw new Error('Checkpoint must refer to an earlier independent task')
     seen.add(row.id)
-    if (typeof holdFile === 'string') holders.set(holdFile, row.id)
     return { ...row, afterCheckpoint: gate, readOnly, outputFile, hold: !!holdFile, stopOnExit }
   })
 }
@@ -44,8 +46,8 @@ export function captureTransition(task: Task) {
     blockers: unfinished(task) ? [...task.blockers ?? []] : [],
     checkpoint: task.checkpoint?.at, checks: task.checks?.map(c => c.id) ?? [], lease: task.resourceLease?.leaseId }
   const prev = timeline.at(-1)
-  if (!prev || JSON.stringify(prev) !== JSON.stringify({ at: prev.at, ...state }))
-    timeline.push(JSON.parse(JSON.stringify({ at: Date.now(), ...state })))
+  if (!prev || JSON.stringify(prev) !== JSON.stringify({ seq: prev.seq, at: prev.at, ...state }))
+    timeline.push(JSON.parse(JSON.stringify({ seq: timeline.length + 1, at: Date.now(), ...state })))
 }
 
 // Measure productive steps on the host clock. A queued request, bare
@@ -83,13 +85,14 @@ export function stageKey(tasks: Task[]) {
 // Count elapsed overlap once, even for a batch of simultaneous calls in
 // one session. Scheduling intervals and verified tool steps are separate.
 export function parallelEvidence(tasks: Task[]) {
-  const edges = new Map<number, [string, number][]>()
+  const edges = new Map<number, [string, number, string][]>()
+  const sessions = new Map(tasks.map(t => [t.id, t.sessionId]))
   const jobs = tasks.map(t => {
     for (const step of t.activity ?? []) {
       if (!t.sessionId || step.end <= step.start) continue
       for (const at of [step.start, step.end]) {
         const changes = edges.get(at) ?? []
-        changes.push([t.sessionId, at === step.start ? 1 : -1])
+        changes.push([t.sessionId, at === step.start ? 1 : -1, t.id])
         edges.set(at, changes)
       }
     }
@@ -98,15 +101,30 @@ export function parallelEvidence(tasks: Task[]) {
       return !prior || v.status !== prior.status || v.paused !== prior.paused ||
         String(v.held) !== String(prior.held) || String(v.blockers) !== String(prior.blockers)
     }).map(v => [v.at, v.status, v.held, v.blockers])
-    return { id: t.id, job: t.parallelId, status: t.status, paused: t.paused, events,
+    return { id: t.id, job: t.parallelId, goal: t.goalId, revision: t.revision, seq: t.timeline?.at(-1)?.seq, wait: waitReason(t), cancellation: t.cancellationSnapshot, status: t.status, paused: t.paused, events,
       firstWork: t.activity?.[0]?.start, lastWork: t.activity?.at(-1)?.end,
       checks: t.checks?.map(c => [c.suite, c.passed, c.exitCode]) }
   })
   const active = new Map<string, number>()
+  const working = new Map<string, number>()
+  const pairs = new Map<string, { tasks: string[], overlapMs: number }>()
   let last = 0, overlapMs = 0, peak = 0
   for (const [at, changes] of [...edges].sort(([a], [b]) => a - b)) {
-    if (active.size > 1) overlapMs += at - last
-    for (const [session, delta] of changes) {
+    if (active.size > 1) {
+      overlapMs += at - last
+      const ids = [...working.keys()].sort()
+      for (const [index, a] of ids.entries()) for (const b of ids.slice(index + 1)) {
+        if (sessions.get(a) === sessions.get(b)) continue
+        const key = a + '/' + b
+        const pair = pairs.get(key) ?? { tasks: [a, b], overlapMs: 0 }
+        pair.overlapMs += at - last
+        pairs.set(key, pair)
+      }
+    }
+    for (const [session, delta, id] of changes) {
+      const calls = (working.get(id) ?? 0) + delta
+      if (calls) working.set(id, calls)
+      else working.delete(id)
       const count = (active.get(session) ?? 0) + delta
       if (count) active.set(session, count)
       else active.delete(session)
@@ -114,7 +132,7 @@ export function parallelEvidence(tasks: Task[]) {
     peak = Math.max(peak, active.size)
     last = at
   }
-  return { jobs, peak, overlapMs, slots: slotEvidence(tasks) }
+  return { jobs, pairs: [...pairs.values()], monitor: progress(tasks), activityKnown: edges.size > 0, peak, overlapMs, slots: slotEvidence(tasks) }
 }
 
 // A worker may park and return several times. Group simultaneous changes

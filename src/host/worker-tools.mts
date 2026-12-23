@@ -1,0 +1,56 @@
+import { issueTypes } from './workspace-repair.mjs'
+import { clarificationSchema } from './requirements.mjs'
+import { registerPublicTool } from './tool-surface.mjs'
+import { checkNotice, suiteNames } from './workspace-checks.mjs'
+import { acceptanceLevels, workerRoutes } from './workspace-goals.mjs'
+import { resourcePoolsSchema } from './workspace-resources.mjs'
+import type { FullOptions, TaskExecution, WorkerInput } from './workspace-services.mjs'
+import { isAgent } from './workspace-state.mjs'
+
+type Handler = (args: WorkerInput, exec: TaskExecution) => Promise<unknown>
+type WorkerTools = Pick<FullOptions, 'tools' | 'assignment'> & {
+  worker: Handler
+  clarify: Handler
+  selectWorkflow: Handler
+}
+
+const text = { type: 'string', minLength: 1 }
+const strings = { type: 'array', items: text }
+
+export function registerWorkerTools({ tools, assignment, worker, clarify, selectWorkflow }: WorkerTools) {
+  if (typeof tools()?.register !== 'function') return
+  const register = (name: string, description: string, properties: object, required: string[], execute: Handler, schema = {}) => registerPublicTool(tools(), {
+    name, description, parameters: { type: 'object', additionalProperties: false, properties, required, ...schema },
+    output: { schema: { type: 'object', additionalProperties: true }, render: (_args: unknown, value: unknown) => [{ type: 'text', text: JSON.stringify(name === 'pstack_check' ? checkNotice(value) : value) }] },
+    execute,
+  }, agent => {
+    const job = isAgent(agent) && assignment(agent.session)
+    if (!job || !job.goalId) return false
+    if (job.routing) return name === 'pstack_route'
+    return name !== 'pstack_route' && (name === 'pstack_clarify') === !!job.clarifying
+  })
+  register('pstack_route', 'Optional. For self-contained requests reply directly without tools. Route by the final deliverable, even when the first step is reading. Choose research only for read-only file questions, calculations and static reports. Only explore for temporary reads if unsure, then choose a workflow. Use assessment for project analysis, diagnosis/test/review for executable checks. Use direct for edits, fixes and features including tests, even across files. Direct and research request file reads. Only single/parallel for separate analysis then implementation. For loopback websites use test and pstack_check runtime with curl. discussion/product for clarification, plan for plan only. Omit optional fields including acceptanceLevel unless explicitly requested.',
+    { action: { type: 'string', enum: ['explore', ...workerRoutes] },
+      criteria: strings, constraints: strings, acceptanceLevel: { type: 'string', enum: acceptanceLevels },
+      requiredCapabilities: { type: 'array', items: { type: 'string', enum: ['isolatedShell','remoteInventory'] } } },
+    ['action'], selectWorkflow)
+  register('pstack_clarify', 'Use context for project references, ask for missing decisions, confirm for prototype or implementation, deliver for advice only. Only context continues the turn.',
+    clarificationSchema, ['action'], clarify)
+  register('pstack_work', 'checkpoint: save unfinished work with evidence and stop. hold=true retains granted files until resume, release or cancel. register: short plan + relative writeScopes before edits. Loads granted write tools. Never register in acceptance. capabilities: request a group via capability. skills: ask parent by capability, follow within permissions. permission: isolatedShell in ask mode only. Stop after permission, question or upgrade. context: policy and log. details: task or delivery by taskId. evidence: query=reads, or replay evidenceId with offset or line. Recheck changed files. page: copy returned pageId and offset. Research inventory: query after inventory check. report: verdict, nonempty evidence string, coverage {C1:["proof"]}. ISSUES needs owner taskId. supplement: draftId after reads. remap: draftId + coverage.',
+    { action: { type: 'string', enum: ['checkpoint','register','upgrade','question','conflict','report','details','context','skills','capabilities','page','inventory','evidence','remap','supplement','permission'] },
+      issueType: { type: 'string', enum: issueTypes, description: 'Acceptance ISSUES only. Classify who can resolve it.' },
+      hold: { type: 'boolean' }, query: { type: 'string', enum: ['top','tests','fixtures','helpers','files','extensions','reads','namedTests'] }, scope: text, summaryOnly: { type: 'boolean' },
+      draftId: text, evidenceId: text, line: { type: 'integer', minimum: 1 }, pageId: text, offset: { type: 'integer', minimum: 0 },
+      capability: { ...text, maxLength: 160, description: 'Short capability, category or exact skill name' }, plan: text, writeScopes: strings,
+      dependencies: strings, readFiles: strings, interfaces: strings, resourcePools: resourcePoolsSchema,
+      question: text, choices: strings, verdict: { type: 'string', enum: ['PASS','ISSUES','BLOCKED','PARTIAL'] },
+      stages: { type: 'array', minItems: 1, maxItems: 24, description: 'Optional. Omit for single results. All PASS or PARTIAL. Each PASS or ISSUES requires a pstack_check result id. Include blocked reasons.',
+        items: { type: 'object', additionalProperties: false, required: ['name','verdict','evidence'],
+          properties: { name: text, verdict: { type: 'string', enum: ['PASS','ISSUES','BLOCKED'] }, checkId: text, evidenceIds: strings, evidence: text } } },
+      evidence: text, coverage: { anyOf: [strings, { type: 'object', additionalProperties: {
+        anyOf: [text, { type: 'array', items: { anyOf: [text, { type: 'integer', minimum: 1 }] } }] } }] }, taskId: text },
+    ['action'], worker)
+  register('pstack_check', 'Development: use read/glob for discovery, register before edits, then named suites WITHOUT script. Only for read-only file research: exactly {"suite":"inventory"} counts files, lib extensions and tests. Verify content separately. No deployment. artifact + packagePath + target checks manifest against HEAD. Otherwise use named suites or inspect/artifact/build/runtime/custom + script. Isolated bash -eu -o pipefail, 120s, no external network. runtime/build allow loopback. build starts in a disposable source copy with private Gradle home. Read-only sessions cannot write, including temp files. Otherwise write only in $PSTACK_TASK_TMP. Use explicit assertions. Host authorization applies.',
+    { suite: { type: 'string', enum: [...suiteNames, 'inventory'] }, packagePath: { ...text, description: 'artifact only' }, target: { ...text, description: 'artifact only' }, reuse: { type: 'boolean', description: 'Reuse a passing named suite on unchanged inputs in this read-only worker plan only' }, script: { ...text, maxLength: 8192, description: 'Only for inspect, artifact, build, runtime or custom. Omit for named suites such as node.' } }, ['suite'], (args, exec) => worker({ action: 'check', packagePath: args.packagePath, target: args.target, suite: args.suite, script: args.script, reuse: args.reuse }, exec),
+    { if: { properties: { suite: { const: 'inventory' } } }, then: { maxProperties: 1 } })
+}

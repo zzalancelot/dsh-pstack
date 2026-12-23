@@ -25,6 +25,32 @@ DSH 按 `cordis.patch.yml` 和 `dsh-plugin.json` 加载插件。根入口 `index
 
 表内宿主文件省略 `src/host/`。静态检查遍历实际导入和再导出，禁止跨前后端依赖与运行时循环。仅类型依赖在编译时擦除。宿主与客户端通过[通信契约](CONTRACTS.md)交互，客户端的显示状态不参与授权。
 
+## Full 多人并行开发分工
+
+按要改变的行为分配文件。下表中的模块均在 `src/host/`，扩展名为 `.mts`。只改一项职责时，通常只需修改对应行的模块。
+
+| 要改的行为 | 首选模块 | 与其他任务的边界 |
+| --- | --- | --- |
+| 父会话识别本轮意图、限定可见工具 | coordinator-intake、coordinator-phases | 前者定义阶段策略，后者管理会话状态、预览和清理。可见性不授予执行权限 |
+| Worker 工具名称、参数和提示 | worker-tools | 负责注册和分发。改变参数时同步核对 workspace-services.d.mts 中的 WorkerInput |
+| 识别工作区能力、定位远程产物 | worker-discovery | 只做探测。实际 Shell 授权和沙箱可用性由执行路径复核 |
+| 执行检查、缓存、保存证据 | worker-checks、workspace-checks | 前者负责每次检查的生命周期，后者负责套件和沙箱。锁内登记，锁外执行，回写时重新核对任务和检查编号 |
+| 写入范围、精确文件和安全路径 | workspace-scopes | 声明时规范化路径，使用时再次检查文件系统。资源授予和排队归 workspace-resources、workspace-scheduler |
+| 保存状态、校验磁盘数据 | workspace-store | 只负责格式和临时文件写入、替换。锁、恢复、切换模式前的复核归 workspace-tasks |
+
+跨模块修改时，先明确输入、输出和失败时的状态，再分配实现。`workspace-tasks` 和 `workspace-full` 是共享入口，涉及同一入口的接线由一位集成人统一处理。并行开发时各自修改源码，集成时统一生成 `lib/`，避免多个构建覆盖彼此的产物。
+
+可用 `npm run typecheck` 和 `npm run lint` 检查类型和依赖方向。运行宿主测试前先执行 `npm run build`，再用 `node --test scripts/workspace-tasks.test.mjs` 检查任务流程。涉及工具说明或可见性时，另用 `node scripts/measure-prompts.mjs` 核对提示开销。
+
+## Full 并发诊断、修复和补交
+
+| 入口 | 输入与输出 | 权限边界 |
+|---|---|---|
+| parallel-work、workspace-dependencies | 解析检查点与 FIFO 队列。hostEvents.pairs 给出不同会话间实际工具活动重叠的任务对及毫秒数，同一会话的重叠工具只计一次 | 无时间记录时不能从占槽推断执行重叠。历史仍按原任务记录保留 |
+| workspace-progress | 任务中心的并行 Goal 提供 monitor 状态、等待原因与 blockers。仅检查当前修订，外部阻塞者可能属于其他协调者 | 无轮询。静默本身不触发抢锁、恢复、取消或模型请求 |
+| workspace-repair | 验收 ISSUES 可附 issueType。implementation 走修复校验，state、resource、approval、evidence 分别指向协调、调度、审批、复核。拒派时记录 repairBlock | 分类只收紧自动修复。跨 Goal、旧版本或未完成的 taskId 均不能作为修复负责人 |
+| worker-delivery | deliveryRecovery 记录当前检查编号与待补套件。父会话用宿主汇总请求 ID 匹配未完成的回复 | 不从部分文本推断通过。保留阶段预算、原有只读限制、最终指纹校验及独立验收 |
+
 ## Full 如何把追问交回原 Worker
 
 每轮新派单有自己的 Goal 和 Task。Session 保存对话，可以先后承接多个 Task。父会话只需识别关联的 Goal，无须选择 Session ID 或决定执行方案。
