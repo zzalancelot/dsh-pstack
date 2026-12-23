@@ -1,3 +1,5 @@
+import { Board } from './board'
+import type { BoardPost } from '../shared/board.mjs'
 import { fetchBody, responseBody, optionalStrings, strings } from './http'
 import { isRecord } from '../shared/contracts.mjs'
 import { runCount } from './ledger'
@@ -44,6 +46,9 @@ interface Approval {
   answer?: string
 }
 interface Task {
+  job?: string
+  model?: string
+  boardWait?: {from: string[]}
   id: string
   title: string
   mode?: string
@@ -72,7 +77,7 @@ interface Task {
   writeScopes: string[]
   dependencies?: string[]
   blockers?: string[]
-  checks?: { suite: string; passed: boolean }[]
+  checks?: { id?: string; output?: string; suite: string; passed: boolean }[]
   tokens?: number
   stageUsage?: {
     rounds: number
@@ -91,7 +96,10 @@ interface Task {
   result?: unknown
   verificationId?: string
 }
-interface Goal {
+export interface Goal {
+  parallel?: boolean
+  routes?: string[]
+  board?: BoardPost[]
   advisory?: boolean
   answered?: boolean
   id: string
@@ -157,6 +165,11 @@ function isGoal(goal: unknown): goal is Goal {
   if (
     !isRecord(goal) ||
     typeof goal.id !== 'string' ||
+    (goal.routes !== undefined && !strings(goal.routes)) ||
+    (goal.board !== undefined && (!Array.isArray(goal.board) || !goal.board.every(p =>
+      isRecord(p) && strings(p.to) && typeof p.message === 'string' && typeof p.from === 'string' &&
+      typeof p.kind === 'string' && optionalStrings(p,['checkId']) && Number.isSafeInteger(p.seq) &&
+      Number.isSafeInteger(p.at) && Number.isSafeInteger(p.revision)))) ||
     !Number.isSafeInteger(goal.revision) ||
     typeof goal.title !== 'string' ||
     typeof goal.status !== 'string' ||
@@ -199,7 +212,9 @@ function isGoal(goal: unknown): goal is Goal {
         typeof task.status === 'string' &&
         strings(task.writeScopes) &&
         typeof task.title === 'string' &&
+        (task.boardWait === undefined || (isRecord(task.boardWait) && strings(task.boardWait.from))) &&
         optionalStrings(task, [
+          'job', 'model',
           'mode',
           'sessionId',
           'phase',
@@ -240,7 +255,7 @@ function isGoal(goal: unknown): goal is Goal {
           (Array.isArray(task.checks) &&
             task.checks.every(
               (check: unknown) =>
-                isRecord(check) && typeof check.suite === 'string' && typeof check.passed === 'boolean',
+                isRecord(check) && optionalStrings(check,['id','output']) && typeof check.suite === 'string' && typeof check.passed === 'boolean',
             ))) &&
         (task.report == null ||
           (isRecord(task.report) &&
@@ -686,6 +701,7 @@ export function TaskCenter({ session }: { session: string }) {
             </div>
           ),
           ...g.approvals.filter((a) => a.status === 'pending').map((a) => question(g, a)),
+          g.parallel && <Board key={session + g.id + g.revision} goal={g} busy={busy} act={(action,fields)=>act(g,action,fields)} />,
           ...turns(g),
           h(
             'details',

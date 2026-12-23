@@ -2852,6 +2852,36 @@ var pstack = (() => {
     ));
   }
 
+  // src/client/board.tsx
+  function Board({ goal, busy, act }) {
+    const [member, setMember] = React.useState("");
+    const [prompt, setPrompt] = React.useState("");
+    const [readOnly, setReadOnly] = React.useState(true);
+    const [filter, setFilter] = React.useState("");
+    const [evidence, setEvidence] = React.useState("");
+    const members = goal.tasks.filter((t) => t.job);
+    const name = (id) => members.find((t) => t.id === id)?.job ?? id;
+    const posts = (goal.board ?? []).filter((p) => !filter || p.from === filter || p.to.includes(filter));
+    const checks = members.flatMap((t) => (t.checks ?? []).map((c) => ({ ...c, task: t.id })));
+    const editable = !busy && !goal.approvals.some((a) => a.status === "pending") && ["developing", "paused", "dispatched", "blocked"].includes(goal.status);
+    const selected = checks.find((c) => c.task + "/" + c.id === evidence);
+    return /* @__PURE__ */ React.createElement("div", { style: { overflowWrap: "anywhere" } }, /* @__PURE__ */ React.createElement("details", null, /* @__PURE__ */ React.createElement("summary", null, "成员与交接"), members.filter((t) => t.revision === goal.revision && !t.retriedBy).map((t) => {
+      const fields = { taskId: t.id };
+      const waiting = t.boardWait?.from ?? t.blockers ?? [];
+      return /* @__PURE__ */ React.createElement("div", { key: t.id, style: { marginBlock: 8 } }, /* @__PURE__ */ React.createElement("b", null, t.job), " · ", t.paused ? "已暂停" : t.status, " · ", t.model ?? "模型待确认", waiting.length > 0 && /* @__PURE__ */ React.createElement("div", null, "等待 ", waiting.map(name).join("、")), /* @__PURE__ */ React.createElement("div", null, t.error || t.progress || t.checkpoint?.evidence || t.title), editable && t.paused && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(
+        "select",
+        {
+          "aria-label": "切换模型 " + t.job,
+          value: "",
+          disabled: !goal.routes?.length,
+          onChange: (e) => act("switch-model", { ...fields, model: e.target.value })
+        },
+        /* @__PURE__ */ React.createElement("option", { value: "", disabled: true }, goal.routes?.length ? "切换模型" : "无可切换模型"),
+        goal.routes?.map((r) => /* @__PURE__ */ React.createElement("option", { key: r, value: r }, r))
+      ), /* @__PURE__ */ React.createElement("button", { type: "button", onClick: () => act("replace-member", fields) }, "新会话交接并重派依赖")));
+    }), editable && /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("input", { "aria-label": "成员名", placeholder: "成员名", maxLength: 40, value: member, onChange: (e) => setMember(e.target.value) }), /* @__PURE__ */ React.createElement("textarea", { "aria-label": "分工", placeholder: "分工与验收要求", maxLength: 2e3, value: prompt, onChange: (e) => setPrompt(e.target.value) }), /* @__PURE__ */ React.createElement("label", null, /* @__PURE__ */ React.createElement("input", { type: "checkbox", checked: readOnly, onChange: (e) => setReadOnly(e.target.checked) }), "只读"), /* @__PURE__ */ React.createElement("button", { type: "button", disabled: !member.trim() || !prompt.trim(), onClick: () => act("add-member", { member, prompt, readOnly }) }, "加入团队"))), /* @__PURE__ */ React.createElement("details", null, /* @__PURE__ */ React.createElement("summary", null, "消息与证据 · ", posts.length, " 条消息 · ", checks.length, " 次检查"), /* @__PURE__ */ React.createElement("select", { "aria-label": "按收发成员筛选", value: filter, onChange: (e) => setFilter(e.target.value) }, /* @__PURE__ */ React.createElement("option", { value: "" }, "全部成员"), members.map((t) => /* @__PURE__ */ React.createElement("option", { key: t.id, value: t.id }, t.job, " · ", t.id))), posts.map((p) => /* @__PURE__ */ React.createElement("p", { key: p.seq }, "R", p.revision, " #", p.seq, " ", name(p.from), " → ", p.to.map(name).join("、"), " · ", p.kind, " ", p.message, p.checkId && /* @__PURE__ */ React.createElement("button", { type: "button", onClick: () => setEvidence(p.from + "/" + p.checkId) }, p.checkId))), checks.map((c) => /* @__PURE__ */ React.createElement("button", { type: "button", key: c.task + "/" + c.id, onClick: () => setEvidence(c.task + "/" + c.id) }, name(c.task), " · ", c.id, " · ", c.suite, " · ", c.passed ? "通过" : "失败")), selected && /* @__PURE__ */ React.createElement("pre", { style: { whiteSpace: "pre-wrap" } }, selected.id, " ", selected.output)));
+  }
+
   // src/client/tasks.tsx
   var resultRequest = /^[^/]+\/G-\d+\/\d+\/(?:(?:verified|failed)\/task-\d+(?:,task-\d+)*|stage\/task-\d+-[a-z]+-\d+(?:,task-\d+-[a-z]+-\d+)*)$/;
   var resultNoticeNode = {
@@ -2893,14 +2923,16 @@ var pstack = (() => {
     ]);
   }
   function isGoal(goal) {
-    if (!isRecord(goal) || typeof goal.id !== "string" || !Number.isSafeInteger(goal.revision) || typeof goal.title !== "string" || typeof goal.status !== "string" || !optionalStrings(goal, ["sessionId", "original", "acceptanceLevel", "productVerdict"]) || goal.acceptanceLevel !== void 0 && goal.acceptanceLevel !== "L0" && goal.acceptanceLevel !== "L1" && goal.acceptanceLevel !== "L2" && goal.acceptanceLevel !== "L3" || !optionalCounts(goal, ["createdAt", "updatedAt"]) || goal.l1Failure !== void 0 && !validFailure(goal.l1Failure) || goal.usage !== void 0 && !validUsage(goal.usage) || !strings(goal.criteria))
+    if (!isRecord(goal) || typeof goal.id !== "string" || goal.routes !== void 0 && !strings(goal.routes) || goal.board !== void 0 && (!Array.isArray(goal.board) || !goal.board.every((p) => isRecord(p) && strings(p.to) && typeof p.message === "string" && typeof p.from === "string" && typeof p.kind === "string" && optionalStrings(p, ["checkId"]) && Number.isSafeInteger(p.seq) && Number.isSafeInteger(p.at) && Number.isSafeInteger(p.revision))) || !Number.isSafeInteger(goal.revision) || typeof goal.title !== "string" || typeof goal.status !== "string" || !optionalStrings(goal, ["sessionId", "original", "acceptanceLevel", "productVerdict"]) || goal.acceptanceLevel !== void 0 && goal.acceptanceLevel !== "L0" && goal.acceptanceLevel !== "L1" && goal.acceptanceLevel !== "L2" && goal.acceptanceLevel !== "L3" || !optionalCounts(goal, ["createdAt", "updatedAt"]) || goal.l1Failure !== void 0 && !validFailure(goal.l1Failure) || goal.usage !== void 0 && !validUsage(goal.usage) || !strings(goal.criteria))
       return false;
     if (!Array.isArray(goal.approvals) || !goal.approvals.every(
       (approval) => isRecord(approval) && typeof approval.id === "string" && typeof approval.question === "string" && typeof approval.status === "string" && typeof approval.kind === "string" && optionalStrings(approval, ["answer"]) && (approval.dismissed === void 0 || typeof approval.dismissed === "boolean") && (approval.authority === void 0 || approval.authority === "user" || approval.authority === "parent") && strings(approval.taskIds)
     ))
       return false;
     return Array.isArray(goal.tasks) && goal.tasks.every(
-      (task) => isRecord(task) && typeof task.id === "string" && typeof task.status === "string" && strings(task.writeScopes) && typeof task.title === "string" && optionalStrings(task, [
+      (task) => isRecord(task) && typeof task.id === "string" && typeof task.status === "string" && strings(task.writeScopes) && typeof task.title === "string" && (task.boardWait === void 0 || isRecord(task.boardWait) && strings(task.boardWait.from)) && optionalStrings(task, [
+        "job",
+        "model",
         "mode",
         "sessionId",
         "phase",
@@ -2914,7 +2946,7 @@ var pstack = (() => {
       ]) && optionalCounts(task, ["revision", "tokens", "priorRounds", "roundLimit"]) && (task.paused === void 0 || typeof task.paused === "boolean") && (task.held === void 0 || strings(task.held)) && (task.checkpoint === void 0 || isRecord(task.checkpoint) && typeof task.checkpoint.evidence === "string" && typeof task.checkpoint.hold === "boolean" && Number.isFinite(task.checkpoint.at)) && (task.stageUsage === void 0 || validStageUsage(task.stageUsage)) && (task.recovery === void 0 || isRecord(task.recovery) && Number.isSafeInteger(task.recovery.remaining)) && (task.remoteDiscovery === void 0 || isRecord(task.remoteDiscovery) && typeof task.remoteDiscovery.status === "string" && ["discovered", "workspaces", "unavailable", "no-online-host", "workspace-lookup-failed"].includes(
         task.remoteDiscovery.status
       )) && (task.taskType === void 0 || typeof task.taskType === "string" && ["development", "test", "review", "research", "diagnosis"].includes(task.taskType)) && (task.dependencies == null || strings(task.dependencies)) && (task.blockers == null || strings(task.blockers)) && (task.capabilities == null || isRecord(task.capabilities) && typeof task.capabilities.isolatedShell === "boolean" && (task.capabilities.remoteInventory === void 0 || typeof task.capabilities.remoteInventory === "boolean") && (task.capabilities.manifests == null || strings(task.capabilities.manifests))) && (task.checks == null || Array.isArray(task.checks) && task.checks.every(
-        (check) => isRecord(check) && typeof check.suite === "string" && typeof check.passed === "boolean"
+        (check) => isRecord(check) && optionalStrings(check, ["id", "output"]) && typeof check.suite === "string" && typeof check.passed === "boolean"
       )) && (task.report == null || isRecord(task.report) && (task.report.stages == null || Array.isArray(task.report.stages) && task.report.stages.every(
         (stage) => isRecord(stage) && (stage.verdict === "PASS" || stage.verdict === "ISSUES" || stage.verdict === "BLOCKED") && typeof stage.name === "string" && typeof stage.evidence === "string"
       )))
@@ -3164,6 +3196,7 @@ var pstack = (() => {
           /* @__PURE__ */ React.createElement("strong", null, g.id + " · " + g.title + " · " + (g.acceptanceLevel && !g.advisory ? { L0: "L0 自然交付", L1: "L1 自检与程序校验", L2: "L2 重点验收", L3: "L3 严格验收" }[g.acceptanceLevel] + " · " : "") + (g.answered && g.status === "verified" ? "工作会话已回答" : g.advisory && g.status === "verified" ? "方案已交付" : g.status === "verified" && g.productVerdict === "PARTIAL" ? "报告已验收 · 部分完成" : g.status === "verified" && g.productVerdict === "ISSUES" ? "报告已验收 · 发现问题" : goalLabels[g.status] || g.status)),
           g.sessionId && /* @__PURE__ */ React.createElement("div", { style: S.muted, title: g.sessionId }, workspace?.openSession ? button("打开会话", () => g.sessionId && workspace?.openSession(g.sessionId)) : g.sessionId),
           ...g.approvals.filter((a) => a.status === "pending").map((a) => question(g, a)),
+          g.parallel && /* @__PURE__ */ React.createElement(Board, { key: session + g.id + g.revision, goal: g, busy, act: (action, fields) => act(g, action, fields) }),
           ...turns(g),
           h(
             "details",

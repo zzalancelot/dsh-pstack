@@ -848,6 +848,8 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
       }
       const tree = trees.get(job.coordinatorSessionId)
       const task = tree?.data.tasks.find(t => t.id === job.taskId && t.sessionId === payload.agent.session.id)
+      const selected = payload.modelSelection ?? payload.agent.model?.current?.()
+      if (task && selected?.provider && selected.model) task.model = selected.provider + '/' + selected.model
       let correction: string | undefined
       if (tree && task && settings.stageLimits && RUNNING.has(task.status)) {
         const usage = stageUsage(taskEvents(payload.agent.session, task))
