@@ -1,3 +1,4 @@
+import { boardBrief } from './workspace-board.mjs'
 import { parallelEvidence } from './parallel-work.mjs'
 import { discussing, nextDecision, requirementsProtocol, productProtocol } from './requirements.mjs'
 import { analystProtocol } from './analysis-handoff.mjs'
@@ -180,6 +181,7 @@ export function goalBrief(tree: Tree, task: Task, environment?: {protocol?: stri
   if (task.deliveryRecovery) info.recovery = task.deliveryRecovery
   if (task.continuation) info.continuation = 'Resume now. Re-read inputs. This supersedes the original stop: ' + task.continuation
   if (task.parallelId) {
+    info.board = boardBrief(goal, tree.data.tasks, task)
     info.job = task.parallelId
     // Pass only historical digest claims, never raw worker text or session data.
     if (/指纹|哈希|摘要值|sha-?256|fingerprint|checksum|hash/i.test(task.prompt)) {

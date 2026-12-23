@@ -1,3 +1,4 @@
+import { unreadNotice } from './workspace-board.mjs'
 import { scopes, preemptiveFiles, mergedResourcePools } from './workspace-scopes.mjs'
 import { isWorkspace, prepare, persist } from './workspace-store.mjs'
 import { createWorkerAssignments } from './worker-assignment.mjs'
@@ -894,6 +895,13 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
         }
       }
       const decision = await optimizer.preStep(payload, async () => full.filterSkills(payload.agent, await next()), task)
+      if (decision.kind === 'enter' && task?.parallelId) {
+        const goal = tree?.data.goals?.find(g => g.id === task.goalId && g.revision === task.revision)
+        const unread = goal && unreadNotice(goal, task)
+        if (unread) decision.messages = [...decision.messages, { id: randomUUID(), role: 'user',
+          source: { kind: 'pstack-audit', form: 'notice', summary: '协作消息' },
+          content: [{ type: 'text', text: unread }] }]
+      }
       if (decision.kind === 'enter' && correction) {
         decision.messages = [...decision.messages, { id: randomUUID(), role: 'user',
           source: { kind: 'pstack-audit', form: 'notice', summary: '工具调用修正' },

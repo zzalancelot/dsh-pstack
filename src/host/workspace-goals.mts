@@ -1,3 +1,4 @@
+import { waitingForPost, reviewPost } from './workspace-board.mjs'
 import { repairDecision } from './workspace-repair.mjs'
 import { parallelPlan } from "./parallel-work.mjs"
 import { applyInterview, discussing, initialRequirements, needsConfirmation } from './requirements.mjs'
@@ -517,7 +518,7 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
       }
     }
     for (const t of group) {
-      if (t.approvalId || t.paused || t.afterCheckpoint) continue
+      if (t.approvalId || t.paused || t.afterCheckpoint || waitingForPost(goal, group, t)) continue
       if (t.role === 'acceptance' && ['queued','parked'].includes(t.status)) {
         delete t.park
         reserveAcceptance(tree, t, cwdPeers)
@@ -582,6 +583,7 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
       if ('block' in decision) {
         if (goal.repairBlock?.review !== last.id) record(goal, 'repair-blocked', decision.block)
         goal.repairBlock = decision.block
+        reviewPost(goal, last, owner)
         stage(goal, 'failed')
         continue
       }
@@ -592,6 +594,7 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
         stage(goal, 'failed')
         continue
       }
+      reviewPost(goal, last, owner)
       goal.repairs++
       const fix = newTask(tree.data, goal, { title: '修复 ' + owner.title,
         prompt: JSON.stringify({ original: owner.prompt, defect: last.report.evidence }), criteria: owner.criteria, taskType: owner.taskType, requiredCapabilities: owner.requiredCapabilities }, 'repair', available)

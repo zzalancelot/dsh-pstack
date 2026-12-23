@@ -8,7 +8,7 @@ export type GoalStatus = 'dispatched' | 'approval' | 'developing' | 'acceptance'
 export type Role = 'analyst' | 'worker' | 'acceptance' | 'repair'
 export type TaskType = 'development' | 'research' | 'diagnosis' | 'test' | 'review'
 export type Level = 'L1' | 'L2' | 'L3'
-export type WaitReason = 'approval' | 'resources'
+export type WaitReason = 'message' | 'approval' | 'resources'
 
 export interface Stage {
   evidenceIds?: string[]
@@ -116,6 +116,8 @@ export interface Task extends ResourceAssignment {
   park?: WaitReason
   pauseRequested?: boolean
   continuation?: string
+  boardCursor?: number
+  boardWait?: { revision: number, from: string[] }
   parallelId?: string
   delivery?: 'complete' | 'hold' | 'fail'
   outputFile?: string
@@ -217,6 +219,7 @@ export interface Approval {
   at: number
 }
 export interface Goal {
+  board?: import('../shared/board.mjs').BoardPost[]
   repairBlock?: { review: string, owner: string, route: string, reason: string }
   analysis?: { mode: 'single' | 'parallel', requiredCapabilities: string[] }
   id: string

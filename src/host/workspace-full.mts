@@ -1,3 +1,4 @@
+import { boardAction } from './workspace-board.mjs'
 import { progress } from './workspace-progress.mjs'
 import { summaryInterrupted } from './worker-delivery.mjs'
 import { issueTypes } from './workspace-repair.mjs'
@@ -375,6 +376,26 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
         throw new Error('Only one PARTIAL or BLOCKED report allowed')
       return t
     }
+    if (['post','inbox','wait-message'].includes(args.action)) return locked(id, async () => {
+      const tree = await open(id), task = active(tree), goal = lookup(tree, task.goalId)
+      const before = { board: goal.board, cursor: task.boardCursor, blockers: task.blockers }
+      const receipt = boardAction(goal, tree.data.tasks, task, args)
+      try { await save(tree) }
+      catch (error) {
+        if (before.board) goal.board = before.board
+        else delete goal.board
+        if (before.cursor !== undefined) task.boardCursor = before.cursor
+        else delete task.boardCursor
+        if (before.blockers) task.blockers = before.blockers
+        else delete task.blockers
+        delete task.boardWait
+        delete task.park
+        throw error
+      }
+      if (receipt.parked) exec.concludeTurn?.()
+      if (receipt.parked || receipt.seq) wake(id)
+      return clone(receipt)
+    })
     if (args.action === 'evidence') {
       const tree = await open(id), task = active(tree)
       const source = args.taskId && args.taskId !== task.id

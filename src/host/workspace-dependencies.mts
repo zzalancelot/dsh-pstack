@@ -21,6 +21,7 @@ export function checkpointQueue() {
 export function waitReason(t: Task) {
   if (t.paused) return 'paused'
   if (t.approvalId) return 'approval'
+  if (t.boardWait) return 'message'
   if (t.afterCheckpoint) return 'checkpoint'
   if (t.status === 'queued') return 'queue'
   if (t.status !== 'parked') return

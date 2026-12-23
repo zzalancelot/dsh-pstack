@@ -166,6 +166,13 @@ export interface Control {
   approvalId?: string
 }
 export interface WorkerInput {
+  to?: string[]
+  revision?: number
+  key?: string
+  kind?: import('../shared/board.mjs').BoardPost['kind']
+  message?: string
+  checkId?: string
+  replyTo?: number
   issueType?: import('./workspace-domain.mjs').IssueType
   hold?: boolean
   constraints?: string[]

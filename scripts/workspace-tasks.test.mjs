@@ -6613,3 +6613,28 @@ test('An empty parallel checkpoint summary gets one compact redelivery without r
     assert.equal(summaries().length, 2);
     assert.equal((await f.view()).goals[0].tasks.length, 1);
 });
+test('Full board parks a member until addressed and resumes the same session once', async (t) => {
+    const f = await fullFixture(t);
+    const { tasks } = await dispatchBatch(f, ['A', 'B'].map(id => ({ id, prompt: 'Review', readOnly: true })));
+    const a = await f.started(tasks[0]), b = await f.started(tasks[1]);
+    const post = { action: 'post', revision: 1, kind: 'contract', key: 'api', to: [a.id], message: 'Use cents' };
+    await assert.rejects(f.work(b, { ...post, revision: 2 }), /stale/);
+    await assert.rejects(f.work(b, { ...post, to: ['unknown'] }), /live peer/);
+    await assert.rejects(f.work(b, { ...post, message: 'password=hidden' }), /sensitive/);
+    await f.work(a, { action: 'wait-message', revision: 1, to: [b.id] });
+    f.stop(a);
+    await f.sync();
+    assert.equal((await f.tasks.get(f.root, a.id)).status, 'parked');
+    await assert.rejects(f.work(b, { action: 'wait-message', revision: 1, to: [a.id] }), /Circular/);
+    await f.work(b, post);
+    assert.equal((await f.work(b, post)).duplicate, true);
+    await f.sync();
+    const resumed = await waitForFull(f, g => g.tasks[0].status === 'running' && g.tasks[0]);
+    assert.equal(resumed.sessionId, a.sessionId);
+    const inbox = { action: 'inbox', revision: 1 };
+    assert.equal((await f.work(a, inbox)).messages[0].message, post.message);
+    assert.deepEqual((await f.work(a, inbox)).messages, []);
+    await f.work(b, { ...post, key: 'second' });
+    assert.equal((await f.work(a, { action: 'wait-message', revision: 1, to: [b.id] })).messages[0].seq, 2);
+    assert.equal(f.calls.filter(([k, r]) => k === 'prompt' && r.sessionId === a.sessionId).length, 2);
+});

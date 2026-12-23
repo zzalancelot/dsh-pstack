@@ -1,3 +1,4 @@
+import { postKinds } from '../shared/board.mjs'
 import { issueTypes } from './workspace-repair.mjs'
 import { clarificationSchema } from './requirements.mjs'
 import { registerPublicTool } from './tool-surface.mjs'
@@ -37,7 +38,9 @@ export function registerWorkerTools({ tools, assignment, worker, clarify, select
   register('pstack_clarify', 'Use context for project references, ask for missing decisions, confirm for prototype or implementation, deliver for advice only. Only context continues the turn.',
     clarificationSchema, ['action'], clarify)
   register('pstack_work', 'checkpoint: save unfinished work with evidence and stop. hold=true retains granted files until resume, release or cancel. register: short plan + relative writeScopes before edits. Loads granted write tools. Never register in acceptance. capabilities: request a group via capability. skills: ask parent by capability, follow within permissions. permission: isolatedShell in ask mode only. Stop after permission, question or upgrade. context: policy and log. details: task or delivery by taskId. evidence: query=reads, or replay evidenceId with offset or line. Recheck changed files. page: copy returned pageId and offset. Research inventory: query after inventory check. report: verdict, nonempty evidence string, coverage {C1:["proof"]}. ISSUES needs owner taskId. supplement: draftId after reads. remap: draftId + coverage.',
-    { action: { type: 'string', enum: ['checkpoint','register','upgrade','question','conflict','report','details','context','skills','capabilities','page','inventory','evidence','remap','supplement','permission'] },
+    { action: { type: 'string', enum: ['post','inbox','wait-message','checkpoint','register','upgrade','question','conflict','report','details','context','skills','capabilities','page','inventory','evidence','remap','supplement','permission'] },
+      to: strings, revision: { type: 'integer' }, key: text, message: { ...text, maxLength: 512 },
+      kind: { type: 'string', enum: postKinds }, replyTo: { type: 'integer' }, checkId: text,
       issueType: { type: 'string', enum: issueTypes, description: 'Acceptance ISSUES only. Classify who can resolve it.' },
       hold: { type: 'boolean' }, query: { type: 'string', enum: ['top','tests','fixtures','helpers','files','extensions','reads','namedTests'] }, scope: text, summaryOnly: { type: 'boolean' },
       draftId: text, evidenceId: text, line: { type: 'integer', minimum: 1 }, pageId: text, offset: { type: 'integer', minimum: 0 },
