@@ -26,7 +26,7 @@ DSH pstack brings [Lauren Tan’s pstack workflow](NOTICE) to DeepSeek Harness. 
 In DeepSeek Harness, open **Plugins → Add plugin** and enter the npm package name and version.
 
 ```text
-ds-harness-pstack@0.83.0
+ds-harness-pstack@0.83.1
 ```
 
 Enable the plugin and restart if prompted. Configure models under **Plugins → DSH pstack**. Independent review can use a configured model, Codex CLI or Cursor CLI. See the [installation guide](docs/GUIDE.md#install) for CLI installation and updates.
@@ -137,7 +137,7 @@ Open **运行账本** beside the mode name in the conversation header to see usa
 
 ## Benchmark question bank
 
-The third-round benchmark questions used for the R17–R19 results are not stored in this repository. They are packaged and attached to the GitHub Release as [`task-benchmark-v3.zip`](https://github.com/user-attachments/files/36770104/task-benchmark-v3.zip): 110 tasks with an offline preview, per-task review copy, `cases.json`, the benchmark runner and a local shop fixture.
+The third-round benchmark questions used for the R17–R19 results are not stored in this repository. They are packaged and attached to the GitHub Release as [`task-benchmark-v3.zip`](https://github.com/zzalancelot/dsh-pstack/releases/latest/download/task-benchmark-v3.zip): 110 tasks with an offline preview, per-task review copy, `cases.json`, the benchmark runner and a local shop fixture.
 
 ## Project actions
 

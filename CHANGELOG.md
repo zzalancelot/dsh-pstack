@@ -1,8 +1,12 @@
-## v0.83.0
+## v0.83.1
 
 **Workers can run in parallel, hand off files, and pick up interrupted work.**
 
 **多个 Worker 并行开工，同一文件排队交接，中断后可以接着做。**
+
+> Re-issued as v0.83.1 with identical code. GitHub's immutable-release policy permanently retires a tag once its release is deleted, so v0.83.0 could not be restored under the same tag.
+>
+> 以 v0.83.1 重新发布，代码与 v0.83.0 完全相同。GitHub 的不可变 Release 策略会在 Release 被删除后永久停用该标签，因此 v0.83.0 无法用原标签恢复。
 
 **第三轮测试题已打包附在本版本的 GitHub Release 附件中：`task-benchmark-v3.zip`。**
 
@@ -100,9 +104,9 @@ Across 110 tasks, R19 recorded 7.6% fewer tokens than native DeepSeek and took 4
 | DeepSeek + pStack R19 | 361.6 s | `██████████████████` |
 | GPT-6.3 Astra Ultra | 393.0 s | `████████████████████` |
 
-Install / 安装：`npm install ds-harness-pstack@0.83.0`
+Install / 安装：`npm install ds-harness-pstack@0.83.1`
 
-[Full changelog](https://github.com/zzalancelot/dsh-pstack/compare/v0.82.0...v0.83.0)
+[Full changelog](https://github.com/zzalancelot/dsh-pstack/compare/v0.82.0...v0.83.1)
 
 ## v0.82.0
 

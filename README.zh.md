@@ -26,7 +26,7 @@ DSH pstack 将 [Lauren Tan 的 pstack 工作方法](NOTICE)带到 DeepSeek Harne
 在 DeepSeek Harness 中打开 **插件 → 添加插件**，输入以下 npm 包名和版本号。
 
 ```text
-ds-harness-pstack@0.83.0
+ds-harness-pstack@0.83.1
 ```
 
 安装并启用插件，按宿主提示重启。在 **插件 → DSH pstack** 中配置模型，独立评审可选已配置的模型、Codex CLI 或 Cursor CLI。命令行安装与更新方式见[安装指南](docs/GUIDE.zh.md#安装)。
@@ -137,7 +137,7 @@ sequenceDiagram
 
 ## 实测题库
 
-R17–R19 使用的第三轮测试题不存放在本仓库中，而是已打包作为附件 [`task-benchmark-v3.zip`](https://github.com/user-attachments/files/36770104/task-benchmark-v3.zip) 附在 GitHub Release 上：110 道题，包含离线预览、逐题评审稿、`cases.json`、基准运行器与本地 shop 样例。
+R17–R19 使用的第三轮测试题不存放在本仓库中，而是已打包作为附件 [`task-benchmark-v3.zip`](https://github.com/zzalancelot/dsh-pstack/releases/latest/download/task-benchmark-v3.zip) 附在 GitHub Release 上：110 道题，包含离线预览、逐题评审稿、`cases.json`、基准运行器与本地 shop 样例。
 
 ## 项目快捷动作
 
