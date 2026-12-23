@@ -26,7 +26,7 @@ DSH pstack brings [Lauren Tan’s pstack workflow](NOTICE) to DeepSeek Harness. 
 In DeepSeek Harness, open **Plugins → Add plugin** and enter the npm package name and version.
 
 ```text
-ds-harness-pstack@0.82.0
+ds-harness-pstack@0.83.0
 ```
 
 Enable the plugin and restart if prompted. Configure models under **Plugins → DSH pstack**. Independent review can use a configured model, Codex CLI or Cursor CLI. See the [installation guide](docs/GUIDE.md#install) for CLI installation and updates.

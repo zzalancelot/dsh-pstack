@@ -16,7 +16,7 @@
 
 ## 重构与维护 / Refactoring
 
-- [pstackFull 多智能体协作实施计划](FULL-SWARM-PLAN.zh.md)（A、B 离线回归）
+- [pstackFull 多智能体协作实施计划](https://github.com/zzalancelot/dsh-pstack/blob/main/docs/FULL-SWARM-PLAN.zh.md)（A、B 离线回归）
 
 - [验收报告](REFACTORING-REPORT.md) · [阶段记录](REFACTORING-PLAN.md) · [安装与回退](MIGRATION.md)
 - [架构](ARCHITECTURE.md) · [状态和恢复](STATE-MACHINES.md) · [接口与事件](CONTRACTS.md)

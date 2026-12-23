@@ -1,3 +1,101 @@
+## v0.83.0
+
+**Workers can run in parallel, hand off files, and pick up interrupted work.**
+
+**多个 Worker 并行开工，同一文件排队交接，中断后可以接着做。**
+
+### Parallel dispatch and file handoffs / 并行派单与文件交接
+
+In Full mode, ask pStack to fix a bug, update the docs, and audit the changes in parallel. The parent can dispatch a batch with explicit dependencies. A worker can save a checkpoint and free its execution slot while keeping write access to a file. When it releases the file, the next writer in line can take over. Explicitly paused tasks still need a resume command.
+
+在 Full 模式下，你可以让 pStack 同时修复缺陷、更新文档、核查改动。父会话可以批量派单，指定哪些任务需要等待前置任务成功。Worker 保存检查点后可以让出执行槽，同时保留文件写权。写权释放后，排队的下一个 Worker 自动接手。主动暂停的任务仍需明确恢复。
+
+### Team messages and recovery / 团队消息与中断恢复
+
+Workers can exchange findings and check IDs on a shared board. Messages stay tied to the current revision. If a failed task is retried, pending dependents follow the new attempt. Interrupted workers can resume in the same session, and the parent can retry a truncated dispatch when no output or tool call has been made.
+
+Worker 可以在协作看板上交换结论和检查编号，消息按任务版本隔离。失败任务重派后，尚未启动的下游任务会跟随新的尝试。符合恢复条件的 Worker 可以回到原会话继续工作。父会话在调度时遇到输出截断，如果尚未输出内容或调用工具，也可以重试一次。
+
+### Execution evidence and independent review / 执行记录与独立验收
+
+Task Center shows who holds a file and why a task is waiting. The host records overlapping tool activity separately from time spent in execution slots. Reviewers can trace file changes and compare fingerprints across workers. For isolated Git worktrees, integration checks the approved diff and the repository baseline, then runs the specified verification command.
+
+在任务中心可以查看谁持有文件、哪些任务正在等待，以及等待原因。宿主分别记录执行槽占用时间和不同 Worker 实际操作重叠的时间。验收者可以追踪文件改动、跨会话核对文件指纹。集成独立 Git 工作树的改动时，pStack 会核对已批准的差异和仓库基线，再运行指定的验证命令。
+
+### Benchmark / 实测
+
+**Model access / 模型调用方式**
+
+Both DeepSeek runs used DeepSeek V4.1 Flash 1017 through a third-party API relay (`deeptime/deepseek-v4.1-flash-1017`). “Native” refers to the default Agent-SubAgent mode in DeepSeek Harness.
+
+两组 DeepSeek 测试均通过**第三方 API 中转站**调用 DeepSeek V4.1 Flash 1017（`deeptime/deepseek-v4.1-flash-1017`）。表中的“DeepSeek 原生”指 DeepSeek Harness 自带的 Agent-SubAgent 模式。
+
+With the same DeepSeek V4.1 Flash 1017 model, pStack Full R19 passed **23 of 30 engineering tasks**, up from 13 with native Agent-SubAgent. On feature changes and bug fixes, DeepSeek went from **12/20 to 19/20**, one task behind GPT-6.3 Astra Ultra in native Codex. The largest remaining engineering gap was multi-module development, where R19 passed 4/10 and Codex passed 10/10.
+
+同样使用 DeepSeek V4.1 Flash 1017，接入 pStack Full R19 后，工程题从 **13/30 提高到 23/30**。其中，增量开发和缺陷修复从 **12/20 提高到 19/20**，比原生 Codex 上的 GPT-6.3 Astra Ultra 少通过 1 题。工程题剩余的 7 题差距中，有 6 题来自多模块开发。
+
+**V3 results / 第三批实测成绩**
+
+Each task must pass every turn. The main set includes 70 general tasks and 30 engineering tasks. The 10 parallel tasks are scored separately. The last column compares the two DeepSeek runs.
+
+每题所有轮次都通过才计分。主榜含 70 道普通题和 30 道工程题，另有 10 道并发专项。末列只比较两组 DeepSeek 的通过题数。
+
+| 测试范围 | DeepSeek 原生 | DeepSeek + pStack R19 | GPT-6.3 Astra Ultra | DeepSeek 通过题数变化 |
+| --- | ---: | ---: | ---: | ---: |
+| **主榜 / Main** | **66/100** | **74/100** | **96/100** | **+8** |
+| 普通任务 / General | 53/70 | 51/70 | 66/70 | −2 |
+| **工程任务 / Engineering** | **13/30** | **23/30** | **30/30** | **+10** |
+| ↳ 增量开发 / Feature changes | 6/10 | 9/10 | 10/10 | +3 |
+| ↳ 缺陷修复 / Bug fixes | 6/10 | 10/10 | 10/10 | +4 |
+| ↳ 多模块开发 / Multi-module | 1/10 | 4/10 | 10/10 | +3 |
+| **并发专项 / Parallel tasks** | **3/10** | **6/10** | **9/10** | **+3** |
+
+GPT is a separate reference run. Hosts, output limits and concurrency evidence differed. Codex used subprocesses for eight parallel tasks and agent sessions for two. We kept the original answer key for all runs. Correcting a billing error in math-08 would raise GPT to 97/100 and leave both DeepSeek scores unchanged.
+
+GPT 作为独立参照。不同宿主的输出上限和并发取证方式有差异，Codex 有 8 题通过子进程验证并发，另 2 题通过子代理会话验证。表中统一沿用原答案。若修正 math-08 的计费答案，GPT 主榜为 97/100，表中两组 DeepSeek 分数不变。
+
+**Parallel tasks / 并发专项**
+
+Across three runs of the same build, all 10 tasks showed overlapping worker activity in the first turn. End-to-end results varied from 6 to 8 passes. The task review allows requested pauses and intentional failures. Requiring every additional acceptance check to pass gives the stricter score below.
+
+同一版本连续跑了三次并发专项，每次 10 道题都在首轮观测到真实并发，最终完整交付 6～8 题。按题意复核时，允许任务按要求暂停或故意触发失败。严格验收还要求所有附加验收任务通过。
+
+| 批次 | 首轮有效并发 | 按题意整题通过 | 严格验收通过 |
+| --- | ---: | ---: | ---: |
+| R17 | 10/10 | 8/10 | 5/10 |
+| R18 | 10/10 | 7/10 | 3/10 |
+| R19 | 10/10 | 6/10 | 5/10 |
+
+The original workflow scorer counted only 1/10 in R19 because it also treated requested stops as failures. Test copies relaxed some project limits. Batch concurrency differed, and token totals include cached reads and retries.
+
+原工作流评分器也会把题目要求的部分停顿和失败判为未通过，R19 按此口径为 1/10。测试副本放宽了部分项目限制，各批次并行度不同，Token 包含缓存读取和重试，不能直接换算为费用。
+
+**Usage and timing / 用量与耗时**
+
+Across 110 tasks, R19 recorded 7.6% fewer tokens than native DeepSeek and took 48.1% longer per task. The savings came from parallel tasks. On the main 100 alone, R19 used 48.5% more tokens. Token counts across providers do not translate directly into costs.
+
+全部 110 题中，R19 比 DeepSeek 原生少用 7.6% 的 Token，平均每题耗时增加 48.1%。用量下降来自并发专项，单看主榜 100 题，R19 的 Token 增加了 48.5%。不同模型的分词和缓存计价方式不同，不能直接用 Token 总量比较费用。
+
+**Token 消耗趋势（110 题）**
+
+| 版本 | 主榜 Token | 并发 Token | 总 Token | 趋势 |
+| --- | ---: | ---: | ---: | :--- |
+| DeepSeek 原生 | 45.62M | 56.83M | 102,441,184 | `█████████████████` |
+| DeepSeek + pStack R19 | 67.73M | 26.91M | 94,637,899 | `███████████████` |
+| GPT-6.3 Astra Ultra | 66.43M | 56.34M | 122,772,962 | `████████████████████` |
+
+**平均执行耗时（110 题）**
+
+| 版本 | 平均每题耗时 | 趋势 |
+| --- | ---: | :--- |
+| DeepSeek 原生 | 244.1 s | `████████████` |
+| DeepSeek + pStack R19 | 361.6 s | `██████████████████` |
+| GPT-6.3 Astra Ultra | 393.0 s | `████████████████████` |
+
+Install / 安装：`npm install ds-harness-pstack@0.83.0`
+
+[Full changelog](https://github.com/zzalancelot/dsh-pstack/compare/v0.82.0...v0.83.0)
+
 ## v0.82.0
 
 **Fewer tokens, more reuse, and a parent that stays in control.**
