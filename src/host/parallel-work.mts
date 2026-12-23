@@ -1,3 +1,4 @@
+import { relative, resolve } from 'node:path'
 import { checkpointQueue, waitReason } from './workspace-dependencies.mjs'
 import { progress } from './workspace-progress.mjs'
 import { isRecord } from '../shared/contracts.mjs'
@@ -53,26 +54,45 @@ export function captureTransition(task: Task) {
 
 // Measure productive steps on the host clock. A queued request, bare
 // step/start or cancelled model stream is never evidence of parallel work.
+// Keep declared project-relative names only. A scope grant is not a write.
+function writeTarget(task: Task, event: SessionEvent, cwd?: string) {
+  if (!cwd || !['edit', 'write'].includes(event.data.name ?? '')) return
+  try {
+    const args: unknown = JSON.parse(event.data.arguments ?? '')
+    if (!isRecord(args) || typeof args.file_path !== 'string') return
+    const file = relative(cwd, resolve(cwd, args.file_path))
+    if (file && !file.startsWith('..') && task.writeScopes.includes(file)) return file
+    return undefined
+  } catch { return }
+}
+
+export function writeHistory(tasks: Task[]) {
+  return tasks.flatMap(t => (t.activity ?? []).flatMap(a =>
+    a.file ? [{ file: a.file, at: a.end, task: t.id, job: t.parallelId, goal: t.goalId }] : []))
+    .sort((a, b) => a.at - b.at)
+}
+
 export function activityRecorder() {
-  const calls = new WeakMap<Task, Map<string, string>>()
+  const calls = new WeakMap<Task, Map<string, { name: string, file: string | undefined }>>()
   const starts = new WeakMap<Task, number>()
-  return (task: Task, event: SessionEvent) => {
+  return (task: Task, event: SessionEvent, cwd?: string) => {
     if (!task.parallelId || !unfinished(task)) return
     if (event.type === 'step/start') starts.set(task, Date.now())
     if (event.type === 'turn/end') { starts.delete(task); calls.delete(task) }
     if (event.type === 'tool/call' && event.data.name && event.data.callId) {
-      const names = calls.get(task) ?? new Map<string, string>()
-      names.set(event.data.callId, event.data.name)
+      const names = calls.get(task) ?? new Map<string, { name: string, file: string | undefined }>()
+      names.set(event.data.callId, { name: event.data.name, file: writeTarget(task, event, cwd) })
       calls.set(task, names)
     }
     if (event.type !== 'tool/result') return
     const start = starts.get(task)
     const id = event.data.message?.toolCallId ?? event.data.message?.source?.callId ?? event.data.callId ?? ''
-    const tool = calls.get(task)?.get(id)
+    const call = calls.get(task)?.get(id)
+    const tool = call?.name
     calls.get(task)?.delete(id)
     if (start === undefined || event.data.message?.isError || !tool || !['read','edit','write','glob','grep','pstack_check'].includes(tool)) return
     const activity = task.activity ??= []
-    activity.push({ start, end: Date.now(), tool, callId: id })
+    activity.push({ start, end: Date.now(), tool, callId: id, ...(call?.file ? { file: call.file } : {}) })
   }
 }
 

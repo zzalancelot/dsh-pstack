@@ -17,8 +17,15 @@ export function interrupted(events: SessionEvent[]) {
   return true
 }
 
+// A host audit is inserted after the request. Unknown sources still
+// supersede it, so an unrelated message cannot revive an older request.
+export function requestBoundary(event: SessionEvent) {
+  return event.type === 'user/message' && event.surfaceOp?.op !== 'replace' &&
+    event.data?.source?.kind !== 'pstack-audit'
+}
+
 export function summaryInterrupted(events: SessionEvent[], rpcId: string) {
-  const start = events.findLastIndex(e => e.type === 'user/message' && e.surfaceOp?.op !== 'replace')
+  const start = events.findLastIndex(requestBoundary)
   const source = events[start]?.data.source
   return source?.kind === 'user' && source.rpcId === rpcId && interrupted(events.slice(start))
 }

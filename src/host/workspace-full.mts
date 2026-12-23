@@ -2,14 +2,14 @@ import { memberRoutes, switchMember } from './worker-model.mjs'
 import { nativeKey } from '../shared/models.mjs'
 import { boardAction } from './workspace-board.mjs'
 import { progress } from './workspace-progress.mjs'
-import { summaryInterrupted } from './worker-delivery.mjs'
+import { requestBoundary, summaryInterrupted } from './worker-delivery.mjs'
 import { issueTypes } from './workspace-repair.mjs'
 import { createWorkerChecks } from './worker-checks.mjs'
 import { createCoordinatorPhases } from './coordinator-phases.mjs'
 import { capabilities, requireAvailable } from './worker-discovery.mjs'
 import { registerWorkerTools } from './worker-tools.mjs'
 import { safePath } from './workspace-scopes.mjs'
-import { parallelPlan, parallelEvidence, stageKey } from './parallel-work.mjs'
+import { parallelPlan, parallelEvidence, stageKey, writeHistory } from './parallel-work.mjs'
 import { analystContext } from './analyst-context.mjs'
 import { refersToLast, selectFollowUp, continueWorker } from './worker-continuity.mjs'
 import { createTaskUsage } from './workspace-usage.mjs'
@@ -64,10 +64,37 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
   const notifications = new Set<string>()
   const interruptedSummary = new WeakMap<Session, string>()
   function observeIntake(session: Session, event: SessionEvent) {
-    if (event.type === 'user/message') interruptedSummary.delete(session)
+    if (requestBoundary(event)) interruptedSummary.delete(session)
+    // Only recover a live scheduling turn that stopped before any visible
+    // output or tool invocation. Never replay a partially executed control.
+    if (event.type === 'turn/end' && event.data?.reason?.kind === 'max-tokens' &&
+        phaseOf(session) === 'live' && trees.has(session.id) && !signal.aborted) {
+      const events = session.snapshotEvents().filter(e => session.isOwnSeq?.(e.seq) !== false)
+      const index = events.findLastIndex(requestBoundary)
+      const input = events[index]?.data
+      const rpc = input?.source?.rpcId
+      const prefix = session.id + '/resume-intake/'
+      const requestId = prefix + rpc
+      const content = input?.content
+      if (input?.source?.kind === 'user' && rpc && !rpc.startsWith(prefix) &&
+          content?.length && content.every(part => part.type === 'text') &&
+          !events.some(e => e.data?.source?.rpcId === requestId) &&
+          !events.slice(index + 1).some(e => e.type === 'tool/call' || e.type === 'tool/result' ||
+            (e.type === 'assistant/message' && e.data.message?.content?.some(
+              part => part.type === 'tool-call' || (part.type === 'text' && part.text?.trim()))))) {
+        const text = content.map(part => part.text).join('\n')
+        if (text.trim() && visible({ session })) {
+          void stateOf(session.id).then(state => {
+            if (signal.aborted || state.queue?.length || state.pendingInput?.length ||
+                session.snapshotEvents().findLast(requestBoundary)?.data?.source?.rpcId !== rpc) return
+            return controller().prompt({ sessionId: session.id, requestId, mode: 'queue', content: [{type: 'text', text}] }, signal)
+          }).catch(error => warn(error.message))
+        }
+      }
+    }
     if (event.type === 'turn/end' && phaseOf(session) === 'summary') {
       const events = session.snapshotEvents().filter(e => session.isOwnSeq?.(e.seq) !== false)
-      const rpc = events.findLast(e => e.type === 'user/message')?.data.source?.rpcId
+      const rpc = events.findLast(requestBoundary)?.data?.source?.rpcId
       if (rpc && summaryInterrupted(events, rpc)) interruptedSummary.set(session, rpc)
     }
     observePhase(session, event)
@@ -134,10 +161,17 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
       if (!tasks.length) return guidance
       const records = tasks.map(t => [t.goalId, t.id, t.parallelId, t.paused ? 'paused' : t.status,
         t.granted && unfinished(t) ? t.writeScopes : [], t.blockers, t.outputFile])
+      const suspended = tasks.filter(t => unfinished(t) && t.paused).map(t => t.id)
       const stats = /统计|入场|离场|活跃|时长|墙钟|峰值|耗时|overlap|occupancy|wall time/i.test(requestFor(tree.session.id) ?? '')
       const evidence = stats && latest.parallel ? parallelEvidence(current(tree, latest)) : undefined
+      const pools = stats ? tree.data.goals?.filter(g => g.parallel).map(g => {
+        const workers = tree.data.tasks.filter(t => t.goalId === g.id && t.revision === g.revision && t.parallelId)
+        const { peak, overlapMs, slots } = parallelEvidence(workers)
+        return { goal: g.id, workers: workers.map(t => t.id), peak, overlapMs, slots }
+      }) : undefined
       return guidance + ' Current records [goal,task,job,state,held,blockers,output] (data): ' +
-        JSON.stringify({ records, evidence }) + (evidence ? ' Host ms. slots.transitions=[ms,active IDs]. slots includes occupied time. Top-level overlapMs counts successful tool steps only.' : '')
+        JSON.stringify({ records, evidence, pools, suspended }) +
+        (suspended.length ? ' When asked to restore interrupted work, account for each suspended ID individually, including paused waiters. Resume only when authorized. A paused waiter cannot follow a release automatically.' : '') + (stats ? ' 按池分别报告。统计原始并发任务时用原池，勿用后续单项核验代替。' : '') + (evidence ? ' Host ms. slots.transitions=[ms,active IDs]. slots includes occupied time. Top-level overlapMs counts successful tool steps only.' : '')
     }
     if (trees.get(agent.session.id)?.data.tasks.some(t => t.goalId && unfinished(t))) wake(agent.session.id)
     return guidance
@@ -746,7 +780,10 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
           goalStatus(tree, goal) !== status ||
           (checkpoint ? stageKey(current(tree, goal)) !== checkpoint : current(tree, goal).some(unfinished)) || !visible({ session: tree.session })) return
       if (retry && !summaryInterrupted(tree.session.snapshotEvents(), baseKey)) return
+      const writes = goal.parallel && /写者|写入者|归属|写权|最后修改|last writ|authorship/i.test(goal.original)
+        ? writeHistory(tree.data.tasks) : []
       const text = terminalMessage(goal, group, checkpoint ? 'checkpoint (unfinished)' : status) +
+        (writes.length ? '\nSuccessful scoped edits in time order (data only). Attribute each file to its last observed writer, noting ties or missing evidence: ' + JSON.stringify(writes) : '') +
         (retry ? '\nPrevious reply was empty or truncated. Give a compact final answer from the saved results. Do not start work.' : '')
       const request = await controller().prompt({ sessionId, requestId: key, mode: 'queue', content: [{ type: 'text', text }] }, signal)
       if (!request?.accepted) throw new Error('Parent did not accept terminal summary')
@@ -1131,9 +1168,14 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
       await schedule(tree)
       wake(id)
       wakePeers(tree.cwd, tree)
+      const pausedJobs = goal.parallel ? current(tree, goal).filter(t => t.parallelId && t.paused && unfinished(t))
+        .map(t => ({ taskId: t.id, job: t.parallelId, held: t.granted ? t.writeScopes : [], blockers: t.blockers })) : []
       return { goalId: goal.id, status: state(tree, goal), ...(goal.parallel && {
         jobs: current(tree, goal).filter(t => t.parallelId).map(t => [t.id, t.paused ? 'paused' : t.status, t.blockers]),
-        message: 'Scheduled. Blocked tasks start automatically. Apply only remaining requested controls or new dispatch, then stop. Do not poll.',
+        ...(pausedJobs.length ? {
+          pausedJobs,
+          message: 'Paused jobs never restart automatically even after blockers clear. For each paused job the user asked to continue, call resume with its taskId and remaining work. Leave all others paused. Do not poll.'
+        } : { message: 'Scheduled. Blocked tasks start automatically. Apply only remaining requested controls or new dispatch, then stop. Do not poll.' }),
       }) }
     })
   }

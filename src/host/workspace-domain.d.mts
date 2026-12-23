@@ -127,7 +127,7 @@ export interface Task extends ResourceAssignment {
   checkpoint?: { at: number, evidence: string, hold: boolean }
   cancellationSnapshot?: { at: number, file: string, digest: string | null }
   timeline?: { seq?: number, at: number, status: TaskStatus, session?: string, held: string[], dependencies?: string[], blockers: string[], paused: boolean, checkpoint?: number, checks: string[], lease?: string }[]
-  activity?: { start: number, end: number, tool: string, callId: string }[]
+  activity?: { start: number, end: number, tool: string, callId: string, file?: string }[]
   paused?: boolean
   granted?: boolean
   plan?: string

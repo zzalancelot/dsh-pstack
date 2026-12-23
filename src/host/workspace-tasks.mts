@@ -952,7 +952,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
     }
     if (!job) return
     const active = trees.get(job.coordinatorSessionId)?.data.tasks.find(t => t.id === job.taskId && t.sessionId === session.id)
-    if (active?.parallelId) trackActivity(active, event)
+    if (active?.parallelId) trackActivity(active, event, trees.get(job.coordinatorSessionId)?.cwd)
     if (event.type === 'turn/end') {
       syncArchives(job.coordinatorSessionId)
       wake(job.coordinatorSessionId)
