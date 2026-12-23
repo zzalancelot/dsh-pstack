@@ -1,0 +1,42 @@
+name: Attach benchmark v3 to v0.83.0
+
+on:
+  push:
+    branches: [chore/attach-benchmark-v3]
+    paths: ['.github/release-fixes/trigger-0830']
+
+permissions:
+  contents: write
+
+jobs:
+  attach:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Prepare release notes, npm tarball and the question-bank zip
+        env:
+          ZIP_URL: https://github.com/user-attachments/files/36770104/task-benchmark-v3.zip
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          node .github/release-package.mjs attach 0.83.0
+          curl -fsSL --retry 5 --retry-delay 3 -o artifacts/ds-harness-pstack-0.83.0.tgz "https://registry.npmjs.org/ds-harness-pstack/-/ds-harness-pstack-0.83.0.tgz"
+          curl -fsSL --retry 8 --retry-delay 5 -o artifacts/task-benchmark-v3.zip "$ZIP_URL"
+          echo "7a7e82a511401d602eed92263bf3cd8ff196512f963ca3078f3f1c56e5067ee9  artifacts/task-benchmark-v3.zip" | sha256sum -c -
+          node -e 'const crypto=require("crypto"),fs=require("fs");(async()=>{const r=await (await fetch("https://registry.npmjs.org/ds-harness-pstack/0.83.0")).json();const b=fs.readFileSync("artifacts/ds-harness-pstack-0.83.0.tgz");const h="sha512-"+crypto.createHash("sha512").update(b).digest("base64");if(h!==r.dist.integrity)throw Error("tarball integrity mismatch "+h+" vs "+r.dist.integrity);console.log("npm tarball integrity ok")})()'
+          echo "PACKAGE_PREPARED_OK"
+      - name: Recreate the v0.83.0 release with both assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          gh release delete v0.83.0 --yes
+          sleep 3
+          gh release create v0.83.0 artifacts/ds-harness-pstack-0.83.0.tgz artifacts/task-benchmark-v3.zip --verify-tag --title "DSH pstack v0.83.0" --notes-file artifacts/notes.md --latest
+          gh release view v0.83.0 --json tagName,name,isLatest,assets --jq '{tagName,name,isLatest,assets:[.assets[].name]}'
