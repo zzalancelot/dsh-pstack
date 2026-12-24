@@ -262,7 +262,10 @@ const mode=await readFile(join(process.cwd(),'mode'),'utf8');if(mode==='exit')pr
     }
     assert.ok(liteRunning);
     lite.append('turn/start', { turn: 2 });
-    assert.ok(!names(intakeWorker).includes('read'), 'exploration grant must expire on transition');
+    // Routing replaces the exploration-only view with the normal worker view:
+    // development work receives its standard read grant, while pstack_route
+    // and write access stay unavailable.
+    assert.deepEqual(names(intakeWorker), ['pstack_check', 'pstack_work', 'read']);
     const submit = async (id, args) => tools.execute({ agent: intakeWorker, signal: new AbortController().signal,
         calls: [{ type: 'tool-call', id, name: 'pstack_work', arguments: JSON.stringify(args) }] });
     const skills = new (await host('dsh-skill')).SkillRegistry(ctx);

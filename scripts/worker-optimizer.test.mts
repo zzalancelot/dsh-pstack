@@ -149,8 +149,11 @@ test('installed DSH loop admits a tool-free worker request and continues automat
   const { Service } = await host('cordis')
   const agents = new (await host('dsh-agent')).AgentRegistry(ctx)
   await agents[Service.init]()
-  const blank = { get: () => '' }
-  const prompt = new (await host('dsh-system-prompt')).SystemPrompt(ctx, { personaPrefix: blank, personaSuffix: blank })
+  const value = (current: unknown) => ({ get: () => current })
+  const prompt = new (await host('dsh-system-prompt')).SystemPrompt(ctx, {
+    includeHarnessIdentity: value(true), includeRuntimeContext: value(true),
+    personaPrefix: value(''), personaSuffix: value(''), toolOrder: value(undefined),
+  })
   await prompt[Service.init]()
   const tools = new (await host('dsh-tools')).ToolsService(ctx)
   tools.setRoot(new (await host('dsh-tool-registry-native')).NativeToolRegistry())

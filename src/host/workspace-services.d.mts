@@ -15,7 +15,12 @@ export interface TaskExecution {
 interface HostEvents {
   'workspace/session-archived': [{sessionId: string}]
   'subagent/start': [{id: string}]
-  'agent/request-error': [{agent: Agent, signal: AbortSignal, turn: number, failure?: {code?: string, message?: string}}, () => Promise<unknown>]
+  'agent/request-finish': [
+    {agent: Agent, signal: AbortSignal, turn: number, step: number, reason:
+      {kind: 'stop' | 'tool-calls' | 'max-tokens'} |
+      {kind: 'error' | 'aborted', failure: {code: string, message?: string}}},
+    () => Promise<unknown>,
+  ]
   'system-prompt/assemble': [unknown, {session?: Session, toolStep?: {declarations?: import('./capability-services.mjs').Tool[]}}, () => Promise<Assembly>]
   'agent/inbox/claimed': [{agent: Agent & Scoped, message?: {source?: {kind: string, name?: string, form?: string}, content?: Part[]}}]
   'approval/request': Parameters<Parameters<NonNullable<Parameters<typeof nativeApprovals>[0]['ctx']['on']>>[1]>
@@ -34,7 +39,8 @@ export interface WorkspaceServices {
   workspaceRegistry?: {
     readonly archivedSessionIds?: readonly string[]
     archiveSession?(id: string): Promise<void>
-    list(): readonly { path: string, sessionIds: readonly string[], attachSession(id: string): Promise<void> }[]
+    environments: { mainDirectory(id: string): string }
+    list(): readonly { defaultEnvironmentId: string, sessionIds: readonly string[], attachSession(id: string): Promise<void> }[]
   }
   sessions?: {
     get?(id: string): Session | undefined

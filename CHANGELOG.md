@@ -1,3 +1,17 @@
+## v0.83.2
+
+**DSH 0.4 compatibility / 适配 DSH 0.4**
+
+- Raised `engines.dsh` from `^0.3.0-rc.1` to `^0.4.0-alpha.1`.
+- Migrated worker transport failover from the removed `agent/request-error` event to `agent/request-finish`, checking the finish reason before handling failures.
+- Read the owning workspace directory through `workspaceRegistry.environments.mainDirectory(workspace.defaultEnvironmentId)` instead of the removed `workspace.path`.
+- Updated native host fixtures for the DSH 0.4 `SystemPrompt` configuration and `WorkspaceRegistry` environment contracts.
+- Verified on DSH 0.4.0-alpha.1: 166 native integration tests pass, 0 fail, 5 skipped legacy 0.2 tests; the running Desktop host hot-loaded the linked bundle and registered `pstack_pill`.
+
+Install / 安装：`npm install ds-harness-pstack@0.83.2`
+
+[Full changelog](https://github.com/zzalancelot/dsh-pstack/compare/v0.83.1...v0.83.2)
+
 ## v0.83.1
 
 **Workers can run in parallel, hand off files, and pick up interrupted work.**

@@ -194,11 +194,17 @@ test('new workers join the parent native workspace before their first prompt', a
     const f = await fixture(t);
     await f.tasks.setEnabled('root', true);
     const attached = [];
-    const workspace = { path: f.cwd, sessionIds: ['root'], async attachSession(id) {
+    const workspace = { defaultEnvironmentId: 'root-environment', sessionIds: ['root'], async attachSession(id) {
             assert.equal(f.calls.some(([method]) => method === 'prompt'), false);
             attached.push(id);
         } };
-    f.services.workspaceRegistry = { list: () => [workspace] };
+    f.services.workspaceRegistry = {
+        environments: { mainDirectory: (id) => {
+                assert.equal(id, workspace.defaultEnvironmentId);
+                return f.cwd;
+            } },
+        list: () => [workspace],
+    };
     const task = await f.start(taskArgs);
     assert.equal(task.status, 'running');
     assert.deepEqual(attached, [task.sessionId]);
@@ -207,10 +213,14 @@ test('workers do not join a workspace by path alone or switch out of a worktree'
     const f = await fixture(t);
     await f.tasks.setEnabled('root', true);
     const attachSession = async () => assert.fail('unexpected workspace change');
-    f.services.workspaceRegistry = { list: () => [
-            { path: f.cwd, sessionIds: ['other'], attachSession },
-            { path: join(f.cwd, 'main'), sessionIds: ['root'], attachSession },
-        ] };
+    const main = join(f.cwd, 'main');
+    f.services.workspaceRegistry = {
+        environments: { mainDirectory: (id) => id === 'root-environment' ? main : f.cwd },
+        list: () => [
+            { defaultEnvironmentId: 'other-environment', sessionIds: ['other'], attachSession },
+            { defaultEnvironmentId: 'root-environment', sessionIds: ['root'], attachSession },
+        ],
+    };
     assert.equal((await f.start(taskArgs)).status, 'running');
     assert.deepEqual(f.calls[0], ['create', { cwd: f.cwd, agentPreset: 'fixture' }]);
 });

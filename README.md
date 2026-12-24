@@ -26,7 +26,7 @@ DSH pstack brings [Lauren Tan’s pstack workflow](NOTICE) to DeepSeek Harness. 
 In DeepSeek Harness, open **Plugins → Add plugin** and enter the npm package name and version.
 
 ```text
-ds-harness-pstack@0.83.1
+ds-harness-pstack@0.83.2
 ```
 
 Enable the plugin and restart if prompted. Configure models under **Plugins → DSH pstack**. Independent review can use a configured model, Codex CLI or Cursor CLI. See the [installation guide](docs/GUIDE.md#install) for CLI installation and updates.
@@ -200,7 +200,7 @@ npm run build
 ```
 
 - [User guide](docs/GUIDE.md) covers settings, collaboration and delivery. Missing or stale required review evidence yields `NOT_VERIFIED`.
-- [Compatibility](docs/COMPATIBILITY.md) covers DSH 0.3 and historical 0.2 contracts.
+- [Compatibility](docs/COMPATIBILITY.md) covers DSH 0.4 and historical 0.3/0.2 contracts.
 - [Acceptance](docs/ACCEPTANCE.md) describes repeatable host and browser checks.
 - The [architecture](docs/ARCHITECTURE.md) and [migration guide](docs/MIGRATION.md) describe the TypeScript sources and ready-to-load JavaScript package.
 - Before committing, run `npm run ci:local` with the npm CLI and `package-lock.json`. It checks generated files, prompts, tests, benchmarks, packaging, upgrades and rollback in a temporary clone on your Node version. GitHub runs the matrix on Node 20, 22 and 24.

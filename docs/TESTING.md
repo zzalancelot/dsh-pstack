@@ -74,6 +74,6 @@ scripts/workspace-tasks.test.mjs
 | npm run test:desktop | 本机 macOS DSH Desktop 独立用户目录，菜单、插件详情和真实配置读取。 |
 | npm run test:acceptance | 使用本地 CDP 与实际 DSH Web，见[操作说明](ACCEPTANCE.md)。 |
 
-在 0.3.0-rc.4 上指定 DSH_HOST_MODULE_ROOT 并用配套 Electron 的 Node 模式重跑相关文件。原生测试中 11 项执行，余下 5 项依赖旧版 SessionStore、policy 或 compactor API。具体为原生活动协作、增量授权、历史压缩、技能进入和原生策略拒绝。按[兼容性说明](COMPATIBILITY.md)使用对应宿主。单独设置 PSTACK_CODEX_SANDBOX_TEST=1 可运行本机 Codex 离线文件隔离测试，不能在禁止嵌套 sandbox-exec 的外层沙箱内运行。
+在 0.4.0-alpha.1 上指定 DSH_HOST_MODULE_ROOT 并用配套 Electron 的 Node 模式重跑相关文件，原生测试 166 项通过、0 失败，余下 5 项因依赖已移除的 0.2 SessionStore、policy 或 compactor API 而跳过。按[兼容性说明](COMPATIBILITY.md)使用对应宿主。单独设置 PSTACK_CODEX_SANDBOX_TEST=1 可运行本机 Codex 离线文件隔离测试，不能在禁止嵌套 sandbox-exec 的外层沙箱内运行。
 
 CI 的普通任务在 Node 20、22、24 上执行。包检查由 Node 24 运行。真实宿主任务仅在 main 手动触发、仓库变量 PSTACK_HOST_TESTS 为 true 且有 dsh 标签的自托管运行器时启动。需专用本地 CDP 端口 9222，macOS 还执行 Desktop。常规 PR 无需宿主、凭据或真实模型。

@@ -70,10 +70,13 @@ export function standardWorkers(ctx: WorkspaceContext, runtime: WorkspaceRuntime
       { taskId: task.id, mode: 'lite', native: true })
   }
   ctx.on?.('subagent/start', ({ id }) => attach(ctx.get('agents')?.get?.(id)))
-  ctx.on?.('agent/request-error', async (payload, next) => {
+  ctx.on?.('agent/request-finish', async (payload, next) => {
     const entry = live.get(payload.agent.session)
-    if (!entry || payload.failure?.code !== 'TRANSPORT' || payload.signal.aborted) return next()
-    if (/policy|permission|forbidden|unauthorized|access denied|\b(?:401|403)\b|权限|策略拒绝/i.test(payload.failure.message ?? '')) {
+    const reason = payload.reason
+    if (reason.kind !== 'error' && reason.kind !== 'aborted') return next()
+    const failure = reason.failure
+    if (!entry || failure.code !== 'TRANSPORT' || payload.signal.aborted) return next()
+    if (/policy|permission|forbidden|unauthorized|access denied|\b(?:401|403)\b|权限|策略拒绝/i.test(failure.message ?? '')) {
       runtime.transport?.(entry.parent, entry.agent.session.id, entry.dispatch)
       return
     }

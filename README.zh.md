@@ -26,7 +26,7 @@ DSH pstack 将 [Lauren Tan 的 pstack 工作方法](NOTICE)带到 DeepSeek Harne
 在 DeepSeek Harness 中打开 **插件 → 添加插件**，输入以下 npm 包名和版本号。
 
 ```text
-ds-harness-pstack@0.83.1
+ds-harness-pstack@0.83.2
 ```
 
 安装并启用插件，按宿主提示重启。在 **插件 → DSH pstack** 中配置模型，独立评审可选已配置的模型、Codex CLI 或 Cursor CLI。命令行安装与更新方式见[安装指南](docs/GUIDE.zh.md#安装)。
@@ -202,7 +202,7 @@ npm run build
 ```
 
 - [使用指南](docs/GUIDE.zh.md)介绍设置、协作与交付。必需的评审证据缺失或过期时，收尾结果为 `NOT_VERIFIED`。
-- [兼容性](docs/COMPATIBILITY.md)列出 DSH 0.3 的验证范围和历史 0.2 接口约定。
+- [兼容性](docs/COMPATIBILITY.md)列出 DSH 0.4 的验证范围和 DSH 0.3/0.2 历史接口约定。
 - [验收说明](docs/ACCEPTANCE.md)提供可复跑的宿主与浏览器检查步骤。
 - [架构](docs/ARCHITECTURE.md)与[迁移说明](docs/MIGRATION.md)介绍 TypeScript 源码和可直接加载的 JavaScript 包。
 - 提交前运行 `npm run ci:local`，使用当前 Node 版本在临时副本中检查编译产物、提示词、测试、性能、打包与升级回滚。请使用真正的 npm 和 `package-lock.json`。GitHub 还会分别运行 Node 20、22 和 24。

@@ -4,13 +4,13 @@
 
 ## Refactoring verification
 
-On macOS arm64 with DSH 0.3.0-rc.4, the isolated Desktop settings smoke test and all 21 Web acceptance checks passed. Five legacy native tests require 0.2 APIs. See the [test matrix](TESTING.md) and [acceptance scope](REFACTORING-REPORT.md).
+On macOS arm64 with DSH 0.4.0-alpha.1, 166 native integration tests passed, 0 failed, and 5 legacy tests that require removed 0.2 APIs skipped. The running Desktop host hot-loaded the linked bundle and registered its tools. See the [test matrix](TESTING.md) and [acceptance scope](REFACTORING-REPORT.md).
 
 ## Compatibility at a glance
 
 | Area | Documented baseline and boundary |
 | --- | --- |
-| Native integration | Current DSH 0.3.0-rc.1 pipeline tests; historical 0.2.2-rc.5 coverage below |
+| Native integration | Current DSH 0.4.0-alpha.1 pipeline tests; historical 0.3/0.2 boundaries below |
 | Settings and mode mark | 0.61.0 real isolated Web settings acceptance plus existing browser fixtures; scope in the acceptance record |
 | Discussion | Native conversation grouping contract; tool-panel fallback when the conversation service is absent |
 | Exit compaction | Requires optional host services; exit still works when compaction is unavailable |
@@ -19,7 +19,7 @@ On macOS arm64 with DSH 0.3.0-rc.4, the isolated Desktop settings smoke test and
 
 The baseline below describes existing evidence, not a compatibility promise for every Harness release. Source version: [package.json](../package.json). Installation and user-facing behavior: [user guide](GUIDE.md).
 
-Version 0.61.0 adds [repeatable real-host/browser acceptance](ACCEPTANCE.md) and a [dated result](acceptance/2026-12-14.md). The complete native bundle supplies pstack_delegate and a pstack-readonly preset. Unified delegation uses the native tool pipeline, not a direct startActivation call. A missing preset or native entry is a visible failure. Current support requires DSH 0.3; the old authorization description below is historical and does not grant permission on current hosts.
+Version 0.61.0 adds [repeatable real-host/browser acceptance](ACCEPTANCE.md) and a [dated result](acceptance/2026-12-14.md). The complete native bundle supplies pstack_delegate and a pstack-readonly preset. Unified delegation uses the native tool pipeline, not a direct startActivation call. A missing preset or native entry is a visible failure. Current support requires DSH 0.4; the old authorization descriptions below are historical and do not grant permission on current hosts.
 
 ## Tested contract
 
@@ -76,3 +76,9 @@ Run automated checks first, reinstall the linked bundle, then restart DSH. Confi
 The installed desktop was 0.3.0-rc.1 during the 0.60.0 fixes. SessionStore moved to dsh-session-store, and live subagentModelSelection settings replaced the old session-policy projection. Five old-host fixtures fail on the unmodified repository on this installation. They now explicitly skip when their removed 0.2 API is absent; assertions still run when that legacy contract exists. No old-host assertion was weakened. Do not use the old policy event to grant access on 0.3.
 
 The new task-scope native test constructs an array-backed session through the actual 0.3 SessionData/SessionStore services and checks native exit writes, guard registration and bounded work/review stages. The current UI grouping integration remains a separate test. This is bounded compatibility evidence, not acceptance of every installed UI, provider or CLI path. No paid model was called by these checks.
+
+## DSH 0.4 boundary
+
+Version 0.83.2 declares `engines.dsh: ^0.4.0-alpha.1` and was checked against the running Desktop host on 2026-12-24. Worker transport failover listens to `agent/request-finish` and inspects `reason.kind` and `reason.failure` before acting. Workspace membership reads the workspace's default environment main directory through `workspaceRegistry.environments.mainDirectory`; `workspace.path` is no longer used. Native fixtures were updated for the `SystemPrompt` volatile config values and the workspace environment registry.
+
+The native suite reported 166 passing tests, 0 failures, and 5 skipped legacy 0.2 tests. The Desktop host hot-loaded the linked bundle and registered `pstack_pill`; `listConfigs` reported `skill-pstack` mounted. No paid model call, full collaboration round, or browser visual acceptance was run as part of this upgrade.
