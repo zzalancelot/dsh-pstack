@@ -40,6 +40,8 @@ test('one account Flash call classifies every available route once and preserves
   assert.equal(call.model, flash.model)
   assert.equal(call.signal, signal)
   assert.equal(call.tools, undefined)
+  assert.equal(call.reasoningEffort, 'off')
+  assert.equal(call.maxTokens, 8192)
   assert.equal(call.messages.length, 1)
   const prompt = call.messages[0].content[0].text
   assert.match(prompt, /我希望你可以把我当前配置下的所有可用模型，按照强中弱三个等级分分类/)
@@ -49,12 +51,34 @@ test('one account Flash call classifies every available route once and preserves
     ['vendor/code', 'deepseek-official/deepseek-flash', 'deepseek-account/deepseek-flash'])
 })
 
-test('missing or unavailable account Flash never spends tokens on the default or API-key model', async () => {
-  const { ctx, calls } = fixture(reply)
-  for (const catalogue of [rows.slice(0, 3), [...rows.slice(0, 3), { ...rows[3], error: 'signed out' }]]) {
-    await assert.rejects(recommendConfiguration(ctx, { rows: catalogue }), /Flash 模型不可用/)
+test('missing or error-flagged discovery rows do not block the account Flash classifier', async () => {
+  for (const catalogue of [rows.slice(0, 3), [...rows.slice(0, 3), { ...rows[3], error: 'metadata unavailable' }]]) {
+    const { ctx, calls } = fixture(reply)
+    const result = await recommendConfiguration(ctx, { rows: catalogue })
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].reasoningEffort, 'off')
+    assert.equal(calls[0].maxTokens, 8192)
+    assert.deepEqual(result.recommendation.pools, pools)
   }
-  assert.equal(calls.length, 0)
+})
+
+test('classifier invocation failures surface the underlying error without retry', async () => {
+  let calls = 0
+  const denied = Object.assign(new Error('Sign in to DeepSeek to use the account provider.'), { code: 'ACCOUNT_SIGN_IN_REQUIRED' })
+  const ctx = { get: (name: string) => name === 'llm' ? {
+    async *stream() {
+      calls += 1
+      throw denied
+    },
+  } : undefined }
+  await assert.rejects(recommendConfiguration(ctx, { rows }), (error: Error & { cause?: unknown }) => {
+    assert.match(error.message, /Flash 调用失败/)
+    assert.match(error.message, /ACCOUNT_SIGN_IN_REQUIRED/)
+    assert.match(error.message, /Sign in to DeepSeek/)
+    assert.equal(error.cause, denied)
+    return true
+  })
+  assert.equal(calls, 1)
 })
 
 test('invalid classifications and incomplete streams never return partial pools or retry', async () => {
@@ -71,6 +95,15 @@ test('invalid classifications and incomplete streams never return partial pools 
     await assert.rejects(recommendConfiguration(ctx, { rows }), /Flash/)
     assert.equal(calls.length, 1)
   }
+})
+
+test('incomplete classifications report the actual finish reason', async () => {
+  const capped = fixture(reply, 'max-tokens')
+  await assert.rejects(recommendConfiguration(capped.ctx, { rows }),
+    /Flash 未完成分类：输出达到上限（max-tokens，8192 tokens），请重试。/)
+  const missing = fixture(reply, '')
+  await assert.rejects(recommendConfiguration(missing.ctx, { rows }),
+    /Flash 未完成分类：未收到结束状态，请重试。/)
 })
 
 test('catalogues over 300 routes are classified without truncation', async () => {

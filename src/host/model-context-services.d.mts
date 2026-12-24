@@ -9,7 +9,8 @@ interface ModelInfo {
   inputModalities?: string[]
 }
 type Entry = string | { id: string }
-type Chunk = { type: string; text?: string; reason?: { kind?: string } }
+type ChunkReason = { kind: string; failure?: { code?: string; message?: string }; maxTokens?: number }
+type Chunk = { type: string; text?: string; reason?: ChunkReason }
 
 interface LanguageModels {
   listProviders(): Entry[]
