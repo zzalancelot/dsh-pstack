@@ -14,13 +14,15 @@ const rows = [
 ];
 const reply = { strong: [1], medium: [3, 2], weak: [] };
 const pools = { strong: 'vendor/code', medium: 'deepseek-account/deepseek-flash,deepseek-official/deepseek-flash', weak: '' };
-function fixture(answer, finish = 'stop') {
+function fixture(answer, finish = 'stop', retries = []) {
     const calls = [];
+    const responses = [answer, ...retries];
     const ctx = { get: (name) => name === 'llm' ? {
             async *stream(options) {
                 calls.push(options);
+                const response = responses.length > 1 ? responses.shift() : responses[0];
                 yield { type: 'text-delta', text: '```json\n' };
-                yield { type: 'text-delta', text: JSON.stringify(answer) + '\n```' };
+                yield { type: 'text-delta', text: JSON.stringify(response) + '\n```' };
                 if (finish)
                     yield { type: 'finish', reason: { kind: finish } };
             },
@@ -75,17 +77,43 @@ test('classifier invocation failures surface the underlying error without retry'
     });
     assert.equal(calls, 1);
 });
-test('invalid classifications and incomplete streams never return partial pools or retry', async () => {
-    for (const [answer, finish] of [
-        [{ ...reply, medium: [3] }, 'stop'],
-        [{ ...reply, weak: [1] }, 'stop'],
-        [{ ...reply, strong: [1, 1] }, 'stop'],
-        [{ ...reply, medium: [3, 4] }, 'stop'],
-        [{ ...reply, weak: ['cli:codex'] }, 'stop'],
-        [{ strong: [1], medium: [2, 3] }, 'stop'],
-        [reply, 'error'], [reply, 'max-tokens'], [reply, ''],
-    ]) {
-        const { ctx, calls } = fixture(answer, finish);
+test('missing models are classified by a focused repair call and merged into the result', async () => {
+    const first = { strong: [1], medium: [3], weak: [] };
+    const { ctx, calls } = fixture(first, 'stop', [{ strong: [], medium: [2], weak: [] }]);
+    const result = await recommendConfiguration(ctx, { rows });
+    assert.deepEqual(result.recommendation.pools, pools);
+    assert.equal(calls.length, 2);
+    const repair = calls[1].messages[0].content[0].text;
+    assert.match(repair, /漏掉了这些编号：2/);
+    assert.deepEqual(JSON.parse(repair.split('\n').at(-1)).map((item) => [item.id, item.route]), [[2, 'deepseek-official/deepseek-flash']]);
+    assert.doesNotMatch(repair, /vendor\/code|deepseek-account/);
+});
+test('duplicate and invalid IDs are ignored when every model still has a valid placement', async () => {
+    const { ctx, calls } = fixture({ strong: [1, 1, 99], medium: [3, 2], weak: ['cli:codex'] });
+    const result = await recommendConfiguration(ctx, { rows });
+    assert.deepEqual(result.recommendation.pools, pools);
+    assert.equal(calls.length, 1);
+});
+test('models still missing after repair rounds fall back to the weak pool', async () => {
+    const { ctx, calls } = fixture({ strong: [1], medium: [3], weak: [] });
+    const result = await recommendConfiguration(ctx, { rows });
+    assert.deepEqual(result.recommendation.pools, {
+        strong: 'vendor/code',
+        medium: 'deepseek-account/deepseek-flash',
+        weak: 'deepseek-official/deepseek-flash',
+    });
+    assert.equal(calls.length, 3);
+    assert.match(calls[1].messages[0].content[0].text, /漏掉了这些编号：2/);
+    assert.match(calls[2].messages[0].content[0].text, /漏掉了这些编号：2/);
+});
+test('malformed classifications and incomplete streams reject without retry', async () => {
+    for (const answer of [null, { strong: [1], medium: [2, 3] }, { ...reply, weak: 'bad' }]) {
+        const { ctx, calls } = fixture(answer);
+        await assert.rejects(recommendConfiguration(ctx, { rows }), /Flash/);
+        assert.equal(calls.length, 1);
+    }
+    for (const finish of ['error', 'max-tokens', '']) {
+        const { ctx, calls } = fixture(reply, finish);
         await assert.rejects(recommendConfiguration(ctx, { rows }), /Flash/);
         assert.equal(calls.length, 1);
     }
