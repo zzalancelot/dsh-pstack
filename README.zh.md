@@ -202,7 +202,7 @@ npm run build
 ```
 
 - [使用指南](docs/GUIDE.zh.md)介绍设置、协作与交付。必需的评审证据缺失或过期时，收尾结果为 `NOT_VERIFIED`。
-- [兼容性](docs/COMPATIBILITY.md)列出 DSH 0.4 的验证范围和 DSH 0.3/0.2 历史接口约定。
+- [兼容性](docs/COMPATIBILITY.md)列出 DSH 0.3 和 0.4 的验证范围及 0.2 历史接口约定。
 - [验收说明](docs/ACCEPTANCE.md)提供可复跑的宿主与浏览器检查步骤。
 - [架构](docs/ARCHITECTURE.md)与[迁移说明](docs/MIGRATION.md)介绍 TypeScript 源码和可直接加载的 JavaScript 包。
 - 提交前运行 `npm run ci:local`，使用当前 Node 版本在临时副本中检查编译产物、提示词、测试、性能、打包与升级回滚。请使用真正的 npm 和 `package-lock.json`。GitHub 还会分别运行 Node 20、22 和 24。

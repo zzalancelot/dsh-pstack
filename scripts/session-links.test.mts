@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { registerSessionArchives } from '../lib/session-archives.mjs'
-import { sessionLinks } from '../lib/session-links.mjs'
+import { attachWorkerSession, sessionLinks } from '../lib/session-links.mjs'
 
 test('sidebar links use persisted worker IDs and only existing parents in the same project', async t => {
   const cwd = await mkdtemp(join(tmpdir(), 'pstack-sidebar-'))
@@ -96,4 +96,24 @@ test('native archive follows the parent on startup and on later events without r
   schedule('parent')
   await waitFor(4)
   assert.equal(calls[3], 'busy-worker')
+})
+
+test('worker attachment supports 0.3 paths and respects 0.4 environment ownership', async () => {
+  const cwd = process.cwd()
+  const attached: string[] = []
+  const workspace = {
+    path: cwd, sessionIds: ['parent'],
+    async attachSession(id: string) { attached.push(id) },
+  }
+  const legacy = { list: () => [workspace] }
+  await attachWorkerSession(legacy, 'parent', 'legacy', cwd)
+  await attachWorkerSession(legacy, 'other', 'unrelated', cwd)
+  await attachWorkerSession(legacy, 'parent', 'different', tmpdir())
+  const modern = { list: () => [{ ...workspace, defaultEnvironmentId: 'env' }] }
+  await attachWorkerSession(modern, 'parent', 'missing-environment', cwd)
+  await attachWorkerSession({ ...modern, environments: { mainDirectory: () => tmpdir() } },
+    'parent', 'stale-path', cwd)
+  await attachWorkerSession({ ...modern, environments: { mainDirectory: () => cwd } },
+    'parent', 'modern', cwd)
+  assert.deepEqual(attached, ['legacy', 'modern'])
 })

@@ -133,10 +133,11 @@ try {
     samples.reviewerPolicy = REVIEW_POLICY;
     const bytes = Object.fromEntries(Object.entries(samples).map(([key, value]) => [key, Buffer.byteLength(value)]));
     if (process.argv.includes('--check') || update) {
-        // Only the two machine-dependent paths vary across the CI matrix.
+        // Normalize the Electron launcher and machine-specific paths before hashing.
+        const launcher = process.versions.electron ? `ELECTRON_RUN_AS_NODE=1 '${process.execPath}'` : `'${process.execPath}'`;
         const checkout = fileURLToPath(new URL('..', import.meta.url)).slice(0, -1);
         const hashes = Object.fromEntries(Object.entries(samples).map(([key, text]) => [
-            key, createHash('sha256').update(text.replaceAll(process.execPath, '<node>').replaceAll(checkout, '<checkout>')).digest('hex'),
+            key, createHash('sha256').update(text.replaceAll(launcher, "'<node>'").replaceAll(process.execPath, '<node>').replaceAll(checkout, '<checkout>')).digest('hex'),
         ]));
         const baseline = new URL('../tests/prompt-baseline.json', import.meta.url);
         const previous = JSON.parse(await readFile(baseline, 'utf8'));

@@ -1,12 +1,26 @@
 ## v0.83.2
 
-**DSH 0.4 compatibility / 适配 DSH 0.4**
+**One pStack package for DeepSeek Harness 0.3 and the 0.4 development build.**
 
-- Raised `engines.dsh` from `^0.3.0-rc.1` to `^0.4.0-alpha.1`.
-- Migrated worker transport failover from the removed `agent/request-error` event to `agent/request-finish`, checking the finish reason before handling failures.
-- Read the owning workspace directory through `workspaceRegistry.environments.mainDirectory(workspace.defaultEnvironmentId)` instead of the removed `workspace.path`.
-- Updated native host fixtures for the DSH 0.4 `SystemPrompt` configuration and `WorkspaceRegistry` environment contracts.
-- Verified on DSH 0.4.0-alpha.1: 166 native integration tests pass, 0 fail, 5 skipped legacy 0.2 tests; the running Desktop host hot-loaded the linked bundle and registered `pstack_pill`.
+**同一个 pStack 安装包，兼容 DeepSeek Harness 0.3 系列和 0.4 开发版。**
+
+### Workspace sessions / 工作区会话
+
+On DSH 0.3, pStack uses the workspace path to attach a Worker to its parent’s project. On DSH 0.4, it uses the default environment’s main directory. If pStack cannot confirm the directory, it leaves the Worker unattached to avoid linking it to the wrong project.
+
+在 DSH 0.3 上，pStack 根据工作区路径将 Worker 会话归入父会话所在的项目。在 DSH 0.4 上，pStack 改用默认环境的主目录。无法确认目录时，Worker 会话不会自动挂入项目，避免归错工作区。
+
+### Worker connection failures / Worker 连接故障处理
+
+pStack now handles both the 0.3 `agent/request-error` event and the 0.4 `agent/request-finish` event. Both versions use the same permission checks before switching to a backup model. User cancellations and permission denials do not trigger a switch.
+
+pStack 同时适配 0.3 的 `agent/request-error` 和 0.4 的 `agent/request-finish` 事件。连接中断时，两个版本都会在切换备用模型前检查授权。用户主动取消或权限被拒绝时，不会触发切换。
+
+### Compatibility checks / 兼容性验证
+
+Native integration tests ran against DSH `0.3.0-rc.1` and `0.4.0-alpha.1`. For `0.3.0-alpha.1` and `0.3.0-rc.2` through `rc.5`, verification covered the host’s plugin version check only.
+
+已使用 DSH `0.3.0-rc.1` 和 `0.4.0-alpha.1` 的原生模块完成集成测试。`0.3.0-alpha.1` 和 `0.3.0-rc.2` 至 `rc.5` 通过了宿主的插件版本检查，未逐版运行集成测试。
 
 Install / 安装：`npm install ds-harness-pstack@0.83.2`
 

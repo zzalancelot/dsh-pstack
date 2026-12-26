@@ -1,5 +1,5 @@
 import type { Agent, Session, Message } from './workspace-domain.mjs'
-import type { Decision, TaskExecution, WorkerInput, WorkspaceContext, WorkspaceRuntime } from './workspace-services.mjs'
+import type { Decision, TaskExecution, WorkerRequest, WorkerInput, WorkspaceContext, WorkspaceRuntime } from './workspace-services.mjs'
 import type { createWorkerOptimizer } from './worker-optimizer.mjs'
 import { isNativeRoute, type ProviderPolicy } from '../shared/models.mjs'
 
@@ -70,12 +70,17 @@ export function standardWorkers(ctx: WorkspaceContext, runtime: WorkspaceRuntime
       { taskId: task.id, mode: 'lite', native: true })
   }
   ctx.on?.('subagent/start', ({ id }) => attach(ctx.get('agents')?.get?.(id)))
-  ctx.on?.('agent/request-finish', async (payload, next) => {
-    const entry = live.get(payload.agent.session)
-    const reason = payload.reason
+  // 0.3 emits request-error, 0.4 reports failures in request-finish.
+  ctx.on?.('agent/request-error', onRequestError, { prepend: true })
+  ctx.on?.('agent/request-finish', (payload, next) => {
+    const { reason } = payload
     if (reason.kind !== 'error' && reason.kind !== 'aborted') return next()
-    const failure = reason.failure
-    if (!entry || failure.code !== 'TRANSPORT' || payload.signal.aborted) return next()
+    return onRequestError({ ...payload, failure: reason.failure }, next)
+  }, { prepend: true })
+  async function onRequestError(payload: WorkerRequest, next: () => Promise<unknown>) {
+    const entry = live.get(payload.agent.session)
+    const { failure } = payload
+    if (!entry || failure?.code !== 'TRANSPORT' || payload.signal.aborted) return next()
     if (/policy|permission|forbidden|unauthorized|access denied|\b(?:401|403)\b|权限|策略拒绝/i.test(failure.message ?? '')) {
       runtime.transport?.(entry.parent, entry.agent.session.id, entry.dispatch)
       return
@@ -112,7 +117,7 @@ export function standardWorkers(ctx: WorkspaceContext, runtime: WorkspaceRuntime
     runtime.transport?.(parent, agent.session.id, dispatch)
     // End this request. Do not add the host retry loop on top of failover.
     return undefined
-  }, { prepend: true })
+  }
   async function step(payload: {agent: Agent, step: number, turn: number, messages?: Message[]}, next: () => Promise<Decision>) {
     const entry = live.get(payload.agent.session)
     if (!entry) throw new Error('Inactive native worker')

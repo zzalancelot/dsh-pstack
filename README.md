@@ -200,7 +200,7 @@ npm run build
 ```
 
 - [User guide](docs/GUIDE.md) covers settings, collaboration and delivery. Missing or stale required review evidence yields `NOT_VERIFIED`.
-- [Compatibility](docs/COMPATIBILITY.md) covers DSH 0.4 and historical 0.3/0.2 contracts.
+- [Compatibility](docs/COMPATIBILITY.md) covers DSH 0.3 and 0.4, with historical notes on 0.2.
 - [Acceptance](docs/ACCEPTANCE.md) describes repeatable host and browser checks.
 - The [architecture](docs/ARCHITECTURE.md) and [migration guide](docs/MIGRATION.md) describe the TypeScript sources and ready-to-load JavaScript package.
 - Before committing, run `npm run ci:local` with the npm CLI and `package-lock.json`. It checks generated files, prompts, tests, benchmarks, packaging, upgrades and rollback in a temporary clone on your Node version. GitHub runs the matrix on Node 20, 22 and 24.

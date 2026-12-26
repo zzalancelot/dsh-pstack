@@ -2,7 +2,7 @@ import type { Fixture, TestContext, Hook } from './fixtures.mjs'
 import { inventory, required } from './fixture-values.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
@@ -150,9 +150,14 @@ test('installed DSH loop admits a tool-free worker request and continues automat
   const agents = new (await host('dsh-agent')).AgentRegistry(ctx)
   await agents[Service.init]()
   const value = (current: unknown) => ({ get: () => current })
+  const manifest = join(required(process.env.DSH_HOST_MODULE_ROOT), 'dsh-system-prompt', 'package.json')
+  const { version } = JSON.parse(await readFile(manifest, 'utf8'))
+  // 0.3 uses plain defaults. 0.4 exposes these settings as volatile values.
   const prompt = new (await host('dsh-system-prompt')).SystemPrompt(ctx, {
-    includeHarnessIdentity: value(true), includeRuntimeContext: value(true),
-    personaPrefix: value(''), personaSuffix: value(''), toolOrder: value(undefined),
+    ...(/^0[.]3[.]/.test(version) ? {} : {
+      includeHarnessIdentity: value(true), includeRuntimeContext: value(true), toolOrder: value(undefined),
+    }),
+    personaPrefix: value(''), personaSuffix: value(''),
   })
   await prompt[Service.init]()
   const tools = new (await host('dsh-tools')).ToolsService(ctx)

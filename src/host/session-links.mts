@@ -11,7 +11,11 @@ export async function attachWorkerSession(registry: WorkspaceServices['workspace
   parentId: string, childId: string, cwd: string) {
   const workspace = registry?.list().find(item => item.sessionIds.includes(parentId))
   if (!registry || !workspace) return
-  const directory = registry.environments.mainDirectory(workspace.defaultEnvironmentId)
+  // 0.3 has only path. Never substitute a stale path for a 0.4 environment.
+  const directory = workspace.defaultEnvironmentId === undefined
+    ? workspace.path
+    : registry.environments?.mainDirectory(workspace.defaultEnvironmentId)
+  if (!directory) return
   if (directory !== cwd && directory !== await realpath(cwd)) return
   await workspace.attachSession(childId)
 }

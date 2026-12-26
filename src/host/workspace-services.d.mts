@@ -12,7 +12,15 @@ export interface TaskExecution {
   concludeTurn?(): void
 }
 
+export interface WorkerRequest {
+  agent: Agent
+  signal: AbortSignal
+  turn: number
+  failure?: {code?: string, message?: string}
+}
+
 interface HostEvents {
+  'agent/request-error': [WorkerRequest, () => Promise<unknown>]
   'workspace/session-archived': [{sessionId: string}]
   'subagent/start': [{id: string}]
   'agent/request-finish': [
@@ -39,8 +47,8 @@ export interface WorkspaceServices {
   workspaceRegistry?: {
     readonly archivedSessionIds?: readonly string[]
     archiveSession?(id: string): Promise<void>
-    environments: { mainDirectory(id: string): string }
-    list(): readonly { defaultEnvironmentId: string, sessionIds: readonly string[], attachSession(id: string): Promise<void> }[]
+    environments?: { mainDirectory(id: string): string }
+    list(): readonly { path?: string, defaultEnvironmentId?: string, sessionIds: readonly string[], attachSession(id: string): Promise<void> }[]
   }
   sessions?: {
     get?(id: string): Session | undefined
