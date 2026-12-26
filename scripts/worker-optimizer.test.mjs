@@ -659,3 +659,22 @@ test('coordinator folds only authenticated, answered notifications and keeps ver
     pruneCoordinator(ctx, session, goals);
     assert.equal(events.length, length);
 });
+test('worker snapshots fold the initial wrapper only when every runtime section is unchanged', async () => {
+    const { isolateHistory } = await import('../lib/worker-history.mjs');
+    const { session, ctx, nodes, add } = historyFixture();
+    const snapshot = (policy, suffix = ':') => {
+        const sections = ['working-directory:current', 'sandbox:policy', 'approval:policy', 'subagent:identity']
+            .map(name => ({ name, text: name === 'sandbox:policy' ? policy : name }));
+        const text = '<system-reminder>\nThe following information describes your current session' +
+            suffix + '\n\n' + sections.map(s => s.text).join('\n\n') + '\n</system-reminder>';
+        return add('user/message', { role: 'user', source: { kind: 'runtime-context', form: 'snapshot', sections },
+            content: [{ type: 'text', text }] });
+    };
+    const initial = snapshot('restricted');
+    const extra = snapshot('restricted', ': additional instructions');
+    const latest = snapshot('restricted', '. It replaces earlier versions of this context, including any retained in conversation summaries.');
+    const changed = snapshot('read-only');
+    isolateHistory(ctx, session, { previousStageId: 'previous', eventStart: nodes.length });
+    assert.ok(!nodes.includes(initial));
+    assert.ok([extra, latest, changed].every(seq => nodes.includes(seq)));
+});
