@@ -1,3 +1,4 @@
+import { createNotice } from './coordinator-messages.mjs'
 import { unreadNotice } from './workspace-board.mjs'
 import { scopes, preemptiveFiles, mergedResourcePools } from './workspace-scopes.mjs'
 import { isWorkspace, prepare, persist } from './workspace-store.mjs'
@@ -730,7 +731,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
     const register = (suffix: string, description: string, properties: object, required: string[], execute: (agent: Agent, args: TaskInput, callId: string) => Promise<unknown>, options: LoadOptions = {}) => registerPublicTool(tools(), {
       name: `pstack_task_${suffix}`, description,
       parameters: { type: 'object', properties, required, additionalProperties: false },
-      output: { schema: { type: 'object', additionalProperties: true }, render: (_args: unknown, value: unknown) => [{ type: 'text', text: JSON.stringify(value) }] },
+      output: { schema: { type: 'object', additionalProperties: true }, render: (_args: unknown, value: unknown) => [{ type: 'text', text: JSON.stringify(suffix === 'create' ? createNotice(value) : value) }] },
       async execute(args, exec) {
         await guard(exec.agent, options)
         exec.signal?.throwIfAborted()

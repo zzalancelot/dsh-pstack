@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util'
+import { isRecord } from '../shared/contracts.mjs'
 import { parallelEvidence } from './parallel-work.mjs'
 import type { Goal, SessionEvent, Task, Tree } from './workspace-domain.mjs'
 import { discussing } from './requirements.mjs'
@@ -28,6 +30,19 @@ export function receipt(goal: Goal, tasks: Task[]) {
   return { ...summary(first), accepted: true, acceptanceLevel: goal.acceptanceLevel, goalId: goal.id,
     tasks: tasks.map(t => summary(t)),
     message: '已接单 ' + goal.id + '，后台执行中，可继续提交需求。' + receiptScope(goal, tasks, first) }
+}
+
+// Keep the service contract intact. Single-task receipts repeat the same
+// summary at the top level and in tasks[0] on every later parent request.
+export function createNotice(value: unknown) {
+  if (!isRecord(value) || value.accepted !== true || !value.goalId || !value.id ||
+      !Array.isArray(value.tasks) || value.tasks.length !== 1) return value
+  const { tasks, ...receipt } = value
+  const task = tasks[0]
+  if (!isRecord(task) || task.id !== receipt.id ||
+      !Object.entries(task).every(([key, field]) => Object.hasOwn(receipt, key) && isDeepStrictEqual(receipt[key], field)))
+    return value
+  return receipt
 }
 
 // Pair a coordinator's own terminal notifications with the answer the user

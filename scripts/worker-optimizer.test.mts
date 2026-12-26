@@ -713,3 +713,16 @@ test('terminal failure notices retain every diagnostic and leave verifier receip
   const incomplete = { ...receipt, terminal: false }
   assert.equal(checkNotice(incomplete), incomplete)
 })
+
+test('create display removes only an exact single task duplicate and preserves the service result', async () => {
+  const { createNotice } = await import('../lib/coordinator-messages.mjs')
+  const first = { id: 'T', goalId: 'G', capabilities: { read: true }, status: 'running' }
+  const receipt = { ...first, message: 'accepted', accepted: true }
+  const service = { ...receipt, tasks: [structuredClone(first)] }
+  assert.deepEqual(createNotice(service), receipt)
+  assert.equal(service.tasks.length, 1)
+  for (const tasks of [[first, first], [{ ...first, extra: 2 }], [{ ...first, capabilities: { read: false } }]]) {
+    const value = { ...service, tasks }
+    assert.equal(createNotice(value), value)
+  }
+})
