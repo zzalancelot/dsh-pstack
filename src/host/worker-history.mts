@@ -51,6 +51,7 @@ export function isolateHistory(ctx: WorkspaceContext, session: Session, task: Hi
   // Only deduplicate these four known sections from completed stages.
   // Preserve all policy changes, unknown sections and original audit events.
   const latestTools = new Set<string>()
+  const partial = new Map<number, Set<string>>()
   const seen = new Set<string>(), redundant = new Set<number>()
   for (let i = view.nodes.length - 1; i >= 0; i--) {
     const e = view.nodes[i]
@@ -65,8 +66,10 @@ export function isolateHistory(ctx: WorkspaceContext, session: Session, task: Hi
         (part.type === 'tool-addition' || part.type === 'tool-removal') &&
         typeof part.toolName === 'string' ? part.toolName : '')
       if (!names.every(Boolean)) continue
-      if (names.every(name => latestTools.has(name))) redundant.add(e.seq)
-      else for (const name of names) latestTools.add(name)
+      const keep = names.filter(name => !latestTools.has(name))
+      if (!keep.length) redundant.add(e.seq)
+      else if (keep.length < names.length) partial.set(e.seq, new Set(keep))
+      for (const name of keep) latestTools.add(name)
       continue
     }
     if (e.type !== 'user/message') continue
@@ -99,6 +102,15 @@ export function isolateHistory(ctx: WorkspaceContext, session: Session, task: Hi
   for (const e of view.nodes) {
     if (!e || e.seq >= task.eventStart || session.isOwnSeq?.(e.seq) === false) { flush(); continue }
     if (redundant.has(e.seq)) { group.push(e); continue }
+    const keep = partial.get(e.seq)
+    if (keep && e.data.message) {
+      flush()
+      const msg = e.data.message
+      const content = msg.content.filter(part => isRecord(part) && typeof part.toolName === 'string' && keep.has(part.toolName))
+      view.replace([e], e.type, { ...e.data, message: { ...msg, id: randomUUID(), content } })
+      changed = true
+      continue
+    }
     const msg = session.deriveEventMessage?.(e)
     if (msg?.role === 'assistant') {
       for (const p of msg.content) if (p.type === 'tool-call') {

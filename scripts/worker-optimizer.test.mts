@@ -750,3 +750,22 @@ test('read previews omit repeated workspace paths but retain mismatches, citatio
   assert.ok(events[nodes[3]!]!.data.message.content[0].text.includes('/elsewhere'))
   assert.ok(readPage(task, 'read-' + source, 0, session).text.startsWith('<path>' + cwd))
 })
+
+test('mixed registry deltas preserve the latest state of each tool and all unknown fields', async () => {
+  const { isolateHistory } = await import('../lib/worker-history.mjs')
+  const { session, ctx, nodes, events, add } = historyFixture()
+  const read = { type: 'tool-addition', toolName: 'read' }
+  const write = { type: 'tool-removal', toolName: 'write' }
+  const registry = (content: Fixture[]) => add('developer/message', {
+    role: 'developer', source: { kind: 'tool-registry' }, content }, { headerSeq: 17 })
+  const original = registry([read, write])
+  const unknown = registry([{ ...read, policy: 'preserve' }, write])
+  const last = registry([{ type: 'tool-removal', toolName: 'read' }])
+  isolateHistory(ctx, session, { previousStageId: 'previous', eventStart: nodes.length })
+  const view = events[nodes[0]!]!
+  assert.deepEqual(view.data.message.content, [write])
+  assert.equal(view.type, 'developer/message')
+  assert.equal(view.data.headerSeq, 17)
+  assert.deepEqual(nodes.slice(1), [unknown, last])
+  assert.deepEqual(events[original]!.data.message.content, [read, write])
+})
