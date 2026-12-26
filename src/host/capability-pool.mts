@@ -288,6 +288,17 @@ export function createCapabilityPool(ctx: CapabilityContext, dir: string, signal
       state.workflowLoaded = true
       if (mode('filesystem.read') !== 'disabled') touch(state, 'filesystem.read')
     }
+    // Preparation may have idled the write tools before the first edit.
+    // Re-select once on recovery. admits still checks the live grant, tool
+    // policy and task status on every capture, including later idle expiry.
+    if (!state.recoveryLoaded && !state.job.native && !state.job.routing && !state.job.clarifying &&
+        task?.id === state.id && task.resumedBeforeWrite && task.role === 'worker' &&
+        task.taskType === 'development' && task.granted && task.writeScopes?.length &&
+        !task.paused && !task.park && !view?.readOnly && !view?.closing) {
+      state.recoveryLoaded = true
+      if (mode('filesystem.read') !== 'disabled') touch(state, 'filesystem.read')
+      if (mode('filesystem.write') !== 'disabled') touch(state, 'filesystem.write')
+    }
     state.known = new Set(available(agent).map(t => t.name))
     const allowed = new Set([...state.known].filter(n =>
       state.fallback ? n === (state.job.native ? 'pstack_worker' : 'pstack_work') : admits(state, n, view)))

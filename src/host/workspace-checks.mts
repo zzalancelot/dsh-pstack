@@ -219,9 +219,22 @@ export function probeSandbox(tools: Registry, exec: Execution, task: Task, provi
 
 // Keep native receipts and stored evidence intact. Hashes are for the
 // verifier. The model needs the check id, result and actual command output.
+// The worker's next step and the final PASS gate must agree. Order by
+// launch, as checks in a batch can finish out of order.
+export function checkStatus(checks: readonly { suite: string, passed: boolean, fingerprint?: string }[] | undefined, hash: string) {
+  const latest = new Map(checks?.map(c => [c.suite, c]))
+  const missing = [...latest.values()].filter(c => !c.passed || c.fingerprint !== hash).map(c => c.suite)
+  return { latest, missing }
+}
+
 export function checkNotice(value: unknown) {
   if (!isRecord(value) || typeof value.passed !== 'boolean' || value.terminal !== true || !value.id || !value.outputHash) return value
   const { fingerprint, commandHash, outputHash, at, ...receipt } = value
+  // Keep names, diagnostics and overall duration. The stored proof and
+  // outputHash still refer to the original Node test runner output.
+  if (receipt.suite === 'node' && receipt.passed && typeof receipt.output === 'string') {
+    receipt.output = receipt.output.replace(/^([ \t]*✔ .+) \(\d+(?:\.\d+)?ms\)$/gm, '$1')
+  }
   return receipt
 }
 

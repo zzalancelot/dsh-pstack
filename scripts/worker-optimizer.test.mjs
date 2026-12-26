@@ -743,7 +743,12 @@ test('mixed registry deltas preserve the latest state of each tool and all unkno
     const view = events[nodes[0]];
     assert.deepEqual(view.data.message.content, [write]);
     assert.equal(view.type, 'developer/message');
-    assert.equal(view.data.headerSeq, 17);
+    assert.equal(Object.hasOwn(view.data, 'headerSeq'), false);
+    assert.equal(events[original].data.headerSeq, 17);
+    if (process.env.DSH_HOST_MODULE_ROOT) {
+        const host = await import(pathToFileURL(join(process.env.DSH_HOST_MODULE_ROOT, 'dsh-session', 'lib/index.js')).href);
+        host.validateSessionEventData?.(view, 'pruned removal');
+    }
     assert.deepEqual(nodes.slice(1), [unknown, last]);
     assert.deepEqual(events[original].data.message.content, [read, write]);
 });
@@ -760,4 +765,73 @@ test('separate archived groups retain the current-assignment boundary across pol
     const notices = nodes.filter(id => id > current).map(id => events[id].data.content[0].text);
     assert.equal(notices.length, 2);
     assert.ok(notices.every(text => /archived/i.test(text) && /current assignment only/i.test(text) && text.length <= 40));
+});
+test('mixed registry updates keep the original header when an addition survives', async () => {
+    const { isolateHistory } = await import('../lib/worker-history.mjs');
+    const { session, ctx, nodes, events, add } = historyFixture();
+    const changes = ['read', 'write'].map(toolName => ({ type: 'tool-addition', toolName }));
+    for (const content of [changes, changes.slice(1)])
+        add('developer/message', {
+            role: 'developer', source: { kind: 'tool-registry' }, content
+        }, { headerSeq: 17 });
+    isolateHistory(ctx, session, { previousStageId: 'previous', eventStart: nodes.length });
+    const view = events[nodes[0]];
+    assert.equal(view.data.headerSeq, 17);
+    assert.deepEqual(view.data.message.content, changes.slice(0, 1));
+    if (process.env.DSH_HOST_MODULE_ROOT) {
+        const host = await import(pathToFileURL(join(process.env.DSH_HOST_MODULE_ROOT, 'dsh-session', 'lib/index.js')).href);
+        host.validateSessionEventData?.(view, 'pruned addition');
+    }
+});
+test('only successful Node summaries elide individual timings and preserve the original log', async () => {
+    const { checkNotice } = await import('../lib/workspace-checks.mjs');
+    const output = '✔ task (5ms) (0.123456ms)\n  ✔ nested (1ms)\nlog (3ms)\nℹ pass 2\nℹ duration_ms 4';
+    const value = Object.freeze({ terminal: true, suite: 'node', passed: true, id: 'ok', outputHash: 'hash', output });
+    assert.deepEqual(checkNotice(value), { terminal: true, suite: 'node', passed: true, id: 'ok',
+        output: '✔ task (5ms)\n  ✔ nested\nlog (3ms)\nℹ pass 2\nℹ duration_ms 4' });
+    for (const extra of [{ passed: false }, { suite: 'custom' }, { terminal: false }])
+        assert.equal(checkNotice({ ...value, ...extra }).output, output);
+    assert.equal(value.output, output);
+});
+test('PASS guidance tracks the latest check per suite against the current fingerprint', async () => {
+    const { checkStatus } = await import('../lib/workspace-checks.mjs');
+    const row = (suite, passed, fingerprint = 'current') => ({ suite, passed, fingerprint });
+    const checks = [row('node', true, 'old'), row('runtime', false), row('inspect', false), row('inspect', true)];
+    assert.deepEqual(checkStatus(checks, 'current').missing, ['node', 'runtime']);
+    assert.deepEqual(checkStatus([...checks, row('runtime', true), row('node', true)], 'current').missing, []);
+    assert.deepEqual(checkStatus([...checks, row('inspect', false)], 'current').missing, ['node', 'runtime', 'inspect']);
+    assert.equal(checkStatus(undefined, 'current').latest.size, 0);
+});
+test('pre-write recovery refreshes idle tools once for the current writable grant only', async (t) => {
+    const f = await fixture(t), opt = f.make();
+    const names = ['read', 'write', 'edit', 'pstack_work'];
+    const masks = [];
+    f.services.tools = { getAll: () => names.filter(n => masks.every(m => !m.has(n))).map(name => ({ name })) };
+    const session = { snapshotEvents: () => [] };
+    const agent = { session, inject() { }, ctx: { get: () => ({ restrict({ deny }) {
+                    const mask = new Set(deny);
+                    masks.push(mask);
+                    return () => masks.splice(masks.indexOf(mask), 1);
+                } }) } };
+    const task = { id: 'task', role: 'worker', taskType: 'development', status: 'running',
+        granted: true, writeScopes: ['src'], resumedBeforeWrite: false };
+    const view = { task, readOnly: false };
+    opt.pool.bind(agent, { taskId: task.id, directWorker: true }, () => view);
+    const visible = () => f.services.tools.getAll().map((item) => item.name);
+    opt.pool.capture(session);
+    assert.ok(!visible().includes('write'));
+    task.resumedBeforeWrite = true;
+    view.readOnly = true;
+    opt.pool.capture(session);
+    assert.ok(!visible().includes('write'));
+    view.readOnly = false;
+    task.granted = false;
+    opt.pool.capture(session);
+    assert.ok(!visible().includes('write'));
+    task.granted = true;
+    opt.pool.capture(session);
+    assert.deepEqual(visible(), names);
+    for (let step = 1; step <= 32; step++)
+        opt.pool.event(session, { type: 'step/end', data: { turn: 2, step } });
+    assert.ok(!visible().includes('write'));
 });

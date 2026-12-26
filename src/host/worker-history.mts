@@ -107,7 +107,10 @@ export function isolateHistory(ctx: WorkspaceContext, session: Session, task: Hi
       flush()
       const msg = e.data.message
       const content = msg.content.filter(part => isRecord(part) && typeof part.toolName === 'string' && keep.has(part.toolName))
-      view.replace([e], e.type, { ...e.data, message: { ...msg, id: randomUUID(), content } })
+      // DSH requires headerSeq iff this exact delta contains additions.
+      const data = { ...e.data, message: { ...msg, id: randomUUID(), content } }
+      if (!content.some(part => part.type === 'tool-addition')) Reflect.deleteProperty(data, 'headerSeq')
+      view.replace([e], e.type, data)
       changed = true
       continue
     }

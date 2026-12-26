@@ -5,7 +5,7 @@ import { errorMessage } from '../shared/contracts.mjs'
 import { projectFingerprint } from './project-checks.mjs'
 import { discoverArtifacts } from './worker-discovery.mjs'
 import { inventory } from './worker-results.mjs'
-import { artifactScript, checkScript, probeSandbox, projectScripts, runCheck } from './workspace-checks.mjs'
+import { checkStatus, artifactScript, checkScript, probeSandbox, projectScripts, runCheck } from './workspace-checks.mjs'
 import type { Check, GoalTask, Task, Tree } from './workspace-domain.mjs'
 import { registerPlan } from './workspace-goals.mjs'
 import { allowsInventory, lookup, reportOnly } from './workspace-policy.mjs'
@@ -166,6 +166,17 @@ export function createWorkerChecks({ ctx, tools, pool, assignment, locked, save,
         throw new Error(errorMessage(failure) + ' Use pstack_check suite=inventory and targeted reads instead.')
       if (failure) throw failure
       const receipt = remote ? { ...result, remote } : result
+      if (!t.delivery && result?.terminal && result.fingerprint) {
+        const { latest, missing } = checkStatus(t.checks, result.fingerprint)
+        // Other calls from this step can still be in flight.
+        const pending = missing.filter(name => latest.get(name)?.fingerprint)
+        if (pending.length) {
+          const hint = !result.passed && args.script
+            ? ' Fix genuine failures. For expected errors assert child status and streams in memory (e.g. spawnSync). No temp files. Nonzero exit/rc markers fail checks.'
+            : ''
+          return { ...receipt, next: 'PASS needs fresh passing checks for: ' + pending.join(', ') + '.' + hint }
+        }
+      }
       if (t.delivery && result?.passed) return { ...receipt, next: t.delivery === 'hold'
         ? 'If the current stage file was saved, checkpoint now with evidence and hold=true.'
         : t.delivery === 'fail' ? 'Run the requested negative case with its actual exit status.'

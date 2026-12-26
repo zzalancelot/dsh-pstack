@@ -44,6 +44,7 @@ export interface TaskView {
     exploring?: boolean
     intakeStart?: number
     taskType?: string
+    resumedBeforeWrite?: boolean
     granted?: boolean
     role?: string
     acceptanceLevel?: string | undefined
@@ -66,6 +67,7 @@ export interface State {
   lastStep?: { turn: number; step: number }
   known?: Set<string>
   workflowLoaded?: boolean
+  recoveryLoaded?: boolean
   fallback?: boolean
   expect?: boolean
   starting?: boolean

@@ -43,7 +43,7 @@ import {
 } from './workspace-goals.mjs'
 import { hasScopeBarrier } from './workspace-scheduler.mjs'
 import { resourceIssue } from './workspace-resources.mjs'
-import { validateStages, validatePartial, hasReportEvidence, isCheck } from './workspace-checks.mjs'
+import { checkStatus, validateStages, validatePartial, hasReportEvidence, isCheck } from './workspace-checks.mjs'
 
 export { coordinatorNotice } from './coordinator-intake.mjs'
 export { createTaskUsage }
@@ -612,8 +612,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
             if (!task.granted && task.role !== 'acceptance') throw new Error('Unregistered worker')
             if (resourceIssue(task)) throw new Error(resourceIssue(task))
             const hash = await projectFingerprint(tree.cwd, task.auditLog, task.writeScopes)
-            const latest = new Map(task.checks?.map(c => [c.suite, c]))
-            const missing = [...latest.values()].filter(c => !c.passed || c.fingerprint !== hash).map(c => c.suite)
+            const { latest, missing } = checkStatus(task.checks, hash)
             if (!latest.size || missing.length) {
               const message = 'Current passing pstack_check evidence required' + (missing.length ? ' for: ' + missing.join(', ') : '')
               throw Object.assign(new Error(message), { code: 'PSTACK_CHECK_REQUIRED' })
