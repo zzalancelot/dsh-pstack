@@ -587,3 +587,93 @@ echo '{"type":"turn.completed","model":"served-model"}'`, { mode: 0o700 })
   assert.equal(result.cliModel.requested, 'pool-model')
   assert.equal(result.cliModel.reported, 'served-model')
 })
+
+function historyFixture() {
+  const events: Fixture[] = []
+  const nodes: number[] = []
+  const add = (type: string, message: Fixture, meta: Fixture = {}) => {
+    const seq = events.length
+    events.push({ type, seq, data: { ...(type === 'user/message' ? message : { message }), ...meta } })
+    nodes.push(seq)
+    return seq
+  }
+  const session = { id: 's', surface: { nodes }, eventAt: (seq: number) => events[seq],
+    snapshotEvents: () => events, isOwnSeq: () => true,
+    deriveEventMessage: (e: Fixture) => e.data.message ?? e.data,
+    append(batch: [string, Fixture, Fixture][]) {
+      for (const [type, data, options] of batch) {
+        const seq = events.length
+        events.push({ type, data, seq, ...options })
+        if (!options?.surfaceOp) continue
+        const { startSeq, endSeq } = options.surfaceOp
+        const start = nodes.indexOf(startSeq), end = nodes.indexOf(endSeq)
+        assert.ok(start >= 0 && end >= start)
+        nodes.splice(start, end - start + 1, seq)
+      }
+    } }
+  return { session, events, nodes, add, ctx: { get: () => ({ estimateMessage: () => 100 }) } }
+}
+
+test('long worker history folds superseded registry deltas without deleting policy or original evidence', async () => {
+  const { isolateHistory } = await import('../lib/worker-history.mjs')
+  const { session, ctx, nodes, events, add } = historyFixture()
+  const registry = (type: string, toolName: string) => add('developer/message', {
+    role: 'developer', source: { kind: 'tool-registry' }, content: [{ type, toolName }] })
+  const policy = add('developer/message', { role: 'developer', source: { kind: 'tool-registry' },
+    content: [{ type: 'text', text: 'Policy survives' }] })
+  const unique = registry('tool-removal', 'web')
+  for (let i = 0; i < 200; i++) {
+    registry('tool-addition', 'read')
+    add('user/message', { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'prior' }] })
+    registry('tool-removal', 'read')
+  }
+  const last = nodes.at(-1)!
+  const current = add('user/message', { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'current' }] })
+  isolateHistory(ctx, session, { previousStageId: 'prev', eventStart: current })
+  assert.deepEqual(nodes.filter(n => n <= current), [policy, unique, last, current])
+  assert.equal(nodes.length, 5)
+  assert.equal(events[3]!.data.content[0].text, 'prior')
+})
+
+test('pressure folds older replayable reads before another large step and preserves the latest and errors', async () => {
+  const { pruneReads } = await import('../lib/worker-history.mjs')
+  const { readPage } = await import('../lib/worker-results.mjs')
+  const { session, ctx, nodes, add } = historyFixture()
+  const read = (step: number, isError = false) => {
+    const id = 'read-' + nodes.length
+    add('assistant/message', { role: 'assistant', content: [{ type: 'tool-call', id, name: 'read' }] }, { turn: 1, step })
+    return add('tool/result', { role: 'tool', toolCallId: id, isError,
+      content: [{ type: 'text', text: id + 'x'.repeat(4000) }] }, { turn: 1, step })
+  }
+  const first = read(1), failed = read(1, true)
+  for (let i = 0; i < 6; i++) read(2)
+  const latest = read(3)
+  const task = { sessionId: 's', taskType: 'development' }
+  pruneReads(ctx, session, task, 1, 4)
+  assert.ok(!nodes.includes(first) && nodes.includes(failed) && nodes.includes(latest))
+  assert.match(readPage(task, 'read-' + first, 0, session).text, /^read-0x/)
+})
+
+test('coordinator folds only authenticated, answered notifications and keeps verbatim public history', async () => {
+  const { pruneCoordinator } = await import('../lib/worker-history.mjs')
+  const { session, ctx, nodes, add, events } = historyFixture()
+  const goals = [], retained = [], folded = []
+  for (let i = 1; i <= 8; i++) {
+    const id = 'G-' + i, notified = 's/' + id + '/1/verified/task-' + i
+    goals.push({ id, revision: 1, status: 'verified', notified })
+    const input = add('user/message', { source: { kind: 'user', rpcId: i === 1 ? 'other' : notified },
+      role: 'user', content: [{ type: 'text', text: '[pstack-result] ' + 'x'.repeat(1800) }] })
+    const answer = add('assistant/message', { role: 'assistant', content: [{ type: 'text', text: 'Answer ' + i }] })
+    add('turn/end', {}, { reason: { kind: i === 2 ? 'max-tokens' : 'completed' } })
+    nodes.pop()
+    retained.push(answer)
+    if (i <= 2 || i > 6) retained.push(input)
+    else folded.push(input)
+  }
+  pruneCoordinator(ctx, session, goals)
+  assert.ok(retained.every(seq => nodes.includes(seq)))
+  assert.ok(folded.every(seq => !nodes.includes(seq) && events[seq]!.data.content[0].text.length > 1800))
+  const length = events.length
+  pruneCoordinator(ctx, session, goals)
+  assert.equal(events.length, length)
+})

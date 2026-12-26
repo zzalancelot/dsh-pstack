@@ -5,6 +5,7 @@ export type HistoryTask = Pick<Task, 'taskType' | 'sessionId' | 'eventStart' | '
 import type { ToolGroup } from '../shared/tool-idle.mjs'
 import { toolGroup } from './capability-pool.mjs'
 import { evidenceIndex } from './workspace-evidence.mjs'
+import { isRecord } from '../shared/contracts.mjs'
 import { randomUUID } from 'node:crypto'
 
 // DSH's prune protocol changes only the model surface. Original events remain
@@ -49,11 +50,33 @@ export function isolateHistory(ctx: WorkspaceContext, session: Session, task: Hi
   // Keep the latest verbatim copy of every distinct DSH runtime reminder.
   // Only deduplicate these four known sections from completed stages.
   // Preserve all policy changes, unknown sections and original audit events.
+  const latestTools = new Set<string>()
   const seen = new Set<string>(), redundant = new Set<number>()
   for (let i = view.nodes.length - 1; i >= 0; i--) {
     const e = view.nodes[i]
-    if (!e || e.seq >= task.eventStart || e.type !== 'user/message' || !session.isOwnSeq?.(e.seq)) continue
+    if (!e || e.seq >= task.eventStart || !session.isOwnSeq?.(e.seq)) continue
+    if (e.type === 'developer/message') {
+      // Only machine deltas from the registry. Retain the last operation on
+      // every name verbatim, including removals. Unknown fields fail closed.
+      const msg = e.data.message
+      if (msg?.role !== 'developer' || msg.source?.kind !== 'tool-registry' ||
+          Object.keys(msg.source).length !== 1 || !msg.content.length) continue
+      const names = msg.content.map(part => isRecord(part) && Object.keys(part).length === 2 &&
+        (part.type === 'tool-addition' || part.type === 'tool-removal') &&
+        typeof part.toolName === 'string' ? part.toolName : '')
+      if (!names.every(Boolean)) continue
+      if (names.every(name => latestTools.has(name))) redundant.add(e.seq)
+      else for (const name of names) latestTools.add(name)
+      continue
+    }
+    if (e.type !== 'user/message') continue
     const m = session.deriveEventMessage?.(e)
+    if (m?.role === 'user' && m.source?.kind === 'skill-invocation' && m.source.name === 'pstack' &&
+        m.source.form === 'instructions' && m.content.length === 1 && m.content[0]?.text === 'Standard /pstack') {
+      if (seen.has('standard')) redundant.add(e.seq)
+      seen.add('standard')
+      continue
+    }
     if (m?.role !== 'user' || m.source?.kind !== 'runtime-context' ||
         m.source.sections?.map(s => s.name).join('|') !== 'working-directory:current|sandbox:policy|approval:policy|subagent:identity' ||
         m.content.length !== 1 || m.content[0]?.type !== 'text') continue
@@ -61,10 +84,11 @@ export function isolateHistory(ctx: WorkspaceContext, session: Session, task: Hi
     if (seen.has(key)) redundant.add(e.seq)
     else seen.add(key)
   }
-  // Never shadow system/developer instructions, approvals or unknown plugin
+  // Never shadow policy instructions, approvals or unknown plugin
   // messages. Only replace complete assistant/tool exchanges.
   for (const e of view.nodes) {
-    if (!e || e.seq >= task.eventStart) { flush(); continue }
+    if (!e || e.seq >= task.eventStart || session.isOwnSeq?.(e.seq) === false) { flush(); continue }
+    if (redundant.has(e.seq)) { group.push(e); continue }
     const msg = session.deriveEventMessage?.(e)
     if (msg?.role === 'assistant') {
       for (const p of msg.content) if (p.type === 'tool-call') {
@@ -73,8 +97,8 @@ export function isolateHistory(ctx: WorkspaceContext, session: Session, task: Hi
       }
     } else if (msg?.role === 'tool') {
       if (!msg.toolCallId || !calls.delete(msg.toolCallId)) safe = false
-    } else if (msg?.role !== 'user' || (!redundant.has(e.seq) &&
-        !['user','time-context','ptc-mode','skill-catalog','pstack-audit'].includes(msg.source?.kind ?? ''))) {
+    } else if (msg?.role !== 'user' ||
+        !['user','time-context','ptc-mode','skill-catalog','pstack-audit'].includes(msg.source?.kind ?? '')) {
       flush()
       continue
     }
@@ -130,9 +154,21 @@ export function pruneReads(ctx: WorkspaceContext, session: Session, task: Histor
   // Amortize prefix-cache invalidation. An eviction already changes the tool
   // list, so fold the newly idle results into the same request.
   const periodic = Number.isInteger(step) && step >= 5 && (step - 5) % 4 === 0
-  if (!task || (!periodic && !expired?.size)) return
+  const inspect = task && !task.native && task.taskType !== 'research' && step >= 4 && step % 2 === 0
+  if (!task || (!periodic && !expired?.size && !inspect)) return
   const view = projection(ctx, session)
   if (!view) return
+  // Keep the newest step intact and avoid invalidating a small cached
+  // prefix. Large batched reads can exceed the normal window in one step.
+  let volume = 0
+  if (inspect || periodic) for (const e of view.nodes) {
+    if (!e || e.type !== 'tool/result' || e.surfaceOp?.op === 'replace' || e.data.turn !== turn ||
+        !inTaskRange(task, e.seq) || e.data.message?.isError) continue
+    volume += e.data.message?.content[0]?.text?.length ?? 0
+    if (volume > 16384) break
+  }
+  const pressure = !task.native && task.taskType !== 'research' && volume > 16384
+  if (!pressure && !periodic && !expired?.size) return
   let retained = task.taskType === 'research' && !task.native ? 8192 : 0
   const calls = new Map<string, string>()
   const captured = task.native ? new Map<string, Evidence>() : new Map(evidenceIndex(session, task).map(row => [row.id, row]))
@@ -155,7 +191,9 @@ export function pruneReads(ctx: WorkspaceContext, session: Session, task: Histor
     // Large finished edits and checks are replayable via the same task-local
     // page mechanism. Leave the latest steps and failed checks intact.
     const replayable = !task.native && ['edit','write','pstack_check'].includes(name)
-    if (!retiring && !((read || replayable) && periodic && e.data.turn === turn && (e.data.step ?? 0) <= step - 4)) continue
+    const age = e.data.turn === turn && typeof e.data.step === 'number' ? step - e.data.step : 0
+    const early = pressure && read && age >= 2 && task.sessionId === session.id && session.isOwnSeq?.(e.seq)
+    if (!retiring && !early && !((read || replayable) && periodic && age >= 4)) continue
     if (!read && (!session.isOwnSeq?.(e.seq) || task.sessionId !== session.id)) continue
     const msg = session.deriveEventMessage?.(e)
     if (!msg || msg.isError || msg.content.length !== 1 || msg.content[0]?.type !== 'text') continue
@@ -176,6 +214,54 @@ export function pruneReads(ctx: WorkspaceContext, session: Session, task: Histor
     const preview = marker + text.slice(0, marker ? 65 : 140) + '\n[… ' + text.length + ' chars. ' + hint + (task.native ? 'pstack_worker ' : 'pstack_work ') +
       JSON.stringify({ action: 'page', pageId, offset: 0 }) + ']'
     view.replace([e], 'tool/result', { ...e.data, message: { ...msg, content: [{ type: 'text', text: preview }] } })
+  }
+  view.commit()
+}
+
+// Once the parent has delivered a visible answer, its internal notification
+// otherwise travels with every subsequent request. Keep actual user input,
+// public replies, unresolved work and the two latest goals intact.
+export function pruneCoordinator(ctx: WorkspaceContext, session: Session,
+  goals: readonly { id: string, revision: number, status: string, notified?: string }[]) {
+  if (goals.length < 6) return
+  const receipts = new Map<string, typeof goals[number]>()
+  for (const goal of goals.slice(0, -2)) {
+    if (['verified', 'failed'].includes(goal.status) &&
+        goal.notified?.startsWith([session.id, goal.id, goal.revision, goal.status, ''].join('/')))
+      receipts.set(goal.notified, goal)
+  }
+  if (!receipts.size) return
+  const view = projection(ctx, session)
+  if (!view) return
+  const visible = new Set(view.nodes.map(e => e?.seq))
+  const ready: [SessionEvent, string][] = []
+  let pending: SessionEvent | undefined
+  let answered = false
+  for (const e of session.snapshotEvents()) {
+    if (!session.isOwnSeq?.(e.seq) || e.surfaceOp?.op === 'replace') continue
+    if (e.type === 'user/message' && e.data.source?.kind === 'user') {
+      pending = visible.has(e.seq) && receipts.has(e.data.source.rpcId ?? '') &&
+        e.data.content?.length === 1 && e.data.content[0]?.type === 'text' &&
+        e.data.content[0].text?.startsWith('[pstack-result] ') ? e : undefined
+      answered = false
+    } else if (pending && e.type === 'assistant/message') {
+      const parts = e.data.message?.content ?? []
+      answered = visible.has(e.seq) && !parts.some(p => p.type === 'tool-call') &&
+        parts.some(p => p.type === 'text' && p.text?.trim())
+    } else if (pending && e.type === 'turn/end') {
+      const goal = receipts.get(pending.data.source?.rpcId ?? '')
+      if (goal && answered && e.data.reason?.kind === 'completed')
+        ready.push([pending, goal.id + ' ' + goal.status])
+      pending = undefined
+    }
+  }
+  // Amortize prefix invalidation across several settled requests.
+  if (ready.length < 4) return
+  for (const [event, label] of ready) {
+    view.replace([event], 'user/message', {
+      id: randomUUID(), role: 'user', source: { kind: 'pstack-audit', form: 'notice', summary: label },
+      content: [{ type: 'text', text: '[' + label + ']' }],
+    })
   }
   view.commit()
 }

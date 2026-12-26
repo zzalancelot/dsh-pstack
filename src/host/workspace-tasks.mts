@@ -14,6 +14,7 @@ import { evidenceIndex, partialOutput } from './workspace-evidence.mjs'
 import { rejectedText } from './report-coverage.mjs'
 import { stageUsage, stopReason } from './stage-limits.mjs'
 import { standardWorkers } from './standard-workers.mjs'
+import { pruneCoordinator } from './worker-history.mjs'
 import { createWorkerOptimizer } from './worker-optimizer.mjs'
 import { goalSessionId } from './workspace-goals.mjs'
 import { fullService } from './workspace-full.mjs'
@@ -835,6 +836,10 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
       if (job?.goalId) await load(job.coordinatorSessionId)
       restrictWorker(payload.agent)
       if (!job?.goalId) {
+        const root = payload.agent.session
+        const goals = trees.get(root.id)?.data.goals
+        if (!job && payload.step === 1 && goals?.length && visible(payload.agent))
+          pruneCoordinator(ctx, root, goals)
         const decision = await next()
         if (decision.kind !== 'enter' || !visible(payload.agent, true, full.preview(payload.agent.session))) return decision
         const messages = decision.messages.filter(m => m.source?.kind !== 'skill-catalog').map(m => {
