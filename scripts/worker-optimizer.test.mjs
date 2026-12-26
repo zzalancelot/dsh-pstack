@@ -747,3 +747,17 @@ test('mixed registry deltas preserve the latest state of each tool and all unkno
     assert.deepEqual(nodes.slice(1), [unknown, last]);
     assert.deepEqual(events[original].data.message.content, [read, write]);
 });
+test('separate archived groups retain the current-assignment boundary across policy messages', async () => {
+    const { isolateHistory } = await import('../lib/worker-history.mjs');
+    const { session, ctx, nodes, events, add } = historyFixture();
+    const old = () => add('user/message', { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'obsolete' }] });
+    old();
+    const policy = add('system/message', { role: 'system', content: [{ type: 'text', text: 'Keep read-only' }] });
+    old();
+    const current = old();
+    isolateHistory(ctx, session, { previousStageId: 'previous', eventStart: current });
+    assert.deepEqual(nodes.filter(id => id <= current), [policy, current]);
+    const notices = nodes.filter(id => id > current).map(id => events[id].data.content[0].text);
+    assert.equal(notices.length, 2);
+    assert.ok(notices.every(text => /archived/i.test(text) && /current assignment only/i.test(text) && text.length <= 40));
+});

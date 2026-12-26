@@ -39,7 +39,7 @@ export function isolateHistory(ctx: WorkspaceContext, session: Session, task: Hi
         (group.length > 1 || group[0]?.data.source?.kind !== 'pstack-audit')) {
       view.replace(group, 'user/message', {
         id: randomUUID(), role: 'user', source: { kind: 'pstack-audit', form: 'notice', summary: '历史任务已归档' },
-        content: [{ type: 'text', text: '[Prior work archived. Follow current assignment only.]' }],
+        content: [{ type: 'text', text: '[Archived. Current assignment only.]' }],
       })
       changed = true
     }
