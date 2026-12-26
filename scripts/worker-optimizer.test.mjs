@@ -683,3 +683,13 @@ test('worker snapshots fold the initial wrapper only when every runtime section 
     assert.ok(!nodes.includes(initial));
     assert.ok([extra, latest, changed].every(seq => nodes.includes(seq)));
 });
+test('terminal failure notices retain every diagnostic and leave verifier receipts untouched', async () => {
+    const { checkNotice } = await import('../lib/workspace-checks.mjs');
+    const diagnostics = { suite: 'runtime', terminal: true, passed: false, id: 'probe', exitCode: 7,
+        shellExitCode: 0, failures: [{ name: 'exit', exitCode: 7 }], output: 'exit=7\nexit=0', durationMs: 134 };
+    const receipt = Object.freeze({ ...diagnostics, fingerprint: 'project', outputHash: 'log', commandHash: 'script', at: 42 });
+    assert.deepEqual(checkNotice(receipt), diagnostics);
+    assert.equal(receipt.outputHash, 'log');
+    const incomplete = { ...receipt, terminal: false };
+    assert.equal(checkNotice(incomplete), incomplete);
+});

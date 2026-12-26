@@ -220,7 +220,7 @@ export function probeSandbox(tools: Registry, exec: Execution, task: Task, provi
 // Keep native receipts and stored evidence intact. Hashes are for the
 // verifier. The model needs the check id, result and actual command output.
 export function checkNotice(value: unknown) {
-  if (!isRecord(value) || !value.passed || !value.terminal || !value.id || !value.outputHash) return value
+  if (!isRecord(value) || typeof value.passed !== 'boolean' || value.terminal !== true || !value.id || !value.outputHash) return value
   const { fingerprint, commandHash, outputHash, at, ...receipt } = value
   return receipt
 }
