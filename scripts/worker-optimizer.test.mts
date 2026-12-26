@@ -726,3 +726,27 @@ test('create display removes only an exact single task duplicate and preserves t
     assert.equal(createNotice(value), value)
   }
 })
+
+test('read previews omit repeated workspace paths but retain mismatches, citations and full replay', async () => {
+  const { pruneReads } = await import('../lib/worker-history.mjs')
+  const { readPage } = await import('../lib/worker-results.mjs')
+  const { session, ctx, nodes, events, add } = historyFixture()
+  const cwd = '/project/' + 'x'.repeat(72)
+  Object.assign(session, { header: { cwd } })
+  const task = { sessionId: 's', taskType: 'development' }
+  const path = 'src/service.ts'
+  const read = (id: string, base: string) => {
+    add('assistant/message', { role: 'assistant', content: [{ type: 'tool-call', id, name: 'read' }] })
+    add('tool/call', {}, { name: 'read', callId: id, arguments: JSON.stringify({ path }) })
+    nodes.pop()
+    const text = '<path>' + base + '/' + path + '</path>\n<type>file</type>\n<content>\n1: ' + 'x'.repeat(1700)
+    return add('tool/result', { role: 'tool', toolCallId: id, content: [{ type: 'text', text }] }, { turn: 1, step: 1 })
+  }
+  const source = read('one', cwd)
+  read('two', '/elsewhere')
+  pruneReads(ctx, session, task, 1, 5)
+  const preview = events[nodes[1]!]!.data.message.content[0].text
+  assert.ok(!preview.includes('<path>') && preview.includes(path) && preview.includes('ev-' + source))
+  assert.ok(events[nodes[3]!]!.data.message.content[0].text.includes('/elsewhere'))
+  assert.ok(readPage(task, 'read-' + source, 0, session).text.startsWith('<path>' + cwd))
+})

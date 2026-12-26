@@ -221,7 +221,16 @@ export function pruneReads(ctx: WorkspaceContext, session: Session, task: Histor
     }
     const marker = entry?.from ? JSON.stringify([entry.id, entry.path?.slice(-180), entry.from, entry.to]) + ' ' : ''
     const hint = retiring ? 'Request ' + group + ' again to replay. ' : ''
-    const preview = marker + text.slice(0, marker ? 65 : 140) + '\n[… ' + text.length + ' chars. ' + hint + (task.native ? 'pstack_worker ' : 'pstack_work ') +
+    // A long DSH path can fill the entire preview. Only remove a header
+    // reconstructed exactly from the citation and this session's workspace.
+    let excerpt = text.slice(0, marker ? 65 : 140)
+    if (marker && entry?.tool === 'read' && entry.path && entry.path.length <= 180) {
+      const cwd = session.header?.cwd
+      const path = cwd && !entry.path.startsWith('/') ? cwd.replace(/\/$/, '') + '/' + entry.path : entry.path
+      const header = '<path>' + path + '</path>'
+      if (text.startsWith(header)) excerpt = excerpt.slice(header.length)
+    }
+    const preview = marker + excerpt + '\n[… ' + text.length + ' chars. ' + hint + (task.native ? 'pstack_worker ' : 'pstack_work ') +
       JSON.stringify({ action: 'page', pageId, offset: 0 }) + ']'
     view.replace([e], 'tool/result', { ...e.data, message: { ...msg, content: [{ type: 'text', text: preview }] } })
   }
