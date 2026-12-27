@@ -146,6 +146,8 @@ export function parallelIntake(tree: Tree, input: unknown, request: string | und
   for (const [index, task] of result.tasks.entries()) {
     const row = plan[index]!
     task.parallelId = row.id
+    if (row.reuseTaskId) task.reuseTaskId = row.reuseTaskId
+    if (row.holdSlot) task.holdSlot = true
     task.delivery = row.hold || holders.has(row.id) ? 'hold' : row.stopOnExit ? 'fail' : 'complete'
     if (task.delivery === 'hold' && (row.readOnly || row.stopOnExit))
       throw new Error('Checkpoint prerequisite must be a writer')
@@ -306,7 +308,7 @@ export function dependency(tree: Tree, id: string) {
   }
   return target
 }
-function validateDependencies(tree: Tree, task: Task, ids: string[]) {
+export function validateDependencies(tree: Tree, task: Task, ids: string[]) {
   const seen = new Set()
   function visit(id: string) {
     const next = dependency(tree, id)
@@ -315,6 +317,7 @@ function validateDependencies(tree: Tree, task: Task, ids: string[]) {
     seen.add(next.id)
     if (next.goalId !== task.goalId || next.revision !== task.revision) throw new Error('Invalid dependency')
     for (const other of next.dependencies ?? []) visit(other)
+    if (next.afterCheckpoint) visit(next.afterCheckpoint)
   }
   for (const id of ids) visit(id)
 }
@@ -346,6 +349,18 @@ function precedes(a: Task, b: Task) {
   if (oa !== ob) return oa < ob
   return String(a.sessionId ?? a.id).localeCompare(String(b.sessionId ?? b.id)) < 0
 }
+// Only host-captured delivery versions pin inputs. Worker prose is never a digest receipt.
+export async function changedInput(tree: Tree, task: Task, beforeStart = false) {
+  const versions = (task.plannedDependencies ?? []).flatMap(id => dependency(tree, id).outputVersion ?? [])
+    .filter(v => beforeStart || task.outputFile !== v.file || !task.writeScopes.includes(v.file))
+  if (!versions.length) return
+  const files: [string, string][] = []
+  await projectFingerprint(tree.cwd, task.auditLog, versions.map(v => v.file), files)
+  const actual = new Map(files)
+  const stale = versions.find(v => actual.get(v.file) !== v.digest)
+  return stale ? 'Changed prerequisite output: ' + stale.file : undefined
+}
+
 function unmetDependencies(tree: Tree, task: Task) {
   return (task.dependencies ?? []).map(id => dependency(tree, id))
     .filter(target => target.status !== 'completed').map(target => target.id)
@@ -479,13 +494,14 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
         delete t.afterCheckpoint
       }
     }
-    // Planned tasks have no session until every prerequisite succeeds.
+    // Ordered resumes may already have an idle session. Keep it parked until success.
     // A failed branch must settle too, or terminal notification never runs.
-    // Retry resolves through dependency(), restoring only unstarted descendants.
+    // Retry resolves through dependency(), restoring only descendants parked at this barrier.
     for (const t of group) {
-      if (!t.plannedDependencies || t.sessionId || t.paused || (t.status !== 'parked' && !t.dependencyFailure)) continue
+      if (!t.plannedDependencies || t.paused || (t.status !== 'parked' && !t.dependencyFailure)) continue
       const blocked = t.plannedDependencies.map(id => dependency(tree, id))
-        .filter(d => d.status === 'failed' || d.status === 'cancelled')
+        .filter(d => d.status === 'failed' || d.status === 'cancelled' ||
+          (t.parallelId && d.status === 'completed' && d.report?.verdict !== 'PASS'))
       if (blocked.length) {
         t.status = 'failed'
         t.dependencyFailure = true
@@ -675,6 +691,8 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
       if (t.blockers.length) continue
       t.plannedDependencies = t.plannedDependencies.map(id => dependency(tree, id).id)
       t.dependencies = list(t.dependencies?.map(id => dependency(tree, id).id))
+      const versions = t.plannedDependencies.flatMap(id => dependency(tree, id).outputVersion ?? [])
+      if (versions.length) t.readFiles = list([...(t.readFiles ?? []), ...versions.map(v => v.file)])
     }
     if (t.plan && !t.replan && !await grant(tree, t, cwdPeers)) { t.phase = 'resources'; continue }
     if (!t.plan || t.replan) { t.phase = 'design'; t.blockers = [] }

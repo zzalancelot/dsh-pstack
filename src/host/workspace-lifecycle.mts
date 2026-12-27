@@ -5,7 +5,7 @@ import { attachWorkerSession } from './session-links.mjs'
 import type { WorkspaceServices } from './workspace-services.mjs'
 import { customSuites, hasReportEvidence, suiteNames, validatePartial } from './workspace-checks.mjs'
 import { naturalDelivery } from './workspace-answer.mjs'
-import { reportOnly, goalBrief, lookup, record } from './workspace-goals.mjs'
+import { changedInput, reportOnly, goalBrief, lookup, record } from './workspace-goals.mjs'
 import { projectFingerprint } from './project-checks.mjs'
 import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
@@ -294,7 +294,7 @@ export function createTaskLifecycle({ stageLimits, controller, workspaceRegistry
     try {
       if (!released()) throw new Error('Previous worker has not released the session')
       const { agent } = await bounded(() => controller().resolveAgent(sessionId))
-      if (agent?.session?.id !== sessionId || (kind === 'follow-up' && !ownsWorker(tree, previous, agent.session)))
+      if (agent?.session?.id !== sessionId || (kind !== 'stage' && !ownsWorker(tree, previous, agent.session)))
         throw new Error('Previous worker session unavailable')
       if (occupied(await stateOf(sessionId))) throw new Error('Previous worker is still busy')
       session = agent.session
@@ -308,7 +308,7 @@ export function createTaskLifecycle({ stageLimits, controller, workspaceRegistry
     await locked(tree.session.id, async () => {
       if (stopped()) return
       if (!released() || planContinuation(tree, task)?.previous !== previous ||
-          (kind === 'follow-up' && !ownsWorker(tree, previous, session))) {
+          (kind !== 'stage' && !ownsWorker(tree, previous, session))) {
         if (kind === 'follow-up') return
         throw new Error('Previous worker has not released the session')
       }
@@ -328,6 +328,12 @@ export function createTaskLifecycle({ stageLimits, controller, workspaceRegistry
     try {
       if (stopped()) return
       if (!isEnabledNow()) throw new Error('Session controller unavailable')
+      // A dependency can change while the task waits for capacity.
+      if (task.plannedDependencies?.length) {
+        const stale = await changedInput(tree, task, !task.sessionId)
+        if (stopped()) return
+        if (stale) throw new Error(stale)
+      }
       if (!task.sessionId && task.goalId) await continueSession(tree, task, stopped)
       if (stopped()) return
       if (!task.sessionId) {
@@ -534,8 +540,13 @@ export function createTaskLifecycle({ stageLimits, controller, workspaceRegistry
             !task.report && !task.finalAttempt && !task.resourcePools?.length && !task.approvalId && !task.pauseRequested && child) {
           const events = taskEvents(child, task)
           const end = events.findLast(e => e.type === 'turn/end')?.data.reason?.kind
-          if ((end === 'max-tokens' || (task.delivery && end === 'completed')) &&
-              beforeFirstEdit(events, suite => suiteNames.includes(suite) && !customSuites.includes(suite)) &&
+          // An aborted child is not a successful delivery. Resume only from
+          // paired preparation calls with an unchanged, still-owned grant.
+          const quietAbort = end === 'aborted' && task.granted && task.baseline && !task.pendingReport &&
+            !task.interruptedWork && !task.deliveryRecovery && !task.resourceLease && !task.stopOnExit && !resourceIssue(task) &&
+            task.baseline.fingerprint === await projectFingerprint(tree.cwd, task.auditLog, task.writeScopes)
+          if ((quietAbort || end === 'max-tokens' || (task.delivery && end === 'completed')) &&
+              !abortRequested(tree) && beforeFirstEdit(events, suite => suiteNames.includes(suite) && !customSuites.includes(suite)) &&
               !stopReason(stageUsage(events), task, stageLimits ?? {})) {
             task.resumedBeforeWrite = true
             record(lookup(tree, task.goalId), 'resume-before-write', task.id)
@@ -577,6 +588,10 @@ export function createTaskLifecycle({ stageLimits, controller, workspaceRegistry
           const checks = [...new Map(task.checks?.map(c => [c.suite, c])).values()]
           if (!checks.length || checks.some(c => !c.passed || c.fingerprint !== hash)) throw new Error('Missing or stale test evidence')
           if (task.role === 'acceptance' && hash !== task.baseline?.fingerprint) throw new Error('Source changed during acceptance')
+        }
+        if (task.plannedDependencies?.length) {
+          const stale = await changedInput(tree, task)
+          if (stale) throw new Error(stale)
         }
         task.status = 'completed'
       }

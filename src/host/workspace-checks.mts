@@ -71,6 +71,17 @@ export function artifactScript(path: unknown, target: unknown) {
   ].join('\n')
 }
 
+// Bash 3 materializes heredocs on disk. Only a single literal stdin program
+// has a safe pipe equivalent. Keep expansions and compound scripts untouched.
+function literalStdin(script: string) {
+  const lines = script.split('\n')
+  const header = /^(node(?: --input-type=(?:module|commonjs))?(?: -)?|python3?(?: -)?)[ \t]*<<[ \t]*(['"])([A-Za-z_]\w*)\2[ \t]*$/.exec(lines[0] ?? '')
+  if (!header) return script
+  const end = lines.indexOf(header[3]!, 1)
+  if (end < 1 || lines.slice(end + 1).some(line => line.trim())) return script
+  return "printf '%s' " + quote(lines.slice(1, end).map(line => line + '\n').join('')) + ' | ' + header[1]
+}
+
 export function checkScript(suite: string, script?: unknown) {
   if (!suiteNames.includes(suite)) throw new Error('Unknown suite')
   if (!customSuites.includes(suite)) {
@@ -100,7 +111,7 @@ export function checkScript(suite: string, script?: unknown) {
     "trap '__pstack_rc=$?; if (( __pstack_status == 0 )); then __pstack_status=$__pstack_rc; fi' ERR",
     "trap '__pstack_rc=$?; if (( __pstack_rc == 0 && __pstack_status != 0 )); then exit $__pstack_status; fi' EXIT",
   ].join('\n')
-  return '/bin/bash -eu -o pipefail -c ' + quote(guard + '\n' + script)
+  return '/bin/bash -eu -o pipefail -c ' + quote(guard + '\n' + literalStdin(script))
 }
 
 export function validatePartial(task: Task, stages: Stage[] | undefined, fingerprint: string) {

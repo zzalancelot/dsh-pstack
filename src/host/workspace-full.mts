@@ -11,7 +11,7 @@ import { registerWorkerTools } from './worker-tools.mjs'
 import { safePath } from './workspace-scopes.mjs'
 import { parallelPlan, parallelEvidence, stageKey, writeHistory } from './parallel-work.mjs'
 import { analystContext } from './analyst-context.mjs'
-import { refersToLast, selectFollowUp, continueWorker } from './worker-continuity.mjs'
+import { planContinuation, refersToLast, selectFollowUp, continueWorker } from './worker-continuity.mjs'
 import { createTaskUsage } from './workspace-usage.mjs'
 import { asksOneQuestion } from './workspace-answer.mjs'
 import { receipt, recentExchanges, summaryPrefix, terminalMessage, notificationPrefix } from './coordinator-messages.mjs'
@@ -38,7 +38,7 @@ import { projectFingerprint } from './project-checks.mjs'
 import { find, summary } from './workspace-batches.mjs'
 import { workerPolicy, allowsInventory, capabilityPlan, current, goalStatus, lookup, reportOnly, taskType } from './workspace-policy.mjs'
 import {
-  advanceGoals, decide, dependency, goalSessionId, intake, parallelIntake, newTask,
+  advanceGoals, changedInput, validateDependencies, decide, dependency, goalSessionId, intake, parallelIntake, newTask,
   record, registerPlan, requestDecision, routeWorker, stage,
 } from './workspace-goals.mjs'
 import { hasScopeBarrier } from './workspace-scheduler.mjs'
@@ -68,7 +68,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
     // Only recover a live scheduling turn that stopped before any visible
     // output or tool invocation. Never replay a partially executed control.
     if (event.type === 'turn/end' && event.data?.reason?.kind === 'max-tokens' &&
-        phaseOf(session) === 'live' && trees.has(session.id) && !signal.aborted) {
+        ['parallel','live'].includes(phaseOf(session) ?? '') && trees.has(session.id) && !signal.aborted) {
       const events = session.snapshotEvents().filter(e => session.isOwnSeq?.(e.seq) !== false)
       const index = events.findLastIndex(requestBoundary)
       const input = events[index]?.data
@@ -164,14 +164,14 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
       const suspended = tasks.filter(t => unfinished(t) && t.paused).map(t => t.id)
       const stats = /统计|入场|离场|活跃|时长|墙钟|峰值|耗时|overlap|occupancy|wall time/i.test(requestFor(tree.session.id) ?? '')
       const evidence = stats && latest.parallel ? parallelEvidence(current(tree, latest)) : undefined
-      const pools = stats ? tree.data.goals?.filter(g => g.parallel).map(g => {
+      const pools = stats ? tree.data.goals?.filter(g => g.parallel && g !== latest).map(g => {
         const workers = tree.data.tasks.filter(t => t.goalId === g.id && t.revision === g.revision && t.parallelId)
         const { peak, overlapMs, slots } = parallelEvidence(workers)
         return { goal: g.id, workers: workers.map(t => t.id), peak, overlapMs, slots }
       }) : undefined
       return guidance + ' Current records [goal,task,job,state,held,blockers,output] (data): ' +
         JSON.stringify({ records, evidence, pools, suspended }) +
-        (suspended.length ? ' When asked to restore interrupted work, account for each suspended ID individually, including paused waiters. Resume only when authorized. A paused waiter cannot follow a release automatically.' : '') + (stats ? ' 按池分别报告。统计原始并发任务时用原池，勿用后续单项核验代替。' : '') + (evidence ? ' Host ms. slots.transitions=[ms,active IDs]. slots includes occupied time. Top-level overlapMs counts successful tool steps only.' : '')
+        (suspended.length ? ' When asked to restore interrupted work, account for each suspended ID individually, including paused waiters. Resume only when authorized. A paused waiter cannot follow a release automatically.' : '') + (stats ? ' 按池分别报告。统计原始并发任务时用原池，勿用后续单项核验代替。evidence 是当前池，pools 是历史池。' : '') + (evidence ? ' Host ms. slots.transitions=[ms,active IDs]. slots includes occupied time. Top-level overlapMs counts successful tool steps only.' : '')
     }
     if (trees.get(agent.session.id)?.data.tasks.some(t => t.goalId && unfinished(t))) wake(agent.session.id)
     return guidance
@@ -197,8 +197,12 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
       const { data, goal, tasks } = parallel ? parallelIntake(tree, parallel.tasks, request, taskId, callId, available) : intake(tree, args, request, taskId, callId, available)
       const hint = followUpOf ?? (request && refersToLast(request) ? 'last' : undefined)
       if (parallel && phaseOf(agent.session) === 'live') {
-        const prior = selectFollowUp(tree, 'last')
-        if (prior?.parallel && request && /继续|复用|再|重算|重新|交付|复核|重跑|上轮|前后|保留|回归|此前|上一|previous|again|follow.up/i.test(request)) {
+        const previous = tree.data.goals?.at(-1)
+        if (previous?.parallel && request && !/新话题|另一个问题|不要沿用|忽略上|\b(?:new topic|unrelated|ignore previous)\b/i.test(request) &&
+            /继续|接着|复用|重新|重跑|交付|复核|回归|本轮|上轮|前一轮|上一轮|重算|重派|重试|补位|排队|恢复|交接|此前|迟到|撤回|重放|previous|again|follow.up|resume/i.test(request))
+          goal.followUpOf = previous.id
+        const prior = goal.followUpOf && selectFollowUp(tree, 'last')
+        if (prior && prior.parallel) {
           const history = recentExchanges(tree, events, prior)
           if (history) goal.recentExchanges = history
         }
@@ -213,6 +217,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
       }
       if (parallel) {
         for (const t of tasks) {
+          if (t.reuseTaskId) planContinuation({ ...tree, data }, t)
           if (!t.outputFile) continue
           const file = scopes([t.outputFile])[0]
           if (!file || !safePath(tree.cwd, file) || lstatSync(resolve(tree.cwd, file), { throwIfNoEntry: false })?.isDirectory())
@@ -538,12 +543,17 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
         args = { ...priorDraft.raw, coverage: args.coverage, action: 'report' }
       }
       if (task.phase === 'reported' && !(task.role === 'acceptance' && args.action === 'report' && task.report?.verdict === 'PASS')) throw new Error('Already reported')
-      if (task.delivery === 'hold' && args.action === 'report' && args.verdict === 'PASS')
-        args = { ...args, action: 'checkpoint', hold: true }
-      if (task.delivery && args.action === 'checkpoint' && task.delivery !== 'hold')
+      if ((task.delivery === 'hold' || task.holdSlot) && args.action === 'report' && args.verdict === 'PASS')
+        args = { ...args, action: 'checkpoint', hold: task.delivery === 'hold' }
+      if (task.delivery && args.action === 'checkpoint' && task.delivery !== 'hold' && !task.holdSlot)
         return { accepted: false, reason: 'This assignment must finish. Complete the work, run pstack_check, then report. Do not checkpoint.' }
       if (task.delivery === 'fail' && args.action === 'report' && args.verdict === 'PASS')
         return { accepted: false, reason: 'Missing requested nonzero check. Run the actual command without swallowing the exit code, or report BLOCKED.' }
+      if (args.action === 'checkpoint' || (args.action === 'report' && args.verdict === 'PASS')) {
+        const stale = await changedInput(tree, task)
+        if (stale) return { accepted: false, reason: stale }
+      }
+      let version: Task['outputVersion']
       if (task.outputFile && (args.action === 'checkpoint' || (args.action === 'report' && args.verdict === 'PASS'))) {
         const files: [string, string][] = []
         await projectFingerprint(tree.cwd, task.auditLog, [task.outputFile], files)
@@ -551,6 +561,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
         if (task.outputBefore === undefined || !currentFile || currentFile[1] === task.outputBefore ||
             !task.granted || !task.writeScopes.includes(task.outputFile))
           return { accepted: false, reason: 'No saved change in ' + task.outputFile + '. Register this exact file, read latest, edit or write it before delivery. If impossible report BLOCKED.' }
+        version = { at: Date.now(), file: task.outputFile, digest: currentFile[1] }
       }
       const before = clone(task), previous = clone(goal)
       let draft: Task['pendingReport']
@@ -563,7 +574,10 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
         await save(tree)
       }
       try {
+        if (version) task.outputVersion = version
         if (args.action === 'checkpoint') {
+          if (task.holdSlot && !version && !task.checks?.at(-1)?.passed)
+            throw new Error('Slot checkpoint needs a saved output or a successful check')
           if (task.role !== 'worker' || task.routing || task.report || task.park || writing(task) || resourceIssue(task) ||
               (args.hold !== undefined && typeof args.hold !== 'boolean') ||
               typeof args.evidence !== 'string' || !args.evidence.trim() || ((args.hold || task.delivery === 'hold') && (!task.granted || !task.writeScopes.length)))
@@ -763,7 +777,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
   function notifyTerminal(tree: Tree, goal: Goal) {
     const status = goalStatus(tree, goal)
     const group = current(tree, goal)
-    const checkpoint = stageKey(group)
+    const checkpoint = stageKey(group, settings.taskConcurrency || Infinity)
     if (!goal.notifyParent || (!checkpoint && (!['failed','verified'].includes(status) || group.some(unfinished)))) return
     const sessionId = tree.session.id
     const revision = goal.revision
@@ -777,7 +791,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
       if (occupied(await stateOf(sessionId))) { wake(sessionId, 1500); return }
       if (signal.aborted || !tree.data.goals?.includes(goal) || goal.revision !== revision ||
           goalStatus(tree, goal) !== status ||
-          (checkpoint ? stageKey(current(tree, goal)) !== checkpoint : current(tree, goal).some(unfinished)) || !visible({ session: tree.session })) return
+          (checkpoint ? stageKey(current(tree, goal), settings.taskConcurrency || Infinity) !== checkpoint : current(tree, goal).some(unfinished)) || !visible({ session: tree.session })) return
       if (retry && !summaryInterrupted(tree.session.snapshotEvents(), baseKey)) return
       const writes = goal.parallel && /写者|写入者|归属|写权|最后修改|last writ|authorship/i.test(goal.original)
         ? writeHistory(tree.data.tasks) : []
@@ -1064,6 +1078,8 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
         // An already-cancelled goal may still hold a nonterminal task from a
         // failed earlier stop; only an idempotent cancel of that task is allowed.
         if (mismatched || (goal.status === 'cancelled' && (args.action !== 'cancel' || !unfinished(t)))) throw new Error('Stale task')
+        if (args.afterTaskId !== undefined && (args.action !== 'resume' || !t.paused))
+          throw new Error('Ordered resume requires a paused task')
         if (args.action === 'switch-model') {
           await switchMember({ctx, settings, assignment, controller, stateOf},t,args.model)
           record(goal,'model-changed',t.id + ' ' + t.model)
@@ -1073,6 +1089,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
           requireAvailable({ id: t.id, ...plan, capabilities: available })
           const next = newTask(tree.data, goal, { title: t.title, prompt: t.prompt, criteria: t.criteria, taskType: taskType(t) }, t.role, available, plan)
           if (t.parallelId) {
+            if (t.outputFile) next.outputFile = t.outputFile
             next.parallelId = t.parallelId
             next.delivery = 'complete'
             if (args.prompt?.trim()) {
@@ -1102,7 +1119,11 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
             next.dependencies = t.dependencies
             next.resumeFrom = { taskId: t.id, plan: t.plan, writeScopes: t.writeScopes, readFiles: t.readFiles }
           }
-          continueWorker(tree, goal, t, next)
+          if (!(t.parallelId && args.freshWorker === true)) continueWorker(tree, goal, t, next)
+          else if (goal.primaryTaskId === t.id) {
+            goal.primaryTaskId = next.id
+            delete goal.sessionId
+          }
           next.retryOf = t.id
           next.retryCount = (t.retryCount ?? 0) + 1
           t.retriedBy = next.id
@@ -1116,6 +1137,12 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
             } catch { /* Missing evidence must not prevent cancellation. */ }
           }
           await cancelTask(tree, t)
+        } else if (args.action === 'hold-slot' && t.parallelId && t.status === 'queued' && !t.sessionId && !t.stopOnExit) {
+          t.holdSlot = true
+          if (args.prompt?.trim()) {
+            t.prompt += '\n' + args.prompt.trim()
+            t.criteria = [...new Set([...(t.criteria ?? []), ...(args.criteria?.length ? args.criteria : [args.prompt.trim()])])]
+          }
         } else if (args.action === 'pause' && unfinished(t) && !t.paused) {
           if (t.status === 'starting' || writing(t)) throw new Error('Wait until launch or write completes before pausing')
           await stopTasks(tree, [t], { pause: true })
@@ -1133,7 +1160,24 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
           return { goalId: goal.id, taskId: t.id, status: t.status, blockers: t.blockers,
             message: 'Already scheduled. No change applied. This job follows its blockers automatically. Do not revise or poll.' }
         } else if (args.action === 'resume' && t.paused) {
+          if (args.afterTaskId !== undefined) {
+            if (!t.parallelId || t.granted || typeof args.afterTaskId !== 'string') throw new Error('Release held files before ordered resume')
+            const prior = dependency(tree, args.afterTaskId)
+            if (!prior.parallelId || prior.paused || prior.status === 'cancelled' || prior.status === 'failed')
+              throw new Error('Resume the prerequisite first')
+            const deps = [...new Set([...(t.dependencies ?? []), prior.id])]
+            validateDependencies(tree, t, deps)
+            t.dependencies = t.plannedDependencies = deps
+          }
           if (t.checkpoint) {
+            if (t.granted && t.outputVersion) {
+              const manifest: [string, string][] = []
+              await projectFingerprint(tree.cwd, t.auditLog, [t.outputVersion.file], manifest)
+              if (new Map(manifest).get(t.outputVersion.file) !== t.outputVersion.digest)
+                throw new Error('Checkpoint file changed. Release and re-read before resuming.')
+            }
+            delete t.holdSlot
+            delete t.outputVersion
             record(goal, 'resume', { taskId: t.id, prompt: args.prompt })
             // A holder resumes under its existing grant. Re-entering FIFO
             // would queue it behind its own blocked writers.
@@ -1168,7 +1212,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
       wake(id)
       wakePeers(tree.cwd, tree)
       const pausedJobs = goal.parallel ? current(tree, goal).filter(t => t.parallelId && t.paused && unfinished(t))
-        .map(t => ({ taskId: t.id, job: t.parallelId, held: t.granted ? t.writeScopes : [], blockers: t.blockers })) : []
+        .map(t => ({ taskId: t.id, job: t.parallelId, slot: t.holdSlot, held: t.granted ? t.writeScopes : [], blockers: t.blockers })) : []
       return { goalId: goal.id, status: state(tree, goal), ...(goal.parallel && {
         jobs: current(tree, goal).filter(t => t.parallelId).map(t => [t.id, t.paused ? 'paused' : t.status, t.blockers]),
         ...(pausedJobs.length ? {

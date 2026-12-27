@@ -62,12 +62,13 @@ export function workerProtocol(task: Partial<Task>, policy: Partial<ReturnType<t
   if (task.role === 'analyst' && !task.assessment) return analystProtocol
   if (task.role === 'worker' && task.delivery && task.mode === 'lite') {
     const plan = policy.readOnly
-      ? 'Read only. Use scoped reads. No output files. For a calculation or audit use pstack_check suite=custom with a read-only script printing the result. If shell unavailable use inventory plus source reads.'
+      ? 'Read only, including TMPDIR. Use scoped reads. No output files. For a calculation or audit use pstack_check suite=custom with a read-only script printing the result. If shell unavailable use inventory plus source reads.'
       : 'Register exact relative writeScopes with pstack_work action=register and a plan before edits. Reserve readFiles only for required stable inputs. Never lock incidental references or a sibling’s future output. Stop when parked. Inspect relevant sources and contracts even for new files. Read latest after grant. Match domain terms to actual function behavior and check boundary cases. Preserve unrelated functions. Use write/edit for all files, never pstack_check. If tools hidden use pstack_work capabilities filesystem.read or filesystem.write.'
-    const end = task.delivery === 'hold' ? 'Save only the first requested stage, immediately call pstack_work action=checkpoint hold=true with evidence. End there.'
+    const end = task.holdSlot && task.delivery !== 'hold' ? 'Perform the first stage, run pstack_check, then pstack_work action=checkpoint with evidence and hold=false. Host reserves the slot. Stop there.'
+      : task.delivery === 'hold' ? 'Save only the first requested stage, immediately call pstack_work action=checkpoint hold=true with evidence. End there.'
       : task.delivery === 'fail' ? 'Run the requested negative case FIRST via pstack_check suite=custom. Do not run any unrelated checks before it. Preserve the real exit status. Host stops on exit ' + task.stopOnExit + '.'
       : 'Finish now. Run pstack_check for your own deliverable. Use suite=custom script for isolated assertions (print a result) or suite=node without script for node --test. Submit pstack_work action=report verdict=PASS with concise evidence and coverage. Omit stages. Report BLOCKED if impossible. Never checkpoint.'
-    return 'Independent Lite worker. No delegation, polling, clock collection or .pstack access. Host handles all coordination. Use small incremental tool calls. Check actual boundary cases across public entry points. Report immediately after verification. ' + plan + ' ' + end
+    return 'Independent Lite worker. No delegation, polling, clock collection or .pstack access. Host handles all coordination. Use small incremental tool calls. Checks cannot write even temporary files. Use node -e with quoted source, no heredocs or redirections. Verify rejection reasons, not sandbox failures. Check actual boundary cases across public entry points. Report immediately after verification. ' + plan + ' ' + end
   }
   const local = /https?:\/\/(?:localhost|127\.0\.0\.1)(?=[:/\s]|$)/i
   const web = local.test(task.prompt ?? '') || ((task.taskType === 'test' || task.taskType === 'research') && history?.some(pair => local.test(pair.user)))
@@ -104,6 +105,18 @@ function reviewBrief(tree: Tree, goal: Goal, task: Task, prefix: string) {
   if (goal.parallel) {
     const jobs = tree.data.tasks.filter(t => t.goalId === goal.id && t.revision === goal.revision && t.parallelId)
     data.hostEvents = parallelEvidence(jobs)
+    // A linked pool may still be paused or failed. Forward only host observations,
+    // never its transcript, grant, verdict as proof, or unrelated workspace history.
+    const earlier = []
+    let cursor = goal
+    while (cursor.followUpOf && earlier.length < 3) {
+      const prior = tree.data.goals?.find(g => g.id === cursor.followUpOf)
+      if (!prior?.parallel || prior === cursor) break
+      const members = tree.data.tasks.filter(t => t.goalId === prior.id && t.revision === prior.revision && t.parallelId)
+      earlier.push({ goal: prior.id, ...parallelEvidence(members) })
+      cursor = prior
+    }
+    if (earlier.length) data.priorHostEvents = earlier
     const replacements = jobs.filter(t => t.retryOf).map(t => ({
       task: t.id, previous: t.retryOf, criteria: t.criteria, at: t.createdAt
     }))
@@ -113,7 +126,7 @@ function reviewBrief(tree: Tree, goal: Goal, task: Task, prefix: string) {
     }
     data.request = goal.original
     data.changes = goal.changes
-    data.reviewScope = 'Use hostEvents for scheduling facts. Events are [epoch ms,status,held files,blockers]. slots counts occupied time. peak and overlapMs measure successful tool steps across sessions. Evaluate original concurrency using the initial jobs including failed attempts. Do not substitute a retry for its original. Review current assignments and their files. Respect cancellations, continuations and retries. Never ask workers to recreate prior timing or locks, or to inspect host logs. Report irrecoverable missing proof as BLOCKED. Independently compute expected outcomes from the original inputs. Verify requested overlap between the named jobs, never infer it from slots. Use ISSUES with issueType implementation only for repairable code. State, resource, approval or evidence problems must not be sent to a read-only coder.'
+    data.reviewScope = 'Use hostEvents for scheduling facts. Events are [epoch ms,status,held files,blockers,slot retained]. priorHostEvents covers linked earlier pools only. Output digests include file mode and a NUL before bytes. Never infer isolation, atomicity or stale-input rejection from permissions or timing. slots counts occupied time. peak and overlapMs measure successful tool steps across sessions. Evaluate original concurrency using the initial jobs including failed attempts. Do not substitute a retry for its original. Review current assignments and their files. Respect cancellations, continuations and retries. Never ask workers to recreate prior timing or locks, or to inspect host logs. Report irrecoverable missing proof as BLOCKED. Independently compute expected outcomes from the original inputs. Verify requested overlap between the named jobs, never infer it from slots. Use ISSUES with issueType implementation only for repairable code. State, resource, approval or evidence problems must not be sent to a read-only coder.'
   }
   if (task.acceptanceLevel === 'L2' && goal.l1Failure) {
     const { reason, gaps, criteria } = goal.l1Failure
@@ -169,7 +182,7 @@ export function goalBrief(tree: Tree, task: Task, environment?: {protocol?: stri
         ? 'The prior turn delivered code. For feature additions or changed behavior continue implementation via direct, including regression tests. For questions about that code use read-only research.' : undefined,
       priorFailure: previous?.status === 'failed' ? 'The prior report was rejected. Recheck any findings you rely on. Do not claim that task passed.' : undefined,
       conversation: previous?.routing === 'answered' ? undefined : conversation(goal), request: task.prompt, constraints: goal.constraints,
-      clarification: question ? 'Ask one short question in chat targeting exactly one unanswered decision in the requested scope. Ask about one concrete unknown that changes the design. Name the actual decision instead of repeating vague terms. No solved details, suggestions or combined decisions. Do not start a discussion workflow.' : undefined,
+      clarification: question ? 'Ask one short question in chat targeting exactly one unanswered decision in the requested scope. Use prior answers to identify the unresolved rule that changes the outcome for the same input. Ask about that decision before quantities or tuning parameters. Name the actual decision instead of repeating vague terms. No solved details, suggestions or combined decisions. Do not start a discussion workflow.' : undefined,
       language: /英文|英语/.test(task.prompt) && !/双语|中英|中文|不要英文|不用英文/.test(task.prompt)
         ? 'Check the requested language. Write the English deliverable in English even if the preceding exchange was in another language.' : undefined,
       correction: task.intakeCorrection })
@@ -191,7 +204,7 @@ export function goalBrief(tree: Tree, task: Task, environment?: {protocol?: stri
     info.board = boardBrief(goal, tree.data.tasks, task)
     info.job = task.parallelId
     if (task.delivery && /汇总|归并|合并|聚合|分片|aggregate|merge|shard/i.test(goal.original)) {
-      info.aggregation = 'Identify the immediate inputs at the requested stage. Compare local subtotals with the global recomputation, not just raw records. Check version identity and cross-input duplicates. Reject stale or conflicting inputs before opening published files for writing.'
+      info.aggregation = 'Identify the immediate inputs at the requested stage. Compare local subtotals with the global recomputation, not just raw records. Check version identity and cross-input duplicates. Verify source path and version together. Reject stale or conflicting inputs before opening published files for writing. Validate the full result in memory. Read an existing target first. Use a single native write for the entire file. Never publish placeholders or append incrementally. Do not claim multi-file atomicity.'
     }
     // Pass only historical digest claims, never raw worker text or session data.
     if (/指纹|哈希|摘要值|sha-?256|fingerprint|checksum|hash/i.test(task.prompt)) {
@@ -205,9 +218,9 @@ export function goalBrief(tree: Tree, task: Task, environment?: {protocol?: stri
       if (claims.length) info.historicalDigestClaims = claims
     }
     if (task.delivery) {
-      info.delivery = task.delivery
+      info.delivery = task.holdSlot ? 'checkpoint and retain slot' : task.delivery
       if (!task.continuation && !task.retryOf && task.revision === 1) {
-        info.requestForContext = goal.original
+        if (goal.original !== task.prompt) info.requestForContext = goal.original
         info.scope = 'Only execute your assigned part. For comparisons use the immediate input version and the requested aggregation level. Preserve all other edits on rollback. Validate before publishing. Keep failed attempt logs separate from published files, never modify a protected output even for metadata. Other jobs, timing and scheduling belong to the host. Follow delivery for this stage.'
         info.history = conversation(goal)
       }
@@ -225,7 +238,7 @@ export function goalBrief(tree: Tree, task: Task, environment?: {protocol?: stri
       info.requestedExit = task.stopOnExit
       if (task.continuation) info.task = task.continuation
       if (task.plannedDependencies) info.priorResults = current(tree, goal)
-        .filter(t => task.plannedDependencies?.includes(t.id)).map(t => ({ id: t.id, evidence: t.report?.evidence }))
+        .filter(t => task.plannedDependencies?.includes(t.id)).map(t => ({ id: t.id, outputVersion: t.outputVersion, evidence: t.report?.evidence }))
       delete info.peers
     } else {
       info.userRequest = goal.original
@@ -236,7 +249,7 @@ export function goalBrief(tree: Tree, task: Task, environment?: {protocol?: stri
     info.resume = 'Your registered scopes are granted now. Continue in this session. Re-read latest files, preserve concurrent edits, complete outstanding work, rerun tests, and report. Request tool capabilities again if idle.'
   if (task.resumedBeforeWrite) info.recovery = task.delivery
     ? 'No delivery was recorded after preparation. Continue in place. Use the granted tools, then follow delivery. Do not return a plain answer.'
-    : 'Output truncated before the first edit. Keep budget. Register if needed. After grant, take one concrete step at a time. Start with a short function, then extend it, test and report.'
+    : 'Interrupted or truncated before the first edit. Keep budget. Register if needed. After grant, take one concrete step at a time. Start with a short function, then extend it, test and report.'
   if (task.interruptedWork) info.recovery = 'Missing delivery. Inspect current files first. Never replay writes or side effects. Finish missing work in small tool calls, verify current state and submit the required delivery immediately. If uncertain report BLOCKED.'
   if (task.assessment) info.assignment = 'Read-only analysis report only. No implementation or handoff.'
   else if (task.role === 'analyst') info.taskCount = goal.analysis?.mode === 'single' ? 'exactly one object in a JSON array, combine all steps including tests into that single task' : '1-8, ordered by dependencies'

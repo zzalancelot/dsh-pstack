@@ -151,7 +151,8 @@ export function createWorkerChecks({ ctx, tools, pool, assignment, locked, save,
         const { listing: transient, ...evidence } = result
         Object.assign(record, evidence)
       }
-      if (t.stopOnExit && result?.terminal && result.shellExitCode === t.stopOnExit && !result.passed) {
+      if (t.stopOnExit && result?.terminal && result.shellExitCode === t.stopOnExit && !result.passed &&
+          !/cannot create temp file for here-document|sandbox-exec:|bwrap:|operation not permitted|permission denied|command not found/i.test(record.output)) {
         const evidence = 'Check ' + record.id + ' exited ' + result.exitCode + ': ' + record.output
         t.report = { version: 1, verdict: 'BLOCKED', evidence, at: Date.now() }
         t.phase = 'reported'
@@ -179,6 +180,7 @@ export function createWorkerChecks({ ctx, tools, pool, assignment, locked, save,
       }
       if (t.delivery && result?.passed) return { ...receipt, next: t.delivery === 'hold'
         ? 'If the current stage file was saved, checkpoint now with evidence and hold=true.'
+        : t.holdSlot ? 'Call pstack_work checkpoint with hold=false and evidence now. Host retains the slot.'
         : t.delivery === 'fail' ? 'Run the requested negative case with its actual exit status.'
         : 'If all assigned files and checks are complete, submit pstack_work report PASS with evidence now. No stages, duplicate checks or checkpoint.' }
       if (!result?.passed || !exec.concludeTurn || t.role !== 'acceptance' || t.acceptanceLevel !== 'L2') return receipt

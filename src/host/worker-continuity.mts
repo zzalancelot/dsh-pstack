@@ -52,7 +52,7 @@ export function resumedFrom(tree: Tree, goal: Goal, task: Task) {
 }
 
 interface Continuation {
-  kind: 'follow-up' | 'stage'
+  kind: 'follow-up' | 'stage' | 'member'
   sessionId: string
   previous: Task
 }
@@ -63,7 +63,7 @@ function followUp(tree: Tree, task: Task, goal?: Goal): Continuation | undefined
   if (!goal?.followUpOf || goal.primaryTaskId !== task.id || goal.revision !== 1 ||
       task.routing !== 'pending' || task.role !== 'worker') return
   const prior = tree.data.goals?.find(g => g.id === goal.followUpOf)
-  if (!prior?.sessionId || prior.analysis || !followUpSource(tree, prior)) return
+  if (!prior?.sessionId || prior.parallel || prior.analysis || !followUpSource(tree, prior)) return
   const sessionId = prior.sessionId
   if (sessionId === tree.session.id || !SAFE_ID.test(sessionId) || tree.archivedSessions.has(sessionId)) return
   const primary = tree.data.tasks.find(t => t.id === prior.primaryTaskId && t.goalId === prior.id)
@@ -80,6 +80,20 @@ function followUp(tree: Tree, task: Task, goal?: Goal): Continuation | undefined
 // now own the session originally identified by the author task.
 export function planContinuation(tree: Tree, task: Task): Continuation | undefined {
   const goal = tree.data.goals?.find(g => g.id === task.goalId)
+  // Named reuse is mandatory. Never silently substitute a new session,
+  // nor transfer a live worker, old grants, or a reviewer to a new author.
+  if (task.reuseTaskId) {
+    const prior = tree.data.goals?.find(g => g.id === goal?.followUpOf)
+    const previous = tree.data.tasks.find(t => t.id === task.reuseTaskId)
+    const sessionId = previous?.sessionId
+    if (!prior?.parallel || prior.status === 'cancelled' || !goal?.parallel || !task.parallelId ||
+        previous?.goalId !== prior.id || previous.revision !== prior.revision || previous.retriedBy ||
+        previous.parallelId !== task.parallelId || previous.role !== 'worker' || previous.status !== 'completed' ||
+        previous.report?.verdict !== 'PASS' || !sessionId || !SAFE_ID.test(sessionId) || sessionId === tree.session.id ||
+        tree.archivedSessions.has(sessionId) || tree.data.tasks.findLast(t => t.sessionId === sessionId) !== previous)
+      throw new Error('Unavailable or mismatched worker identity')
+    return { kind: 'member', sessionId, previous }
+  }
   if (!task.continueFrom) return followUp(tree, task, goal)
   const anchor = tree.data.tasks.find(t => t.id === task.continueFrom)
   const sessionId = anchor?.sessionId

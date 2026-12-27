@@ -1,3 +1,4 @@
+import { holdsSlot } from './parallel-work.mjs'
 import { errorMessage } from '../shared/contracts.mjs'
 import type { Lock, Save, Session, Task, Tree, Warn } from './workspace-domain.mjs'
 import type { createTaskLifecycle } from './workspace-lifecycle.mjs'
@@ -93,7 +94,7 @@ export function createTaskScheduler({ concurrency, lifecycle, save, locked, tree
     return withCwdLock(tree.cwd, async () => {
       const reserved: Task[] = []
       if (data.enabled && !abortRequested(tree) && visible({ session: tree.session })) {
-        const live = data.tasks.filter(task => LIVE.has(task.status))
+        const live = data.tasks.filter(task => LIVE.has(task.status) || holdsSlot(task))
         // Peers conflict exactly like a local live task: a granted Full worker
         // blocks overlapping legacy work, and a live legacy peer blocks it too.
         const peerList = peers(tree)
@@ -102,7 +103,7 @@ export function createTaskScheduler({ concurrency, lifecycle, save, locked, tree
         const barriers = [...data.tasks, ...peerList].filter(hasScopeBarrier)
         for (const task of data.tasks) {
           if (live.length >= concurrency) break
-          if (task.status !== 'queued') continue
+          if (task.status !== 'queued' || task.paused) continue
           if (holders.some(peer => conflicts(peer, task)) || live.some(peer => conflicts(peer, task)) || crossTree.some(peer => conflicts(peer, task))) continue
           if (!task.goalId && barriers.some(waiter => scopedConflict(waiter, task))) continue
           if (task.goalId && !data.goals?.some(g => g.id === task.goalId && g.revision === task.revision && g.status !== 'cancelled')) continue

@@ -6910,3 +6910,256 @@ test('Full member controls require user revision, idle session and authorized mo
   assert.ok(next && next.id!==a.id)
   assert.notEqual((await f.started(next.id)).sessionId,a.sessionId)
 })
+
+test('Slot checkpoints reserve capacity without file locks or artificial dependencies', async t => {
+  const f = await fullFixture(t, { concurrency: 2 })
+  const batch = await dispatchBatch(f, ['north','south','west','east'].map((id,i) =>
+    ({ id, prompt: 'Inspect inputs', readOnly: true, holdSlot: i < 2 })))
+  const [a,b,c,d] = batch.tasks
+  for (const entry of [a,b]) {
+    const worker = await f.started(entry)
+    await f.check(worker)
+    assert.equal((await f.work(worker, { action: 'checkpoint', evidence: 'checked' })).accepted, true)
+    f.stop(worker)
+    await f.sync()
+    assert.equal((await f.tasks.get(f.root,c.id)).status, 'queued')
+  }
+  const control = (action: string, taskId: string) => f.control(batch.goalId, { action, taskId })
+  assert.ok(f.calls.some(([k, r]) => k === 'prompt' && r.sessionId === 'root' && /checkpoint .*unfinished/.test(r.content[0].text)))
+  const previousSession = (await f.tasks.get(f.root, b.id)).sessionId
+  await control('hold-slot', c.id)
+  await control('resume', b.id)
+  const resumed = await f.started(f.tasks.get(f.root,b.id))
+  assert.equal(resumed.status, 'running')
+  assert.equal(resumed.sessionId, previousSession)
+  await f.finish(resumed)
+  const third = await f.started(f.tasks.get(f.root,c.id))
+  await f.check(third)
+  await f.work(third, { action: 'checkpoint', evidence: 'checked' })
+  f.stop(third)
+  await f.sync()
+  assert.equal((await f.tasks.get(f.root,d.id)).sessionId, undefined)
+  await control('cancel',d.id)
+  await control('resume',a.id)
+  await f.finish(await f.started(f.tasks.get(f.root,a.id)))
+  assert.equal((await f.tasks.get(f.root,d.id)).status, 'cancelled')
+})
+
+test('Ordered resume gates an older waiter until the released author finishes', async t => {
+  const f = await fullFixture(t)
+  const { a, c, goal } = await coordinated(f)
+  await f.control(goal, { action: 'pause', taskId: c.id })
+  await f.control(goal, { action: 'release', taskId: a.id })
+  await f.control(goal, { action: 'resume', taskId: a.id, prompt: 'finish a' })
+  await f.control(goal, { action: 'resume', taskId: c.id, afterTaskId: a.id })
+  assert.equal((await f.tasks.get(f.root,c.id)).status, 'parked')
+  const first = await f.started(f.tasks.get(f.root,a.id))
+  await f.plan(first, 'a')
+  await f.finish(first)
+  assert.equal((await f.started(f.tasks.get(f.root,c.id))).sessionId, c.sessionId)
+})
+
+test('A changed shard blocks the dependent before its first session', async t => {
+  const f = await fullFixture(t)
+  const {tasks} = await dispatchBatch(f, [
+    {id:'left', prompt:'Generate', outputFile:'left.json'},
+    {id:'right', prompt:'Generate', outputFile:'right.json'},
+    {id:'join', prompt:'Merge', dependencies:['left','right'], outputFile:'merged.json'},
+  ])
+  for (const [i,path] of ['left.json','right.json'].entries()) {
+    const worker = await f.started(tasks[i])
+    await f.plan(worker,path)
+    await writeFile(join(f.cwd,path),'[1]')
+    await f.finish(worker)
+    if (!i) await writeFile(join(f.cwd,path),'[2]')
+  }
+  const consumer = await f.started(f.tasks.get(f.root,tasks[2].id))
+  assert.equal(consumer.status,'failed')
+  assert.equal(consumer.sessionId,undefined)
+  assert.match(consumer.error,/left.json/)
+})
+
+test('Version drift after grant prevents publication and a false PASS', async t => {
+  const f = await fullFixture(t)
+  const { tasks } = await dispatchBatch(f, [
+    { id: 'source', prompt: 'Generate', outputFile: 'source.txt' },
+    { id: 'publish', prompt: 'Publish', dependencies: ['source'], outputFile: 'live.txt' },
+  ])
+  const source = await f.started(tasks[0])
+  await f.plan(source, 'source.txt')
+  await writeFile(join(f.cwd, 'source.txt'), 'source')
+  await f.finish(source)
+  const publisher = await f.started(f.tasks.get(f.root, tasks[1].id))
+  await f.plan(publisher, 'live.txt')
+  await writeFile(join(f.cwd, 'source.txt'), 'late')
+  const session = f.agents.get(publisher.sessionId).session
+  await assert.rejects(f.tasks.withWriteLease(session, f.cwd, { path: 'live.txt' },
+    () => writeFile(join(f.cwd, 'live.txt'), 'stale')), /Changed prerequisite/)
+  await assert.rejects(readFile(join(f.cwd, 'live.txt')), /ENOENT/)
+  await f.check(publisher)
+  assert.match((await f.work(publisher, { action: 'report', verdict: 'PASS', evidence: 'ok' })).reason, /Changed prerequisite/)
+})
+
+test('Related independent review gets earlier cancellations without prior worker text', async t => {
+  const f = await fullFixture(t)
+  const prior = await dispatchBatch(f, [{ id: 'old', prompt: 'PRIVATE_WORKER_PROMPT' },
+    { id: 'kept', prompt: 'Wait' }])
+  const old = await f.started(prior.tasks[0]), kept = await f.started(prior.tasks[1])
+  await f.control(prior.goalId, { action: 'cancel', taskId: old.id })
+  await f.control(prior.goalId, { action: 'pause', taskId: kept.id })
+  f.tasks.full.observeIntake(f.root.session, { type: 'turn/end' })
+  f.ctx.hooks.get('agent/inbox/claimed')({ agent: f.root, message: { source: { kind: 'user' },
+    content: [{ type: 'text', text: '继续复核上一轮取消事件并独立验收' }] } })
+  const next = await f.definitions.get('pstack_task_parallel').definition.execute(
+    { tasks: [{ id: 'review', prompt: 'Inspect' }, { id: 'audit', prompt: 'Check' }] }, { agent: f.root, callId: 'review' })
+  for (const entry of next.tasks) {
+    const member = await f.started(entry)
+    await f.plan(member, member.id)
+    await f.finish(member)
+  }
+  const review = await f.started((await f.view()).goals.at(-1).tasks.at(-1))
+  assert.equal(review.role, 'acceptance')
+  const brief = f.calls.find(([name, input]) => name === 'prompt' && input.sessionId === review.sessionId)?.[1].content[0].text
+  assert.match(brief, /"job":"old".*"status":"cancelled"/)
+  assert.doesNotMatch(brief, /PRIVATE_WORKER_PROMPT/)
+})
+
+test('Literal check input needs no shell scratch file and preserves the real exit status', async () => {
+  const { checkScript } = await import('../lib/workspace-checks.mjs')
+  const { spawnSync } = await import('node:child_process')
+  const script = "node --input-type=module - <<'DATA'\nconsole.log(\"' $HOME $(echo bad)\"); process.exit(17)\nDATA"
+  const command = checkScript('custom', script)
+  assert.doesNotMatch(command, /<</)
+  const result = spawnSync('/bin/sh', ['-c', command], { encoding: 'utf8' })
+  assert.equal(result.status, 17)
+  assert.equal(result.stdout.trim(), "' $HOME $(echo bad)")
+  assert.match(checkScript('custom', script + '\necho tail'), /<</)
+})
+
+test('An aborted child can resume once after paired reads only on an unchanged grant', async t => {
+  for (const changed of [false, true]) {
+    const f = await fullFixture(t)
+    const worker = await f.start('Update data')
+    await f.plan(worker, 'data')
+    if (changed) await writeFile(join(f.cwd, 'data'), 'unattributed')
+    const session = f.agents.get(worker.sessionId).session
+    const abort = async () => {
+      session.append('turn/start', {})
+      session.append('tool/call', { callId: 'r', name: 'read' })
+      session.append('tool/result', { message: { toolCallId: 'r', content: [] } })
+      session.append('turn/end', { reason: { kind: 'aborted' } })
+      f.states.get(worker.sessionId).running = false
+      await f.sync()
+    }
+    await abort()
+    if (!changed) {
+      const resumed = await f.started(f.tasks.get(f.root, worker.id))
+      assert.equal(resumed.status, "running")
+      assert.equal(resumed.sessionId, worker.sessionId)
+      await abort()
+    }
+    assert.equal((await f.tasks.get(f.root, worker.id)).status, 'failed')
+  }
+})
+
+test('Fresh retry isolates a failed worker and keeps its required output', async t => {
+  const f = await fullFixture(t)
+  const batch = await dispatchBatch(f, [{ id: 'produce', prompt: 'Create file', outputFile: 'target' }])
+  const prior = await f.started(batch.tasks[0])
+  await f.plan(prior, 'target')
+  f.stop(prior)
+  await f.sync()
+  await f.control(batch.goalId, { action: 'retry', taskId: prior.id, freshWorker: true })
+  const replacement = await f.started((await f.view()).goals[0].tasks.at(-1))
+  assert.notEqual(replacement.sessionId, prior.sessionId)
+  await assert.rejects(f.work(prior, { action: 'report', verdict: 'PASS', evidence: 'late' }), /inactive|stale/i)
+  await f.plan(replacement, 'target')
+  await f.check(replacement)
+  assert.equal((await f.work(replacement, { action: 'report', verdict: 'PASS', evidence: 'nothing' })).accepted, false)
+  await writeFile(join(f.cwd,'target'),'ok')
+  await f.finish(replacement)
+  assert.equal((await f.tasks.get(f.root, replacement.id)).status, 'completed')
+})
+
+test('A named follow-up reuses only the requested completed worker with fresh permissions', async t => {
+  const f = await fullFixture(t)
+  const batch = await dispatchBatch(f, [
+    { id: 'writer', prompt: 'Create draft' }, { id: 'peer', prompt: 'Check draft', readOnly: true },
+  ])
+  const prior = await f.started(batch.tasks[0])
+  await f.plan(prior, 'draft')
+  await f.finish(prior)
+  f.tasks.full.observeIntake(f.root.session, { type: 'turn/end' })
+  f.ctx.hooks.get('agent/inbox/claimed')({ agent: f.root, message: { source: { kind: 'user' },
+    content: [{ type: 'text', text: '继续复用上轮作者只读复核草稿' }] } })
+  const dispatch = (id: string) => f.definitions.get('pstack_task_parallel').definition.execute(
+    { tasks: [{ id, prompt: 'Read draft', readOnly: true, reuseTaskId: prior.id }] }, { agent: f.root, callId: 'next' })
+  await assert.rejects(dispatch('peer'), /worker identity/)
+  const next = await f.started((await dispatch('writer')).tasks[0])
+  assert.equal(next.status, 'running')
+  assert.equal(next.sessionId, prior.sessionId)
+  assert.notEqual(next.id, prior.id)
+  await assert.rejects(f.plan(next, 'draft'), /Read-only/)
+})
+
+test('A queued merge rechecks the shard when a capacity slot actually opens', async t => {
+  const f = await fullFixture(t, { concurrency: 1 })
+  const batch = await dispatchBatch(f, [
+    { id: 'source', prompt: 'Generate', outputFile: 'source.txt' },
+    { id: 'busy', prompt: 'Other work' },
+    { id: 'merge', prompt: 'Join', dependencies: ['source'] },
+  ])
+  const source = await f.started(batch.tasks[0])
+  await f.plan(source, 'source.txt')
+  await writeFile(join(f.cwd, 'source.txt'), 'first')
+  await f.finish(source)
+  const busy = await f.started(f.tasks.get(f.root, batch.tasks[1].id))
+  const merge = batch.tasks[2].id
+  assert.equal((await f.tasks.get(f.root, merge)).status, 'queued')
+  await writeFile(join(f.cwd, 'source.txt'), 'second')
+  await f.control(batch.goalId, { action: 'cancel', taskId: busy.id })
+  const result = await f.started(f.tasks.get(f.root, merge))
+  assert.equal(result.status, 'failed')
+  assert.equal(result.sessionId, undefined)
+  assert.match(result.error, /Changed prerequisite/)
+})
+
+test('installed DSH publishes a complete merged file under the current lease and rejects stale replay',
+  { skip: !process.env.DSH_HOST_MODULE_ROOT }, async t => {
+    const root = required(process.env.DSH_HOST_MODULE_ROOT)
+    const { fileOperation } = await import(pathToFileURL(join(root, 'dsh-util-file-operations/lib/index.js')).href)
+    const fs = await import('node:fs/promises')
+    const path = await import('node:path')
+    const f = await fullFixture(t)
+    const outputFile = 'published.json'
+    const target = join(f.cwd, outputFile)
+    const batch = await dispatchBatch(f, [
+      { id: 'first', prompt: 'Produce', outputFile: 'first.json' },
+      { id: 'second', prompt: 'Produce', outputFile: 'second.json' },
+      { id: 'join', prompt: 'Merge', outputFile, dependencies: ['first', 'second'] },
+    ])
+    for (const [index, name] of ['first.json', 'second.json'].entries()) {
+      const worker = await f.started(batch.tasks[index])
+      await f.plan(worker, name)
+      await writeFile(join(f.cwd, name), JSON.stringify([index]))
+      await f.finish(worker)
+    }
+    const worker = await f.started(f.tasks.get(f.root, batch.tasks[2].id))
+    await f.plan(worker, outputFile)
+    const session = f.agents.get(worker.sessionId).session
+    const publish = (content: string, version?: string) => f.tasks.withWriteLease(session, f.cwd, { file_path: target },
+      () => fileOperation({ op: 'write', path: target, display: outputFile, content, basisMaxBytes: 1024,
+        expected: version ? { kind: 'replaceIfVersion', version } : { kind: 'createIfAbsent' } },
+      { cwd: f.cwd, fs, path, platform: process.platform }))
+    const original = await publish('[]')
+    const prior = await fs.open(target)
+    try {
+      const inputs = await Promise.all(['first.json', 'second.json'].map(name => readFile(join(f.cwd, name), 'utf8')))
+      await publish(JSON.stringify(inputs.flatMap(input => JSON.parse(input))), original.version)
+      assert.equal(await prior.readFile('utf8'), '[]')
+      await assert.rejects(publish('[99]', original.version), /changed/i)
+      assert.equal(await readFile(target, 'utf8'), '[0,1]')
+    } finally { await prior.close() }
+    await f.finish(worker)
+    assert.equal((await f.tasks.get(f.root, worker.id)).status, 'completed')
+  })

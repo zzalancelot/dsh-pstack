@@ -12,19 +12,23 @@ export function parallelPlan(input: unknown) {
   if (!Array.isArray(input)) throw new Error('Expected parallel assignments')
   const options = input.map((row: unknown) => {
     if (!isRecord(row)) throw new Error('Invalid parallel assignment')
-    const { readOnly = false, afterCheckpoint, holdFile, outputFile = holdFile, stopOnExit, ...spec } = row
+    const { readOnly = false, holdSlot = false, reuseTaskId, afterCheckpoint, holdFile, outputFile = holdFile, stopOnExit, ...spec } = row
     if (outputFile !== undefined && (typeof outputFile !== 'string' || !outputFile.trim() || readOnly))
       throw new Error('An output file requires a writable assignment')
     if (holdFile !== undefined && (holdFile !== outputFile || stopOnExit !== undefined))
       throw new Error('Use holdFile only for the current stage file')
     if (stopOnExit !== undefined && (typeof stopOnExit !== 'number' || !Number.isInteger(stopOnExit) || stopOnExit < 1 || stopOnExit > 255))
       throw new Error('Expected nonzero exit code')
+    if (reuseTaskId !== undefined && (typeof reuseTaskId !== 'string' || !reuseTaskId.trim()))
+      throw new Error('Expected a prior worker task ID')
+    if (typeof holdSlot !== 'boolean' || (holdSlot && stopOnExit !== undefined))
+      throw new Error('Slot checkpoints require an unfinished assignment')
     spec.title ??= spec.id
     spec.criteria ??= [typeof spec.prompt === 'string' && spec.prompt.length > 400
       ? 'Fulfil the complete assignment and verify its deliverable.' : spec.prompt]
     if (typeof readOnly !== 'boolean' || (afterCheckpoint !== undefined && typeof afterCheckpoint !== 'string'))
       throw new Error('Invalid parallel options')
-    return { readOnly, afterCheckpoint, outputFile, holdFile, stopOnExit, spec }
+    return { readOnly, holdSlot, reuseTaskId, afterCheckpoint, outputFile, holdFile, stopOnExit, spec }
   })
   const seen = new Set<string>()
   const checkpoint = checkpointQueue()
@@ -35,14 +39,14 @@ export function parallelPlan(input: unknown) {
     if (gate !== undefined && (!seen.has(gate) || row.dependencies.includes(gate)))
       throw new Error('Checkpoint must refer to an earlier independent task')
     seen.add(row.id)
-    return { ...row, afterCheckpoint: gate, readOnly, outputFile, hold: !!holdFile, stopOnExit }
+    return { ...row, afterCheckpoint: gate, readOnly, outputFile, hold: !!holdFile, reuseTaskId: options[i]!.reuseTaskId, holdSlot: options[i]!.holdSlot, stopOnExit }
   })
 }
 
 export function captureTransition(task: Task) {
   if (!task.parallelId) return
   const timeline = task.timeline ??= []
-  const state = { status: task.status, session: task.sessionId, paused: !!task.paused,
+  const state = { status: task.status, session: task.sessionId, paused: !!task.paused, slot: holdsSlot(task) || undefined,
     held: task.granted && unfinished(task) ? [...task.writeScopes] : [],
     dependencies: [...task.plannedDependencies ?? task.dependencies ?? [], ...task.afterCheckpoint ? [task.afterCheckpoint] : []],
     blockers: unfinished(task) ? [...task.blockers ?? []] : [],
@@ -96,10 +100,15 @@ export function activityRecorder() {
   }
 }
 
-export function stageKey(tasks: Task[]) {
+export function holdsSlot(t: Task) {
+  return !!(t.holdSlot && t.paused && t.checkpoint && unfinished(t))
+}
+
+export function stageKey(tasks: Task[], capacity = Infinity) {
+  const full = tasks.filter(holdsSlot).length >= capacity
   const remaining = tasks.filter(unfinished)
   if (!remaining.some(t => t.paused && t.checkpoint) ||
-      !remaining.every(t => t.status === 'parked' && (t.paused || t.blockers?.length))) return
+      !remaining.every(t => (full && t.status === 'queued') || t.status === 'parked' && (t.paused || t.blockers?.length))) return
   return 'stage/' + tasks.map(t => [t.id, t.status, t.timeline?.length ?? 0].join('-')).join(',')
 }
 
@@ -121,8 +130,8 @@ export function parallelEvidence(tasks: Task[]) {
       const prior = all[i - 1]
       return !prior || v.status !== prior.status || v.paused !== prior.paused ||
         String(v.held) !== String(prior.held) || String(v.blockers) !== String(prior.blockers)
-    }).map(v => [v.at, v.status, v.held, v.blockers])
-    return { id: t.id, job: t.parallelId, goal: t.goalId, revision: t.revision, seq: t.timeline?.at(-1)?.seq, wait: waitReason(t), cancellation: t.cancellationSnapshot, status: t.status, paused: t.paused, events,
+    }).map(v => [v.at, v.status, v.held, v.blockers, ...(v.slot ? [true] : [])])
+    return { id: t.id, job: t.parallelId, goal: t.goalId, revision: t.revision, seq: t.timeline?.at(-1)?.seq, wait: waitReason(t), previousStage: t.previousStageId, outputVersion: t.outputVersion, retryOf: t.retryOf, cancellation: t.cancellationSnapshot, status: t.status, paused: t.paused, events,
       firstWork: t.activity?.[0]?.start, lastWork: t.activity?.at(-1)?.end,
       checks: t.checks?.map(c => [c.suite, c.passed, c.exitCode]) }
   })
@@ -163,7 +172,7 @@ function slotEvidence(tasks: Task[]) {
   for (const t of tasks) {
     let occupied = false
     for (const e of t.timeline ?? []) {
-      if (occupied === LIVE.has(e.status)) continue
+      if (occupied === (LIVE.has(e.status) || !!e.slot)) continue
       occupied = !occupied
       const edge = changes.get(e.at) ?? new Map<string, boolean>()
       edge.set(t.id, occupied)
