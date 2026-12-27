@@ -168,6 +168,7 @@ import type { nativeApprovals } from './workspace-approvals.mjs'
 import type { createCapabilityPool } from './capability-pool.mjs'
 
 export interface Control {
+  priority?: number
   freshWorker?: boolean
   afterTaskId?: string
   model?: string

@@ -1,4 +1,4 @@
-import { enroll, memberReady } from './persistent-team.mjs'
+import { enroll, memberReady, inputState } from './persistent-team.mjs'
 import { waitingForPost, reviewPost } from './workspace-board.mjs'
 import { repairDecision } from './workspace-repair.mjs'
 import { parallelPlan } from "./parallel-work.mjs"
@@ -151,7 +151,20 @@ export function parallelIntake(tree: Tree, input: unknown, request: string | und
   for (const [index, task] of result.tasks.entries()) {
     const row = plan[index]!
     task.parallelId = row.id
-    if (result.goal.teamId) enroll(result.data, task, row.memberId?.trim() ?? row.id)
+    if (result.goal.teamId) {
+      enroll(result.data, task, row.memberId?.trim() ?? row.id)
+      task.priority = row.priority
+      if (row.upstream?.length) {
+        task.inputs = [...new Set(row.upstream)].map(taskId => {
+          const source = tree.data.tasks.find(t => t.id === taskId)
+          if (!source?.memberId || !source.outputFile || !source.revision || source.retriedBy || source.outputFile === row.outputFile)
+            throw new Error('Expected an earlier team output in a separate file')
+          return { taskId, revision: source.revision, file: source.outputFile }
+        })
+        task.status = 'parked'
+        task.blockers = row.upstream
+      }
+    } else if (row.upstream?.length) throw new Error('Persistent team required')
     if (row.reuseTaskId) task.reuseTaskId = row.reuseTaskId
     if (row.holdSlot) task.holdSlot = true
     task.delivery = row.hold || holders.has(row.id) ? 'hold' : row.stopOnExit ? 'fail' : 'complete'
@@ -369,8 +382,13 @@ function precedes(a: Task, b: Task) {
 }
 // Only host-captured delivery versions pin inputs. Worker prose is never a digest receipt.
 export async function changedInput(tree: Tree, task: Task, beforeStart = false) {
+  if (task.inputs?.length && inputState(tree.data, task) !== 'ready') return 'Stale upstream revision'
   const versions = (task.plannedDependencies ?? []).flatMap(id => dependency(tree, id).outputVersion ?? [])
     .filter(v => beforeStart || task.outputFile !== v.file || !task.writeScopes.includes(v.file))
+  for (const input of task.inputs ?? []) {
+    if (!input.digest) return 'Missing upstream digest'
+    versions.push({ file: input.file, digest: input.digest, at: 0 })
+  }
   if (!versions.length) return
   const files: [string, string][] = []
   await projectFingerprint(tree.cwd, task.auditLog, versions.map(v => v.file), files)
@@ -436,6 +454,7 @@ export async function registerPlan(tree: Tree, task: Task, args: Plan, scopes: (
   validateDependencies(tree, task, dependencies)
   const pools = resourcePools(args.resourcePools ?? task.resourcePools)
   const writeScopes = scopes([ ...task.writeScopes, ...(args.writeScopes ?? []) ])
+  if (task.inputs?.some(i => writeScopes.some(s => i.file === s || i.file.startsWith(s + '/')))) throw new Error('Upstream reference is read-only')
   const readFiles = scopes([ ...(task.readFiles ?? []), ...(args.readFiles ?? []) ])
   if (task.delivery === 'hold' && task.outputFile) {
     if (writeScopes.some(path => path !== task.outputFile))
@@ -632,6 +651,7 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
       goal.repairs++
       const fix = newTask(tree.data, goal, { title: '修复 ' + owner.title,
         prompt: JSON.stringify({ original: owner.prompt, defect: last.report.evidence }), criteria: owner.criteria, taskType: owner.taskType, requiredCapabilities: owner.requiredCapabilities }, 'repair', available)
+      if (owner.inputs) fix.inputs = structuredClone(owner.inputs)
       if (owner.memberId) enroll(tree.data, fix, owner.memberId)
       if (owner.requiredMode === 'standard') requireStandard(goal, fix)
       if (owner.parentReadOnly) fix.parentReadOnly = true
@@ -693,6 +713,7 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
     if (!goal.teamId && !deliverables.some(t => t.requiredMode === 'standard') && !independentReview && !goal.analysis && goal.sessionId && deliverables.every(t => t.sessionId === goal.sessionId)) {
       acceptance.continueFrom = latest.id
     }
+    if (deliverables.some(t => t.inputs?.length)) acceptance.inputs = deliverables.flatMap(t => t.inputs ?? [])
     acceptance.priorRounds = group.filter(t => t.role === 'acceptance').reduce((n, t) => n + (t.stageUsage?.rounds ?? 0), 0)
     acceptance.acceptanceLevel = goal.acceptanceLevel
     acceptance.reportsOnly = reportsOnly
@@ -706,6 +727,17 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
   // ahead of younger ones across goals.
   pending.sort((a, b) => (precedes(a, b) ? -1 : precedes(b, a) ? 1 : 0))
   for (const t of pending) {
+    if (t.inputs?.length) {
+      const state = inputState(tree.data, t)
+      if (state === 'waiting') continue
+      if (state === 'stale') {
+        t.status = 'failed'
+        t.error = 'Stale upstream revision'
+        t.verdict = 'BLOCKED'
+        continue
+      }
+      t.readFiles = list([...(t.readFiles ?? []), ...t.inputs.map(i => i.file)])
+    }
     if (t.plannedDependencies?.length) {
       t.blockers = unmetDependencies(tree, t)
       if (t.blockers.length) continue

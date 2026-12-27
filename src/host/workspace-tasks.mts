@@ -1,4 +1,4 @@
-import { configureTeam, syncMembers } from './persistent-team.mjs'
+import { configureTeam, syncMembers, currentMember, recordDeliveries } from './persistent-team.mjs'
 import { channel } from 'node:diagnostics_channel'
 import { createNotice } from './coordinator-messages.mjs'
 import { unreadNotice } from './workspace-board.mjs'
@@ -207,6 +207,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
       if (t.memberId) t.permissionMode ??= settings.workerPermissions === 'ask' || settings.workerPermissions === 'strict' ? settings.workerPermissions : 'inherit'
     }
     syncMembers(data)
+    recordDeliveries(data)
     data.tasks.forEach(captureTransition)
     const before = seenReleased.get(canonical) ?? releasedIds(data.tasks)
     await persist(tree)
@@ -488,6 +489,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
       const tree = trees.get(job.coordinatorSessionId)
       const task = tree?.data.tasks.find(item => item.id === job.taskId && item.sessionId === session.id)
       if (tree && (abortRequested(tree) || !task || !RUNNING.has(task.status))) return '当前任务未运行，禁止写入。'
+      if (tree && task && !currentMember(tree.data, task)) return 'Stale member'
       if (job.goalId && (job.context?.policy.readOnly || cwd !== job.cwd || !task?.granted || task.checkpoint || task.park || !task.writeScopes.length || task.role === 'acceptance')) return 'No active file grant'
       if (target === job.auditLog) return
       if (!target || target === '..' || target.startsWith('../') || isAbsolute(target) ||
@@ -758,6 +760,8 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
       tasks: { type: 'array', minItems: 1, items: { type: 'object', additionalProperties: false,
         properties: { id: string, title: string, prompt: string, criteria: { type: 'array', minItems: 1, items: string },
           outputFile: { ...string, description: 'Primary relative file this job must produce or modify, including documents.' },
+          priority: { type: 'integer', minimum: -10, maximum: 10 },
+          upstream: { type: 'array', items: string, description: 'Earlier team task IDs with declared outputs. Requires verified revisions.' },
           memberId: { ...string, description: 'Persistent team owner across goals. Defaults to the local job id.' },
           requiredMode: { enum: ['lite','standard'], description: 'Only when Standard is required. User approval before launch. Rejection blocks this job.' },
           reuseTaskId: { ...string, description: 'Explicit reuse of a completed same-name worker from the preceding related batch. For paused work use resume instead.' },
@@ -773,12 +777,13 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
       followUpOf: { ...string, description: 'Same background: "last" for the preceding request, or an earlier Goal ID (G-1 etc.). Omit for independent work.' },
     }, [], (agent, args, id) => full.dispatch(agent, undefined, id, args.followUpOf))
     register('control', 'Use taskId for individual controls. Paused jobs need resume. Blocked jobs start automatically, never revise to wake them. Only for changed requirements use revise with goalId, taskIds and replacement prompt, or amend to replan. Decide approvalId with answer.', {
+      priority: { type: 'integer', minimum: -10, maximum: 10 },
       freshWorker: { type: 'boolean', description: 'Only for retry when a new independent worker is required. Never reuse the failed session.' },
       afterTaskId: { ...string, description: 'For ordered resume only. Wait for this already resumed same-goal task to complete successfully.' },
       finish: { type: 'boolean', description: 'End the turn after the final control when no new dispatch is needed. Host notifies on completion.' },
       taskId: string, goalId: string, taskIds: { type: 'array', items: string }, approvalId: string, answer: string,
       prompt: string, criteria: { type: 'array', items: string },
-      action: { type: 'string', enum: ['retry','cancel','cancel-goal','pause','hold-slot','resume','release','revise','amend','decide'] },
+      action: { type: 'string', enum: ['priority','retry','cancel','cancel-goal','pause','hold-slot','resume','release','revise','amend','decide'] },
     }, ['action'], async (agent, args, callId) => {
       const goalId = args.goalId ?? (await guard(agent)).data.tasks.find(t => t.id === args.taskId)?.goalId
       if (goalId) return full.control(agent.session.id, { ...args, action: args.action ?? '', goalId })

@@ -77,6 +77,9 @@ export interface Task extends ResourceAssignment {
   memberId?: string
   generation?: number
   queueSeq?: number
+  priority?: number
+  inputs?: { taskId: string, revision: number, file: string, digest?: string }[]
+  deliveries?: { id: string, state: string, at: number, checks: string[], output?: Task['outputVersion'] }[]
   freshSession?: boolean
   requiredMode?: 'standard' | 'lite'
   intakeStart?: number

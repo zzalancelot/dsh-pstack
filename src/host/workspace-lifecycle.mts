@@ -330,7 +330,7 @@ export function createTaskLifecycle({ stageLimits, controller, workspaceRegistry
       if (stopped()) return
       if (!isEnabledNow()) throw new Error('Session controller unavailable')
       // A dependency can change while the task waits for capacity.
-      if (task.plannedDependencies?.length) {
+      if (task.inputs?.length || task.plannedDependencies?.length) {
         const stale = await changedInput(tree, task, !task.sessionId)
         if (stopped()) return
         if (stale) throw new Error(stale)
@@ -596,7 +596,7 @@ export function createTaskLifecycle({ stageLimits, controller, workspaceRegistry
           if (!checks.length || checks.some(c => !c.passed || c.fingerprint !== hash)) throw new Error('Missing or stale test evidence')
           if (task.role === 'acceptance' && hash !== task.baseline?.fingerprint) throw new Error('Source changed during acceptance')
         }
-        if (task.plannedDependencies?.length) {
+        if (task.inputs?.length || task.plannedDependencies?.length) {
           const stale = await changedInput(tree, task)
           if (stale) throw new Error(stale)
         }

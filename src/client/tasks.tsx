@@ -46,6 +46,11 @@ interface Approval {
   answer?: string
 }
 interface Task {
+  memberId?: string
+  generation?: number
+  priority?: number
+  queuePosition?: number
+  deliveries?: { state: string, checks: string[], output?: {file: string, digest: string} }[]
   job?: string
   model?: string
   boardWait?: {from: string[]}
@@ -506,6 +511,7 @@ export function TaskCenter({ session }: { session: string }) {
     return (
       <details key={t.id} style={{ marginTop: 6 }}>
         <summary style={{ cursor: 'pointer' }}>
+          {t.memberId && <strong>{t.memberId} · v{t.revision} · {t.queuePosition ? '待办第 ' + t.queuePosition + ' 项 · 优先级 ' + (t.priority ?? 0) : t.generation ? '会话 ' + t.generation : '待领取'} · </strong>}
           {t.id +
             (t.title === goal.title ? '' : ' · ' + t.title) +
             ' · ' +
@@ -524,6 +530,11 @@ export function TaskCenter({ session }: { session: string }) {
                   goalLabels[t.phase ?? ''] ||
                   t.status)}
         </summary>
+        {t.deliveries?.map((event, index) => <div key={index} style={S.muted}>
+          {({ submitted: '局部交付，待集成', verified: '已验证', superseded: '已失效', waiting: '等待', 'integration-failed': '集成未通过' } as Record<string,string>)[event.state] ?? goalLabels[event.state] ?? event.state}
+          {event.output && ' · ' + event.output.file + ' @ ' + event.output.digest.slice(0,12)}
+          {event.checks.length > 0 && ' · ' + event.checks.join(', ')}
+        </div>)}
         <div style={S.muted}>
           {t.plan} {t.progress || ''} {t.error || ''}
         </div>

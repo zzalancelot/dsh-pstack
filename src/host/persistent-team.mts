@@ -2,6 +2,56 @@ import { randomUUID } from 'node:crypto'
 import { LIVE, unfinished } from './workspace-state.mjs'
 import type { Task, Workspace } from './workspace-domain.mjs'
 
+export function orderTasks(data: Workspace, now = Date.now()) {
+  if (!data.team?.enabled) return data.tasks
+  const score = (t: Task) => (t.priority ?? 0) + Math.floor((now - (t.createdAt ?? now)) / 300000)
+  const jobs = data.tasks.filter(t => t.memberId && t.status === 'queued')
+  jobs.sort((a,b) => score(b) - score(a) || (a.queueSeq ?? 0) - (b.queueSeq ?? 0))
+  let i = 0
+  return data.tasks.map(t => t.memberId && t.status === 'queued' ? jobs[i++]! : t)
+}
+
+export function currentMember(data: Workspace, task: Task) {
+  if (!task.memberId) return true
+  const owner = data.team?.members.find(m => m.id === task.memberId)
+  return owner?.current === task.id && owner.generation === task.generation && owner.sessionId === task.sessionId &&
+    !task.retriedBy && data.goals?.some(g => g.id === task.goalId && g.revision === task.revision && g.status !== 'cancelled')
+}
+
+export function recordDeliveries(data: Workspace) {
+  if (!data.team) return
+  for (const t of data.tasks) {
+    if (!t.memberId) continue
+    const goal = data.goals?.find(g => g.id === t.goalId)
+    const state = goal?.revision !== t.revision || t.retriedBy ? 'superseded'
+      : goal?.status === 'cancelled' ? 'cancelled'
+      : t.status === 'completed' ? goal?.status === 'verified' && goal.productVerdict === 'PASS' ? 'verified'
+        : goal?.status === 'failed' ? 'integration-failed' : 'submitted'
+      : t.paused || t.approvalId || t.status === 'parked' ? 'waiting' : t.status
+    const list = t.deliveries ??= []
+    const key = [t.id,t.revision,t.retryCount ?? 0].join('/')
+    if (list.at(-1)?.state === state && list.at(-1)?.id.startsWith(key + '/')) continue
+    list.push({ id: key + '/' + (list.length + 1), at: Date.now(), state, output: t.outputVersion,
+      checks: t.checks?.map(c => c.id) ?? [] })
+  }
+}
+
+// Only immutable references to earlier tasks are accepted. No conversation text crosses goals.
+export function inputState(data: Workspace, t: Task) {
+  for (const input of t.inputs ?? []) {
+    const source = data.tasks.find(p => p.id === input.taskId)
+    const goal = data.goals?.find(g => g.id === source?.goalId)
+    if (!goal || !source || source.retriedBy || source.revision !== input.revision || goal.revision !== input.revision ||
+        goal.teamId !== data.team?.id || source.outputFile !== input.file || ['cancelled','failed'].includes(source.status) ||
+        ['cancelled','failed'].includes(goal.status)) return 'stale'
+    if (goal.status !== 'verified') return 'waiting'
+    if (goal.productVerdict !== 'PASS' || source.report?.verdict !== 'PASS' || !source.outputVersion ||
+        source.outputVersion.file !== input.file || (input.digest && source.outputVersion.digest !== input.digest)) return 'stale'
+    input.digest = source.outputVersion.digest
+  }
+  return 'ready'
+}
+
 export const teamOn = (mode?: string) => mode === 'lite' || mode === 'standard'
 
 export function configureTeam(data: Workspace, mode?: string) {
