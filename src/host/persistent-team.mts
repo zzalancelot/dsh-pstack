@@ -71,10 +71,10 @@ export function configureTeam(data: Workspace, mode?: string) {
   if (data.team) data.team.enabled = enabled
 }
 
-export function enroll(data: Workspace, task: Task, id: string) {
+export function enroll(data: Workspace, task: Task, id: string, defer = false) {
   const team = data.team
   if (!team || !id.trim() || id.length > 64 || /[\x00-\x1f]/.test(id)) throw new Error('Invalid team member')
-  if (!team.members.some(m => m.id === id)) team.members.push({ id, generation: 0 })
+  if (!defer && !team.members.some(m => m.id === id)) team.members.push({ id, generation: 0 })
   task.memberId = id
   task.queueSeq = team.nextSeq++
 }
@@ -100,6 +100,7 @@ export function chooseOwner(data: Workspace, task: Task, reserved: Task[]) {
     const warm = idle.find(m => m.sessionId && !m.sleeping)
     const candidate = preferred ?? related ?? warm ?? idle.find(m => m.sessionId) ?? idle.find(m => m.id === task.memberId) ?? idle[0]
     if (candidate) return candidate.id
+    if (available(task.memberId)) return task.memberId
     let i = 1
     while (team.members.some(m => m.id === 'worker-' + i)) i++
     return 'worker-' + i

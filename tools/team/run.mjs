@@ -1,18 +1,29 @@
 // Launch against an isolated copy of the unmodified evaluator.
+import {createHash} from 'node:crypto'
 import {spawn,execFileSync} from 'node:child_process'
-import {existsSync,openSync,readFileSync} from 'node:fs'
+import {existsSync,openSync,readFileSync,writeFileSync} from 'node:fs'
 import {join,resolve} from 'node:path'
 import {fileURLToPath} from 'node:url'
 const [directory,arm,name]=process.argv.slice(2)
-if (!directory || !['F','T','S'].includes(arm) || !/^\w[\w-]*$/.test(name??'') ||
-    !process.env.TEAM_PROFILE || process.env.TEAM_LIVE!=='1017') throw Error('TEAM_LIVE=1017 TEAM_PROFILE=... node run.mjs V5_COPY F|T|S NAME')
+if (!directory || !['F','T','S','E','Eplus'].includes(arm) || !/^\w[\w-]*$/.test(name??'') ||
+    !process.env.TEAM_PROFILE || process.env.TEAM_LIVE!=='1017') throw Error('TEAM_LIVE=1017 TEAM_PROFILE=... node run.mjs V5_COPY F|T|S|E|Eplus NAME')
 const root=resolve(directory),run=join(root,'runs',name)
 if(existsSync(run)) throw Error('Refusing to overwrite or rerun')
 process.umask(0o077)
 const host=fileURLToPath(new URL('./host.mjs',import.meta.url))
 const node=(...args)=>execFileSync(process.execPath,args,{cwd:root,encoding:'utf8'})
 node('benchmark.mjs','init',name)
-const env={...process.env,TEAM_ARM:arm,TEAM_HOME:join(run,'private'),TEAM_APPROVE_STANDARD:'1'}
+const budget=arm==='Eplus'?'high':'equal'
+const digest=p=>createHash('sha256').update(readFileSync(p)).digest('hex')
+const hashFiles=(base,files)=>Object.fromEntries(files.map(p=>[p,digest(join(base,p))]))
+const repo=fileURLToPath(new URL('../../',import.meta.url))
+const git=(...args)=>execFileSync('git',args,{cwd:repo,encoding:'utf8'}).trim()
+const source=hashFiles(repo,['tools/team/run.mjs','tools/team/host.mjs','tools/team/observer.mjs','tools/team/telemetry.mjs','lib/team-budget.mjs','lib/workspace-tasks.mjs','lib/workspace-scheduler.mjs'])
+const evaluator=hashFiles(root,['benchmark.mjs','relay.mjs','compare.mjs','cases.json','control/score.mjs','control/scenario.mjs','control/probe.mjs','control/clock.mjs'])
+writeFileSync(join(run,'version.json'),JSON.stringify({arm,budget,model:'deepseek-v4.1-flash-1017',node:process.version,
+  commit:git('rev-parse','HEAD'),source,evaluator,cli:digest(process.env.DSH_CLI||'/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'),
+  mode:'workspace-write',separateHome:true,automatic:'task upgrade only',order:process.env.TEAM_ORDER},null,2),{flag:'wx'})
+const env={...process.env,TEAM_RESIZE:'',TEAM_BUDGET:budget,TEAM_ARM:arm,TEAM_HOME:join(run,'private'),TEAM_APPROVE_STANDARD:'1'}
 const log=openSync(join(run,'host.log'),'wx')
 const relay=spawn(process.execPath,['relay.mjs',name,process.execPath,host],{cwd:root,env,stdio:['ignore',log,log]})
 const clock=spawn(process.execPath,['benchmark.mjs','run',name],{cwd:root,stdio:['ignore',log,log]})

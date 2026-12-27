@@ -152,7 +152,9 @@ export function parallelIntake(tree: Tree, input: unknown, request: string | und
     const row = plan[index]!
     task.parallelId = row.id
     if (result.goal.teamId) {
-      enroll(result.data, task, row.memberId?.trim() ?? row.id)
+      const automatic = result.data.team?.elastic && !row.memberId && !row.reuseTaskId && !row.holdSlot && !row.hold && !holders.has(row.id)
+      const pooled = row.reassignable ?? automatic
+      enroll(result.data, task, row.memberId?.trim() ?? row.id, !!result.data.team?.elastic && !!pooled)
       task.priority = row.priority
       if (row.upstream?.length) {
         task.inputs = [...new Set(row.upstream)].map(taskId => {
@@ -164,8 +166,7 @@ export function parallelIntake(tree: Tree, input: unknown, request: string | und
         task.status = 'parked'
         task.blockers = row.upstream
       }
-      const automatic = result.data.team?.elastic && !row.memberId && !row.reuseTaskId && !row.holdSlot && !row.hold && !holders.has(row.id)
-      if (row.reassignable ?? automatic) {
+      if (pooled) {
         if (holders.has(row.id)) throw new Error('Checkpoint holder must be bound')
         task.pool = { preferred: task.memberId!, reads: task.inputs?.map(i => i.file) ?? [], writes: row.outputFile ? [row.outputFile] : [] }
       }

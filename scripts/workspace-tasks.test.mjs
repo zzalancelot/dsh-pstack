@@ -6599,6 +6599,7 @@ test('Elastic members expand only for ready work and respect the active ceiling'
     assert.equal(jobs.filter(j => j.status === 'queued').length, 1);
     assert.equal(new Set(jobs.filter(j => j.sessionId).map(j => j.sessionId)).size, 2);
     assert.equal((await f.view()).team.elastic.max, 2);
+    assert.equal((await f.view()).team.members.length, 2);
     assert.equal((await f.view()).goals[0].tasks[2].pool.preferred, 'c');
 });
 test('Shared pool claims once without taking a busy identity or migrating a bound job', async (t) => {

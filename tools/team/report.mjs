@@ -72,7 +72,7 @@ export function analyze(path){
   return {path,
     business:final?throughput(final.marks,3600,complete?tokens:null):null,
     response:final?.timing, archive, usageDelta:archive?archive.tokens-tokens:null,
-    isolation:{externalPathCalls:events.filter(e=>e.kind==='tool'&&e.outside===true).length,
+    isolation:{denied:events.filter(e=>e.kind==='scopeDenied').length,externalPathCalls:events.filter(e=>e.kind==='tool'&&e.outside===true).length,
       unauditedPaths:events.filter(e=>e.kind==='tool'&&e.outside===undefined).length,
       primaryBusinessCalls:primary.filter(e=>e.kind==='tool'&&['write','edit','bash','pstack_check'].includes(e.name)).length},
     recovery:{sameSession:reused.length,autoQueued:switches.filter(x=>!x.intervened).length},

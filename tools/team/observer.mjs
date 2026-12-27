@@ -1,11 +1,23 @@
 // Disposable DSH profile only. No access to the evaluator or its schedule.
 import { channel } from 'node:diagnostics_channel'
 import { appendFileSync, readFileSync, existsSync } from 'node:fs'
+import { safePath } from '../../lib/workspace-scopes.mjs'
 import { usageOfEvent, totalsOfBuckets } from '../../lib/usage-fold.mjs'
 import { join, relative, resolve, sep } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 export const name = 'pstack-intake-observer'
 export const inject = ['sessionController','subagents']
+export function outsideProject(name,args,cwd) {
+  if(!['read','glob','grep','write','edit'].includes(name))return false
+  const paths=[args?.path,args?.file_path,args?.cwd].filter(p=>p!==undefined)
+  if(name==='glob'&&typeof args?.pattern==='string'&&
+    (args.pattern.startsWith('/')||args.pattern.split('/').includes('..')))return true
+  return paths.some(p=>{
+    if(typeof p!=='string'||p.startsWith('~')||p.includes('\0'))return true
+    const rel=relative(cwd,resolve(cwd,p))
+    return rel!=='' && (!safePath(cwd,p)||/^\.(?:pstack|git)(?:\/|$)/i.test(rel))
+  })
+}
 export function apply(ctx) {
   const dir = process.env.DSH_HOME
   if (!dir || !existsSync(join(dir,'experiment'))) throw Error('Missing isolated experiment')
@@ -68,6 +80,13 @@ export function apply(ctx) {
       await sleep(50)
     }
   }
+  ctx.on('tools/pre-execute',async (exec,next)=>{
+    if(outsideProject(exec.name,exec.arguments,process.cwd())){
+      log('scopeDenied',{name:exec.name,session:exec.agent?.session?.id,callId:exec.callId})
+      return {kind:'deny',reason:'Experiment tools are confined to the assigned project.'}
+    }
+    return next()
+  },{prepend:true})
   ctx.on('session/event',(session,{type,data,seq})=>{
     if (!root && type==='user/message' && data.source?.kind==='user' && !session.header?.parentSession) {
       root=session.id

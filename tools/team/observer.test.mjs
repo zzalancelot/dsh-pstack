@@ -6,7 +6,13 @@ import {join} from 'node:path'
 import {telemetry} from './telemetry.mjs'
 import {throughput,flow} from './metrics.mjs'
 import {analyze} from './report.mjs'
-import {apply} from './observer.mjs'
+import {apply,outsideProject} from './observer.mjs'
+test('experiment reader cannot inspect a parent, private state or an escaping glob',()=>{
+  for(const path of ['..','../private/inputs','../started','/etc','.pstack/log'])assert.equal(outsideProject('read',{path},process.cwd()),true)
+  assert.equal(outsideProject('glob',{pattern:'../**'},process.cwd()),true)
+  assert.equal(outsideProject('grep',{path:'.'},process.cwd()),false)
+  assert.equal(outsideProject('read',{path:'package.json'},process.cwd()),false)
+})
 test('business gates deduplicate, retract and recover without counting unknown usage',()=>{
   const gates=[{at:10,checks:{a:true,b:false}},{at:20,checks:{a:true,b:true}},{at:30,checks:{a:false}}]
   const r=throughput(gates,30,null)

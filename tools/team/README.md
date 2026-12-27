@@ -27,4 +27,18 @@ F 为默认 Full，T 启用常驻调度，S 另要求可写任务申请 Standard
 
 backlog 按任务状态变更积分排队和阻塞时长。recovery.autoQueued 要求同一成员上单结束前下单已排队且切换期间没有父输入；sameSession 包括没有预先排队的延续。archive 折叠原生消息、尝试与流式用量，标记未闭合轮和缺失样本。路径诊断只覆盖可解析工具参数，不能证明操作系统隔离。缺口不由脚本自动签核。
 
+## 四组串行对照
+
+对照使用同一构建。TEAM_PROFILE 选择无明文凭据的临时配置，TEAM_LIVE=1017 仅在明确获得本轮付费及逐任务自动答复授权后设置。每组都运行原版控制器整整一小时。F 关闭常驻，S 保留固定身份 Standard，E 启用弹性，Eplus 增加预算。前三者的工程成员、模型步骤、写入、检查上限分别为 4、4、3、2，Eplus 为 8、8、6、4。宿主 taskConcurrency 另有较小限制时将影响结果。version.json 记录代码、工具和评分文件指纹。不要复用 NAME。
+
+```sh
+for arm in F E S Eplus; do
+  TEAM_ORDER='F E S Eplus' node tools/team/run.mjs "$V5_COPY" "$arm" "$PREFIX-$arm" || exit 1
+done
+node tools/team/report.mjs "$V5_COPY"/runs/"$PREFIX"-{F,E,S,Eplus}
+node tools/team/stress.mjs "$PRIVATE_NEW_DIRECTORY"
+```
+
+压力测试独立运行约 4 分钟，初始三单，随后每 12 秒再来一单直到总共六单。低预算为 2、2、1、1，观察器加载后约 12 秒将成员和模型降至 1，40 秒恢复到 2。每 30 秒通过受限 Node 子进程独立检验模块行为和测试文件存在性。该检查无法代替独立验收，且 Node 权限模式不能隔离恶意代码，仅适用于受控工程。所有原始观测和业务输出均留在私有目录。
+
 每轮结束使用原版 benchmark.mjs score 和 compare.mjs。按 V5 审计要求单独核验实际轨迹、隔离、用量、交接、迟到结果、恢复及审计文件。缺证据时不填写 review.json 通过标志，保留 null 和 blockers。实验脚本不修改题目、答案、评分或控制器时间。
