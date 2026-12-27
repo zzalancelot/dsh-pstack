@@ -74,7 +74,7 @@ async function fixture(t, options = {}) {
     const hooks = new Map();
     const ctx = { get: (name) => services[name], effect(setup) { disposers.push(setup()); }, on: (key, fn) => hooks.set(key, fn), hooks };
     const runtime = { enabled: true, isActive: (session) => session.active, execution: () => ({ participants: [] }) };
-    const settings = normalizeConfig({ taskConcurrency: options.concurrency ?? 2 });
+    const settings = normalizeConfig({ persistentTeam: options.team, taskConcurrency: options.concurrency ?? 2 });
     const make = () => registerWorkspaceTasks(ctx, settings, runtime);
     const tasks = make();
     // Most scenarios need the worker after startup. Only poll starting tasks,
@@ -6452,6 +6452,55 @@ for (const answer of ['approve', 'reject'])
         assert.notEqual(review.sessionId, a.sessionId);
         assert.ok(f.tasks.writeDenial(f.agents.get(review.sessionId).session, f.cwd, { path: 'src' }));
     });
+async function teamBatch(f, callId, tasks) {
+    f.tasks.full.observeIntake(f.root.session, { type: 'turn/end' });
+    f.ctx.hooks.get('agent/inbox/claimed')({ agent: f.root, message: { source: { kind: 'user' },
+            content: [{ type: 'text', text: callId }] } });
+    return f.definitions.get('pstack_task_parallel').definition.execute({ tasks }, { agent: f.root, callId });
+}
+test('Persistent team serializes one owner, replays intake and automatically reuses idle sessions', async (t) => {
+    const f = await fullFixture(t, { team: 'lite' });
+    const submit = (key) => teamBatch(f, key, [{ id: key, memberId: 'A', prompt: key }]);
+    const first = await submit('first');
+    const a = await f.started(first.tasks[0]);
+    const second = await submit('second');
+    assert.equal(second.tasks[0].status, 'queued');
+    assert.equal((await submit('second')).goalId, second.goalId);
+    const b = await f.started((await teamBatch(f, 'third', [{ id: 'B', prompt: 'third' }])).tasks[0]);
+    assert.notEqual(a.sessionId, b.sessionId);
+    await f.plan(b, 'other');
+    await f.finish(b);
+    await f.plan(a, 'src');
+    await f.finish(a);
+    const next = await f.started(await f.tasks.get(f.root, second.tasks[0].id));
+    assert.equal(next.status, 'running');
+    assert.equal(next.sessionId, a.sessionId);
+    assert.equal(next.generation, 1);
+    assert.equal(next.queueSeq, 2);
+    assert.ok(f.tasks.writeDenial(f.agents.get(next.sessionId).session, f.cwd, { path: 'src' }));
+    await f.unload();
+    const restored = f.make();
+    const current = await restored.get(f.root, next.id);
+    assert.equal(current.sessionId, a.sessionId);
+    assert.equal(f.calls.filter(([k, r]) => k === 'prompt' && r.sessionId === a.sessionId).length, 2);
+});
+test('Persistent team rotates a missing session and preserves the queue while disabled', async (t) => {
+    const f = await fullFixture(t, { team: 'lite' });
+    const send = (key) => teamBatch(f, key, [{ id: 'A', prompt: key }]);
+    const a = await f.started((await send('one')).tasks[0]);
+    await f.plan(a, 'one');
+    await f.finish(a);
+    f.agents.delete(a.sessionId);
+    const next = await f.started((await send('two')).tasks[0]);
+    assert.notEqual(a.sessionId, next.sessionId);
+    assert.equal(next.generation, 2);
+    const pending = (await send('three')).tasks[0];
+    await f.unload();
+    f.settings.persistentTeam = 'off';
+    const restored = f.make();
+    await restored.cancel(f.root, next.id);
+    assert.equal((await restored.get(f.root, pending.id)).status, 'queued');
+});
 async function dispatchBatch(f, tasks) {
     const message = { source: { kind: 'user' }, content: [{ type: 'text', text: '并行派独立任务，按阶段交付' }] };
     f.ctx.hooks.get('agent/inbox/claimed')({ agent: f.root, message });

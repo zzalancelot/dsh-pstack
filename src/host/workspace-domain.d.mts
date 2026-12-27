@@ -74,6 +74,10 @@ export interface Citation {
 }
 
 export interface Task extends ResourceAssignment {
+  memberId?: string
+  generation?: number
+  queueSeq?: number
+  freshSession?: boolean
   requiredMode?: 'standard' | 'lite'
   intakeStart?: number
   intakeCorrection?: string
@@ -223,6 +227,8 @@ export interface Approval {
   at: number
 }
 export interface Goal {
+  requestId?: string
+  teamId?: string
   board?: import('../shared/board.mjs').BoardPost[]
   repairBlock?: { review: string, owner: string, route: string, reason: string }
   analysis?: { mode: 'single' | 'parallel', requiredCapabilities: string[] }
@@ -264,7 +270,15 @@ export interface Goal {
   productVerdict?: 'PASS' | 'ISSUES' | 'PARTIAL'
 }
 
+export interface Member {
+  id: string
+  generation: number
+  current?: string
+  sessionId?: string
+  lastVerified?: string
+}
 export interface Workspace {
+  team?: { id: string, enabled: boolean, nextSeq: number, members: Member[] }
   enabled: boolean
   version: 1
   coordinatorSessionId: string

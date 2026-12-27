@@ -299,7 +299,7 @@ export function createTaskLifecycle({ stageLimits, controller, workspaceRegistry
       if (occupied(await stateOf(sessionId))) throw new Error('Previous worker is still busy')
       session = agent.session
     } catch (error) {
-      if (kind === 'follow-up') return
+      if (kind === 'follow-up' || kind === 'persistent') return
       throw error
     }
 
@@ -309,7 +309,7 @@ export function createTaskLifecycle({ stageLimits, controller, workspaceRegistry
       if (stopped()) return
       if (!released() || planContinuation(tree, task)?.previous !== previous ||
           (kind !== 'stage' && !ownsWorker(tree, previous, session))) {
-        if (kind === 'follow-up') return
+        if (kind === 'follow-up' || kind === 'persistent') return
         throw new Error('Previous worker has not released the session')
       }
       task.eventStart = previous.eventEnd = nextEventSeq(session)
@@ -324,6 +324,7 @@ export function createTaskLifecycle({ stageLimits, controller, workspaceRegistry
     const id = tree.session.id
     const signal = AbortSignal.any([launch.signal, shutdown.signal])
     const stopped = () => signal.aborted || abortRequested(tree) || task.status !== 'starting'
+    let uncertain = false
     let prompted = false, failure: string | null = null
     try {
       if (stopped()) return
@@ -359,8 +360,12 @@ export function createTaskLifecycle({ stageLimits, controller, workspaceRegistry
       prompted = true
       const requestId = randomUUID()
       if (task.goalId) task.promptRequestId = requestId
+      if (task.memberId) await locked(id, () => save(tree))
+      if (stopped()) return
+      uncertain = !!task.memberId
       const accepted = await controller().prompt({ requestId, sessionId: childId(task), mode: 'queue',
         content: [{ type: 'text', text: task.goalId ? goalBrief(tree, task, environment) : brief(task) }] }, signal)
+      uncertain = false
       if (accepted?.accepted !== true) throw new Error('Child session rejected task prompt')
     } catch (error) {
       failure = message(error)
@@ -372,8 +377,8 @@ export function createTaskLifecycle({ stageLimits, controller, workspaceRegistry
         if (prompted) await cancelTask(tree, task, true)
         return
       }
-      task.status = failure === null ? 'running' : 'failed'
-      if (task.goalId) task.startedAt ??= Date.now()
+      task.status = uncertain ? 'starting' : failure === null ? 'running' : 'failed'
+      if (task.goalId && failure === null) task.startedAt ??= Date.now()
       if (failure !== null) task.error = failure
       task.updatedAt = Date.now()
       await save(tree)

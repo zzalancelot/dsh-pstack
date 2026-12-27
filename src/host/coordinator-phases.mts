@@ -1,3 +1,4 @@
+import { teamOn } from './persistent-team.mjs'
 import { intakePhase, coordinatorPhases, type Phase } from './coordinator-intake.mjs'
 import { summaryPrefix } from './coordinator-messages.mjs'
 import type { Session, SessionEvent } from './workspace-domain.mjs'
@@ -81,7 +82,7 @@ export function createCoordinatorPhases({ ctx, settings, pool, runtime, assignme
     const tree = trees.get(session.id)
     const latest = tree?.data.goals?.at(-1)
     const related = latest?.parallel && /继续|接着|再次|本轮|上轮|前一轮|复用|重算|重新|验收|复核|重派|重试|补位|排队|并行|并发|任务池|工作者|上一轮|交接|旁路任务|\b(?:retry|resume|queue|workers?)\b/i.test(text)
-    const live = related || tree?.data.goals?.some(g => current(tree, g).some(t => unfinished(t) && (g.parallel || t.checkpoint)))
+    const live = teamOn(settings.persistentTeam) || related || tree?.data.goals?.some(g => current(tree, g).some(t => unfinished(t) && (g.parallel || t.checkpoint)))
     setPhase(session, live && ['intake','dispatch','parallel','control'].includes(phase) ? 'live' : phase)
   }
   function observeIntake(session: Session, event: SessionEvent) {

@@ -72,6 +72,7 @@ export const Config = schema === undefined
       .description('退出模式时触发原生压缩的历史 Token 门槛，不计系统提示。默认 8000；短对话不付摘要成本。'),
     humanConfirmation: schema.boolean().default(DEFAULTS.humanConfirmation).description('讨论结果由用户二次确认；在各方案底部显示选择按钮。'),
     workerPermissions: schema.union(['strict','inherit','ask'].map(v => schema.const(v))).default(DEFAULTS.workerPermissions).description('Full 子会话权限策略'),
+    persistentTeam: schema.union([schema.const('off'), schema.const('lite'), schema.const('standard')]).default('off').description('Full 常驻团队，standard 工程任务逐单申请升级'),
     defaultTaskMode: schema.union([schema.const('standard'), schema.const('full')]).default(DEFAULTS.defaultTaskMode).description('新会话默认模式 standard 或 full'),
     stageLimits: schema.object(Object.fromEntries(Object.entries(DEFAULTS.stageLimits)
       .map(([name, value]) => [name, schema.number().min(0).default(value)]))).description('Full 阶段预算和修订上限'),

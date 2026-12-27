@@ -17,7 +17,7 @@ import { normalizeConfig } from '../lib/settings.mjs'
 
 interface QuestionReply { answers: { id: string; selected: string[] }[] }
 interface WorkerTask extends Fixture { sessionId: string; id: string }
-interface FixtureOptions { fail?: string; concurrency?: number; deferServices?: string[] }
+interface FixtureOptions { team?: string; fail?: string; concurrency?: number; deferServices?: string[] }
 type BaseFixture = Awaited<ReturnType<typeof fixture>>
 type WorkspaceFixture = Omit<BaseFixture, 'start'>
 type FullFixture = Awaited<ReturnType<typeof fullFixture>>
@@ -74,7 +74,7 @@ async function fixture(t: TestContext, options: FixtureOptions = {}) {
   const hooks = new Map()
   const ctx: Fixture = { get: (name: string) => services[name], effect(setup: () => Cleanup) { disposers.push(setup()) }, on: (key: string, fn: Hook) => hooks.set(key, fn), hooks }
   const runtime: Fixture = { enabled: true, isActive: (session: Fixture) => session.active, execution: () => ({ participants: [] }) }
-  const settings = normalizeConfig({ taskConcurrency: options.concurrency ?? 2 })
+  const settings = normalizeConfig({ persistentTeam: options.team, taskConcurrency: options.concurrency ?? 2 })
   const make = () => registerWorkspaceTasks(ctx, settings, runtime)
   const tasks = make()
   // Most scenarios need the worker after startup. Only poll starting tasks,
@@ -6660,6 +6660,58 @@ for (const answer of ['approve','reject']) test('Required Standard before launch
   assert.equal(review.role, 'acceptance')
   assert.notEqual(review.sessionId, a.sessionId)
   assert.ok(f.tasks.writeDenial(f.agents.get(review.sessionId).session, f.cwd, { path: 'src' }))
+})
+
+async function teamBatch(f: FullFixture, callId: string, tasks: Fixture[]) {
+  f.tasks.full.observeIntake(f.root.session, { type: 'turn/end' })
+  f.ctx.hooks.get('agent/inbox/claimed')({ agent: f.root, message: { source: { kind: 'user' },
+    content: [{ type: 'text', text: callId }] } })
+  return f.definitions.get('pstack_task_parallel').definition.execute({ tasks }, { agent: f.root, callId })
+}
+
+test('Persistent team serializes one owner, replays intake and automatically reuses idle sessions', async t => {
+  const f = await fullFixture(t, { team: 'lite' })
+  const submit = (key: string) => teamBatch(f, key, [{ id: key, memberId: 'A', prompt: key }])
+  const first = await submit('first')
+  const a = await f.started(first.tasks[0])
+  const second = await submit('second')
+  assert.equal(second.tasks[0].status, 'queued')
+  assert.equal((await submit('second')).goalId, second.goalId)
+  const b = await f.started((await teamBatch(f, 'third', [{ id: 'B', prompt: 'third' }])).tasks[0])
+  assert.notEqual(a.sessionId, b.sessionId)
+  await f.plan(b, 'other')
+  await f.finish(b)
+  await f.plan(a, 'src')
+  await f.finish(a)
+  const next = await f.started(await f.tasks.get(f.root, second.tasks[0].id))
+  assert.equal(next.status, 'running')
+  assert.equal(next.sessionId, a.sessionId)
+  assert.equal(next.generation, 1)
+  assert.equal(next.queueSeq, 2)
+  assert.ok(f.tasks.writeDenial(f.agents.get(next.sessionId).session, f.cwd, { path: 'src' }))
+  await f.unload()
+  const restored = f.make()
+  const current = await restored.get(f.root, next.id)
+  assert.equal(current.sessionId, a.sessionId)
+  assert.equal(f.calls.filter(([k, r]) => k === 'prompt' && r.sessionId === a.sessionId).length, 2)
+})
+
+test('Persistent team rotates a missing session and preserves the queue while disabled', async t => {
+  const f = await fullFixture(t, { team: 'lite' })
+  const send = (key: string) => teamBatch(f, key, [{ id: 'A', prompt: key }])
+  const a = await f.started((await send('one')).tasks[0])
+  await f.plan(a, 'one')
+  await f.finish(a)
+  f.agents.delete(a.sessionId)
+  const next = await f.started((await send('two')).tasks[0])
+  assert.notEqual(a.sessionId, next.sessionId)
+  assert.equal(next.generation, 2)
+  const pending = (await send('three')).tasks[0]
+  await f.unload()
+  f.settings.persistentTeam = 'off'
+  const restored = f.make()
+  await restored.cancel(f.root, next.id)
+  assert.equal((await restored.get(f.root, pending.id)).status, 'queued')
 })
 
 async function dispatchBatch(f: FullFixture, tasks: Fixture[]) {

@@ -10,6 +10,10 @@ import { isTaskStatus } from './workspace-state.mjs'
 type Store = {path: string, data: object}
 export function isWorkspace(data: unknown, id: string): data is Workspace {
   return isRecord(data) && data.version === 1 && data.coordinatorSessionId === id && typeof data.enabled === 'boolean' &&
+    (data.team === undefined || (isRecord(data.team) && typeof data.team.id === 'string' &&
+      typeof data.team.enabled === 'boolean' && Number.isSafeInteger(data.team.nextSeq) &&
+      Array.isArray(data.team.members) && data.team.members.every((m: unknown) =>
+        isRecord(m) && typeof m.id === 'string' && Number.isSafeInteger(m.generation)))) &&
     Array.isArray(data.tasks) && data.tasks.every((task: unknown) => isRecord(task) &&
       typeof task.id === 'string' && isTaskStatus(task.status) &&
       (task.resourceLease == null || validLease(task.resourceLease)) &&

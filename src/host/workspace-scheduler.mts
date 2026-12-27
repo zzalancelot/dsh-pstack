@@ -1,3 +1,4 @@
+import { memberReady } from './persistent-team.mjs'
 import { holdsSlot } from './parallel-work.mjs'
 import { errorMessage } from '../shared/contracts.mjs'
 import type { Lock, Save, Session, Task, Tree, Warn } from './workspace-domain.mjs'
@@ -104,6 +105,7 @@ export function createTaskScheduler({ concurrency, lifecycle, save, locked, tree
         for (const task of data.tasks) {
           if (live.length >= concurrency) break
           if (task.status !== 'queued' || task.paused) continue
+          if (!memberReady(data, task) || (task.memberId && reserved.some(t => t.memberId === task.memberId))) continue
           if (task.requiredMode === 'standard' && task.mode !== 'standard') continue
           if (holders.some(peer => conflicts(peer, task)) || live.some(peer => conflicts(peer, task)) || crossTree.some(peer => conflicts(peer, task))) continue
           if (!task.goalId && barriers.some(waiter => scopedConflict(waiter, task))) continue

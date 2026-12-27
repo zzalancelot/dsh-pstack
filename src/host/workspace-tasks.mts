@@ -1,3 +1,4 @@
+import { configureTeam, syncMembers } from './persistent-team.mjs'
 import { channel } from 'node:diagnostics_channel'
 import { createNotice } from './coordinator-messages.mjs'
 import { unreadNotice } from './workspace-board.mjs'
@@ -174,7 +175,9 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
     if (data.tasks.some(task => task.resourceLease)) await resources.recover(cwd)
     if (data.enabled && data.tasks.some(unfinished)) runtime.restoreWorkers?.(id, cwd, data.tasks)
     const persistedReleased = releasedIds(data.tasks)
-    let recoveredQueue = false
+    const wasEnabled = data.team?.enabled
+    configureTeam(data, settings.persistentTeam)
+    let recoveredQueue = wasEnabled !== data.team?.enabled
     for (const task of data.tasks) {
       if (recoverWaiter(task)) recoveredQueue = true
       if (task.status === 'queued' && task.shared !== true && task.prompt) {
@@ -200,6 +203,10 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
     const canonical = trees.get(tree.session?.id) ?? tree
     const data = tree.data
     for (const goal of data.goals ?? []) goal.sessionId ??= goalSessionId(data, goal)
+    if (data.team) for (const t of data.tasks) {
+      if (t.memberId) t.permissionMode ??= settings.workerPermissions === 'ask' || settings.workerPermissions === 'strict' ? settings.workerPermissions : 'inherit'
+    }
+    syncMembers(data)
     data.tasks.forEach(captureTransition)
     const before = seenReleased.get(canonical) ?? releasedIds(data.tasks)
     await persist(tree)
@@ -751,6 +758,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
       tasks: { type: 'array', minItems: 1, items: { type: 'object', additionalProperties: false,
         properties: { id: string, title: string, prompt: string, criteria: { type: 'array', minItems: 1, items: string },
           outputFile: { ...string, description: 'Primary relative file this job must produce or modify, including documents.' },
+          memberId: { ...string, description: 'Persistent team owner across goals. Defaults to the local job id.' },
           requiredMode: { enum: ['lite','standard'], description: 'Only when Standard is required. User approval before launch. Rejection blocks this job.' },
           reuseTaskId: { ...string, description: 'Explicit reuse of a completed same-name worker from the preceding related batch. For paused work use resume instead.' },
           holdSlot: { type: 'boolean', description: 'Keep a concurrency slot at a requested checkpoint, including read-only work. No artificial dependencies.' },

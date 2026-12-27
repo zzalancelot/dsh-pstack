@@ -1,3 +1,4 @@
+import { enroll, memberReady } from './persistent-team.mjs'
 import { waitingForPost, reviewPost } from './workspace-board.mjs'
 import { repairDecision } from './workspace-repair.mjs'
 import { parallelPlan } from "./parallel-work.mjs"
@@ -141,11 +142,16 @@ export function parallelIntake(tree: Tree, input: unknown, request: string | und
     tasks: plan.map(row => ({ title: row.title, prompt: row.prompt, criteria: row.criteria,
       taskType: row.readOnly ? 'research' : 'development' })) }, original, taskId, callId, available)
   result.goal.parallel = true
+  if (result.data.team?.enabled) {
+    result.data.team = structuredClone(result.data.team)
+    result.goal.teamId = result.data.team.id
+  }
   const ids = new Map<string, string>()
   const holders = new Set(plan.map(r => r.afterCheckpoint))
   for (const [index, task] of result.tasks.entries()) {
     const row = plan[index]!
     task.parallelId = row.id
+    if (result.goal.teamId) enroll(result.data, task, row.memberId?.trim() ?? row.id)
     if (row.reuseTaskId) task.reuseTaskId = row.reuseTaskId
     if (row.holdSlot) task.holdSlot = true
     task.delivery = row.hold || holders.has(row.id) ? 'hold' : row.stopOnExit ? 'fail' : 'complete'
@@ -626,11 +632,12 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
       goal.repairs++
       const fix = newTask(tree.data, goal, { title: '修复 ' + owner.title,
         prompt: JSON.stringify({ original: owner.prompt, defect: last.report.evidence }), criteria: owner.criteria, taskType: owner.taskType, requiredCapabilities: owner.requiredCapabilities }, 'repair', available)
+      if (owner.memberId) enroll(tree.data, fix, owner.memberId)
       if (owner.requiredMode === 'standard') requireStandard(goal, fix)
       if (owner.parentReadOnly) fix.parentReadOnly = true
       fix.repairOf = decision.target ?? owner.id
       if (decision.signature) fix.repairSignature = decision.signature
-      if (last.sessionId === goal.sessionId && last.sessionId) fix.continueFrom = last.id
+      if (!owner.memberId && last.sessionId === goal.sessionId && last.sessionId) fix.continueFrom = last.id
       stage(goal, 'repair')
       continue
     }
@@ -683,7 +690,7 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
     // A single line of work can change roles in place. Never pick one
     // parallel author's history as the context for a combined review.
     const independentReview = /独立.{0,8}(?:审核|审计|验收|复核|验证)|\bindependent(?:ly)?\s+(?:review|audit|verif|check)/i.test(goal.original)
-    if (!deliverables.some(t => t.requiredMode === 'standard') && !independentReview && !goal.analysis && goal.sessionId && deliverables.every(t => t.sessionId === goal.sessionId)) {
+    if (!goal.teamId && !deliverables.some(t => t.requiredMode === 'standard') && !independentReview && !goal.analysis && goal.sessionId && deliverables.every(t => t.sessionId === goal.sessionId)) {
       acceptance.continueFrom = latest.id
     }
     acceptance.priorRounds = group.filter(t => t.role === 'acceptance').reduce((n, t) => n + (t.stageUsage?.rounds ?? 0), 0)
@@ -707,6 +714,7 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
       const versions = t.plannedDependencies.flatMap(id => dependency(tree, id).outputVersion ?? [])
       if (versions.length) t.readFiles = list([...(t.readFiles ?? []), ...versions.map(v => v.file)])
     }
+    if (t.memberId && !memberReady(tree.data, t)) continue
     if (t.plan && !t.replan && !await grant(tree, t, cwdPeers)) { t.phase = 'resources'; continue }
     if (!t.plan || t.replan) { t.phase = 'design'; t.blockers = [] }
     delete t.park
