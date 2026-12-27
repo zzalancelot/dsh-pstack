@@ -6554,32 +6554,57 @@ test('Persistent team unlocks only verified references and rejects changed bytes
     const rejected = await f.work(b, { action: 'report', verdict: 'PASS', evidence: 'stale' });
     assert.match(rejected.reason, /Changed prerequisite/);
 });
-test('Persistent team invalidates already verified descendants when an upstream goal is cancelled', async (t) => {
+test('Persistent team priority order 1 3 2 4 keeps the actual owner and isolated event ranges', async (t) => {
     const f = await fullFixture(t, { team: 'lite' });
-    const deliver = async (id, upstream) => {
-        const receipt = await teamBatch(f, id, [{ id, prompt: id, outputFile: id, upstream }]);
-        await f.sync();
-        const job = await f.started(await f.tasks.get(f.root, receipt.tasks[0].id));
-        await f.plan(job, id);
-        await writeFile(join(f.cwd, id), id);
+    const ids = [];
+    for (const id of ['one', 'two', 'three', 'four']) {
+        const r = await teamBatch(f, id, [{ id, memberId: 'A', prompt: id, priority: id === 'three' ? 8 : 0 }]);
+        ids.push(r.tasks[0].id);
+    }
+    const sessions = new Set();
+    for (const i of [0, 2, 1, 3]) {
+        const job = await f.started(await f.tasks.get(f.root, ids[i]));
+        assert.equal(job.status, 'running');
+        sessions.add(job.sessionId);
+        await f.plan(job, job.id);
         await f.finish(job);
-        const review = await f.started((await f.view()).goals.at(-1).tasks.at(-1));
-        await f.check(review);
-        await f.work(review, { action: 'report', verdict: 'PASS', evidence: 'integration', coverage: ['verified'] });
-        finishChild(f, review);
-        f.stop(review);
-        await f.sync();
-        return job;
-    };
-    const first = await deliver('producer', []);
-    const second = await deliver('consumer', [first.id]);
-    await deliver('downstream', [second.id]);
-    assert.deepEqual((await f.view()).goals.map((g) => g.status), ['verified', 'verified', 'verified']);
-    await f.control(first.goalId, { action: 'cancel-goal' });
-    await f.sync();
-    assert.deepEqual((await f.view()).goals.map((g) => g.status), ['cancelled', 'failed', 'failed']);
-    assert.equal(await readFile(join(f.cwd, 'downstream'), 'utf8'), 'downstream');
+    }
+    assert.equal(sessions.size, 1);
+    assert.equal(f.calls.filter(([k, r]) => k === 'prompt' && sessions.has(r.sessionId)).length, 4);
 });
+for (const cause of ['cancel', 'rewrite'])
+    test('Persistent team invalidates verified descendants on ' + cause, async (t) => {
+        const f = await fullFixture(t, { team: 'lite' });
+        const deliver = async (id, upstream) => {
+            const receipt = await teamBatch(f, id, [{ id, prompt: id, outputFile: id, upstream }]);
+            await f.sync();
+            const job = await f.started(await f.tasks.get(f.root, receipt.tasks[0].id));
+            await f.plan(job, id);
+            await writeFile(join(f.cwd, id), id);
+            await f.finish(job);
+            const review = await f.started((await f.view()).goals.at(-1).tasks.at(-1));
+            await f.check(review);
+            await f.work(review, { action: 'report', verdict: 'PASS', evidence: 'integration', coverage: ['verified'] });
+            finishChild(f, review);
+            f.stop(review);
+            await f.sync();
+            return job;
+        };
+        const first = await deliver('producer', []);
+        const second = await deliver('consumer', [first.id]);
+        await deliver('downstream', [second.id]);
+        assert.deepEqual((await f.view()).goals.map((g) => g.status), ['verified', 'verified', 'verified']);
+        if (cause === 'cancel')
+            await f.control(first.goalId, { action: 'cancel-goal' });
+        else
+            await writeFile(join(f.cwd, 'producer'), 'changed externally');
+        await f.sync();
+        await f.sync();
+        assert.deepEqual((await f.view()).goals.map((g) => g.status), [cause === 'cancel' ? 'cancelled' : 'failed', 'failed', 'failed']);
+        if (cause === 'rewrite')
+            assert.equal(await readFile(join(f.cwd, 'producer'), 'utf8'), 'changed externally');
+        assert.equal(await readFile(join(f.cwd, 'downstream'), 'utf8'), 'downstream');
+    });
 test('Persistent team rejects invalid subscriptions and never grants Lite on Standard rejection', async (t) => {
     const f = await fullFixture(t, { team: 'standard' });
     await assert.rejects(teamBatch(f, 'future', [{ id: 'a', prompt: 'a', upstream: ['task-9'] }]), /earlier team output/);

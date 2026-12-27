@@ -6770,7 +6770,26 @@ test('Persistent team unlocks only verified references and rejects changed bytes
   assert.match(rejected.reason,/Changed prerequisite/)
 })
 
-test('Persistent team invalidates already verified descendants when an upstream goal is cancelled', async t => {
+test('Persistent team priority order 1 3 2 4 keeps the actual owner and isolated event ranges', async t => {
+  const f = await fullFixture(t, { team:'lite' })
+  const ids = []
+  for (const id of ['one','two','three','four']) {
+    const r = await teamBatch(f,id,[{ id, memberId:'A', prompt:id, priority:id === 'three' ? 8 : 0 }])
+    ids.push(r.tasks[0].id)
+  }
+  const sessions = new Set()
+  for (const i of [0,2,1,3]) {
+    const job = await f.started(await f.tasks.get(f.root,ids[i]))
+    assert.equal(job.status,'running')
+    sessions.add(job.sessionId)
+    await f.plan(job,job.id)
+    await f.finish(job)
+  }
+  assert.equal(sessions.size,1)
+  assert.equal(f.calls.filter(([k,r]) => k === 'prompt' && sessions.has(r.sessionId)).length,4)
+})
+
+for (const cause of ['cancel','rewrite']) test('Persistent team invalidates verified descendants on ' + cause, async t => {
   const f = await fullFixture(t, { team: 'lite' })
   const deliver = async (id: string, upstream: string[]) => {
     const receipt = await teamBatch(f, id, [{ id, prompt: id, outputFile: id, upstream }])
@@ -6791,9 +6810,12 @@ test('Persistent team invalidates already verified descendants when an upstream 
   const second = await deliver('consumer', [first.id])
   await deliver('downstream', [second.id])
   assert.deepEqual((await f.view()).goals.map((g: Fixture) => g.status), ['verified','verified','verified'])
-  await f.control(first.goalId, { action: 'cancel-goal' })
+  if (cause === 'cancel') await f.control(first.goalId, { action: 'cancel-goal' })
+  else await writeFile(join(f.cwd,'producer'),'changed externally')
   await f.sync()
-  assert.deepEqual((await f.view()).goals.map((g: Fixture) => g.status), ['cancelled','failed','failed'])
+  await f.sync()
+  assert.deepEqual((await f.view()).goals.map((g: Fixture) => g.status), [cause === 'cancel' ? 'cancelled' : 'failed','failed','failed'])
+  if (cause === 'rewrite') assert.equal(await readFile(join(f.cwd,'producer'),'utf8'),'changed externally')
   assert.equal(await readFile(join(f.cwd, 'downstream'), 'utf8'), 'downstream')
 })
 

@@ -79,13 +79,19 @@ function followUp(tree: Tree, task: Task, goal?: Goal): Continuation | undefined
 
 // A stage has a mandatory same-goal identity. An acceptance or repair may
 // now own the session originally identified by the author task.
+function activeOwner(tree: Tree, sessionId: string) {
+  // Enqueue order can differ from execution order after a priority change.
+  const owners = tree.data.tasks.filter(t => t.sessionId === sessionId && t.eventEnd == null)
+  return owners.length === 1 ? owners[0] : undefined
+}
+
 export function planContinuation(tree: Tree, task: Task): Continuation | undefined {
   const goal = tree.data.goals?.find(g => g.id === task.goalId)
   if (task.memberId && !task.reuseTaskId) {
     const member = tree.data.team?.members.find(m => m.id === task.memberId)
     const sessionId = member?.sessionId
     if (task.freshSession || !sessionId || sessionId === tree.session.id || !SAFE_ID.test(sessionId) || tree.archivedSessions.has(sessionId)) return
-    const previous = tree.data.tasks.findLast(t => t.sessionId === sessionId)
+    const previous = activeOwner(tree, sessionId)
     if (previous?.memberId !== task.memberId || previous.generation !== member.generation ||
         previous.status !== 'completed' || previous.report?.verdict !== 'PASS' || previous.mode !== task.mode ||
         previous.role !== task.role || previous.parentReadOnly !== task.parentReadOnly ||
@@ -105,7 +111,7 @@ export function planContinuation(tree: Tree, task: Task): Continuation | undefin
         previous?.goalId !== prior.id || previous.revision !== prior.revision || previous.retriedBy ||
         previous.memberId !== task.memberId || previous.parallelId !== task.parallelId || previous.role !== 'worker' || previous.status !== 'completed' ||
         previous.report?.verdict !== 'PASS' || !sessionId || !SAFE_ID.test(sessionId) || sessionId === tree.session.id ||
-        tree.archivedSessions.has(sessionId) || tree.data.tasks.findLast(t => t.sessionId === sessionId) !== previous)
+        tree.archivedSessions.has(sessionId) || activeOwner(tree, sessionId) !== previous)
       throw new Error('Unavailable or mismatched worker identity')
     return { kind: 'member', sessionId, previous }
   }

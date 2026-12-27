@@ -37,7 +37,7 @@ export function recordDeliveries(data: Workspace) {
 }
 
 // Only immutable references to earlier tasks are accepted. No conversation text crosses goals.
-export function inputState(data: Workspace, t: Task) {
+export function inputState(data: Workspace, t: Task, versions?: {file: string, digest: string, at: number}[]) {
   // Each edge is pinned to a task that already existed when the goal was created.
   // Verify ancestors too, including ones whose own artifact did not change.
   const visited = new Set<string>()
@@ -58,6 +58,7 @@ export function inputState(data: Workspace, t: Task) {
     if (goal.productVerdict !== 'PASS' || source.report?.verdict !== 'PASS' || !source.outputVersion ||
         source.outputVersion.file !== input.file || (input.digest && source.outputVersion.digest !== input.digest)) return 'stale'
     input.digest = source.outputVersion.digest
+    versions?.push(source.outputVersion)
   }
   return waiting ? 'waiting' : 'ready'
 }

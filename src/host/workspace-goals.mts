@@ -382,13 +382,9 @@ function precedes(a: Task, b: Task) {
 }
 // Only host-captured delivery versions pin inputs. Worker prose is never a digest receipt.
 export async function changedInput(tree: Tree, task: Task, beforeStart = false) {
-  if (task.inputs?.length && inputState(tree.data, task) !== 'ready') return 'Stale upstream revision'
   const versions = (task.plannedDependencies ?? []).flatMap(id => dependency(tree, id).outputVersion ?? [])
     .filter(v => beforeStart || task.outputFile !== v.file || !task.writeScopes.includes(v.file))
-  for (const input of task.inputs ?? []) {
-    if (!input.digest) return 'Missing upstream digest'
-    versions.push({ file: input.file, digest: input.digest, at: 0 })
-  }
+  if (task.inputs?.length && inputState(tree.data, task, versions) !== 'ready') return 'Stale upstream revision'
   if (!versions.length) return
   const files: [string, string][] = []
   await projectFingerprint(tree.cwd, task.auditLog, versions.map(v => v.file), files)
@@ -514,11 +510,28 @@ function expandAnalysis(tree: Tree, goal: Goal, analyst: GoalTask, available: Ca
 
 export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: () => Capabilities | undefined = () => undefined, roundLimit = 20) {
   const pending = []
+  // One disk snapshot for all previously verified outputs, including roots.
+  const verified = (tree.data.goals ?? []).filter(g => g.teamId && g.status === 'verified')
+  const paths = verified.flatMap(g => current(tree, g).flatMap(t => t.outputVersion?.file ?? []))
+  const manifest: [string,string][] = []
+  if (paths.length) await projectFingerprint(tree.cwd, undefined, [...new Set(paths)], manifest)
+  const disk = new Map(manifest)
+  for (const goal of verified) {
+    const stale = current(tree, goal).find(t => t.outputVersion && disk.get(t.outputVersion.file) !== t.outputVersion.digest)
+    if (!stale) continue
+    delete goal.productVerdict
+    stale.status = 'failed'
+    stale.error = 'Verified output changed on disk'
+    record(goal, 'output-invalidated', stale.id)
+    stage(goal, 'failed')
+  }
   for (const goal of tree.data.goals ?? []) {
     if (goal.status === 'verified' && goal.teamId) {
       const invalid = current(tree, goal).find(t => t.inputs?.length && inputState(tree.data, t) !== 'ready')
       if (invalid) {
         delete goal.productVerdict
+        invalid.status = 'failed'
+        invalid.error = 'Verified upstream invalidated'
         record(goal, 'upstream-invalidated', invalid.id)
         stage(goal, 'failed')
         continue
@@ -658,7 +671,7 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
       continue
     }
     if (last.role === 'acceptance') {
-      if (last.inputs?.length && inputState(tree.data, last) !== 'ready') {
+      if (last.inputs?.length && await changedInput(tree, last)) {
         stage(goal, 'failed')
         continue
       }
