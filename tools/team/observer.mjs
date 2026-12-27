@@ -1,0 +1,69 @@
+// Disposable DSH profile only. No access to the evaluator or its schedule.
+import { channel } from 'node:diagnostics_channel'
+import { appendFileSync, readFileSync, existsSync } from 'node:fs'
+import { join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
+export const name = 'pstack-intake-observer'
+export const inject = ['sessionController','subagents']
+export function apply(ctx) {
+  const dir = process.env.DSH_HOME
+  if (!dir || !existsSync(join(dir,'experiment'))) throw Error('Missing isolated experiment')
+  const log = (kind, fields) => appendFileSync(join(dir,'events'), JSON.stringify({kind,at:Date.now(),...fields})+'\n')
+  const controller = ctx.get('sessionController'), agents = ctx.get('subagents')
+  const original = agents.waitForTreeWork
+  const seen = new Map()
+  let root, cursor = 1, stopped = false
+  function record({at,data}) {
+    if (data.coordinatorSessionId !== root) return
+    for (const t of data.tasks) {
+      const goal = data.goals?.find(g => g.id === t.goalId)
+      const row = {task:t.id,session:t.sessionId,goal:t.goalId,revision:t.revision,job:t.parallelId,
+        member:t.memberId,mode:t.mode,status:t.status,role:t.role,start:t.startedAt,output:t.outputVersion,
+        report:t.report?.verdict,checks:t.checks?.map(c=>[c.id,c.passed]),state:goal?.status,
+        approvals:goal?.approvals.filter(a=>a.taskIds.includes(t.id)).map(a=>[a.kind,a.at,a.resolvedAt,a.status])}
+      const value = JSON.stringify(row)
+      if (seen.get(t.id) === value) continue
+      seen.set(t.id,value)
+      log('saved',{at,...row})
+    }
+  }
+  const listeners = {persist:record, dispatch:e=>log('dispatch',e), receipt:e=>log('receipt',e)}
+  for (const [key,fn] of Object.entries(listeners)) channel('pstack.'+key).subscribe(fn)
+  async function pump() {
+    while (!stopped) {
+      const rows = readFileSync(join(dir,'inputs'),'utf8').split('\n')
+      while (cursor < rows.length-1) {
+        const {id,text} = JSON.parse(rows[cursor++])
+        log('submit',{id})
+        const result = await controller.prompt({sessionId:root,requestId:id,mode:'queue',
+          content:[{type:'text',text}]},AbortSignal.timeout(30000))
+        log('accepted',{id,accepted:result.accepted})
+        if (!result.accepted) throw Error('Queue rejected')
+      }
+      await sleep(50)
+    }
+  }
+  ctx.on('session/event',(session,{type,data,seq})=>{
+    if (!root && type==='user/message' && data.source?.kind==='user' && !session.header?.parentSession) {
+      root=session.id
+      pump().catch(()=>log('failed',{}))
+    }
+    const meta={session:session.id,parent:session.header?.parentSession,primary:session.id===root,seq}
+    if (type==='user/message' && data.source?.kind==='user') log('input',{...meta,rpcId:data.source?.rpcId})
+    if (type==='turn/end') log('end',{...meta,reason:data.reason?.kind})
+    if (type==='request/context') log('request',{...meta,model:data.model})
+    if (type==='assistant/message') {
+      const parts=data.message?.content??[]
+      log('assistant',{...meta,tokens:data.usage?.totalTokens,tools:parts.filter(p=>p.type==='tool-call').map(p=>p.name),
+        text:meta.primary?parts.filter(p=>p.type==='text').map(p=>p.text).join(''):undefined})
+    }
+  })
+  agents.waitForTreeWork=async function(agent,...args) {
+    const joined=await original.call(this,agent,...args)
+    if (agent.session.id===root && !joined) while (!stopped && !existsSync(join(dir,'done'))) await sleep(100)
+    return joined
+  }
+  ctx.effect(()=>()=>{stopped=true;agents.waitForTreeWork=original
+    for(const [key,fn] of Object.entries(listeners)) channel('pstack.'+key).unsubscribe(fn)
+  })
+}

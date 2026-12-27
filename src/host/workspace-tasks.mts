@@ -1,3 +1,4 @@
+import { channel } from 'node:diagnostics_channel'
 import { createNotice } from './coordinator-messages.mjs'
 import { unreadNotice } from './workspace-board.mjs'
 import { scopes, preemptiveFiles, mergedResourcePools } from './workspace-scopes.mjs'
@@ -37,6 +38,7 @@ const UNKNOWN_SWITCH_REASON = '执行状态暂不可确认，暂不能切换多�
 const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value))
 const taskLabels: Record<string, string> = { queued: '排队中', starting: '启动中', cancelling: '停止中', running: '执行中', waiting: '等待输入' }
 
+const commits = channel('pstack.persist')
 function worker(cwd?: string) {
   if (!cwd || !isAbsolute(cwd)) return true
   for (let path = cwd; ; path = dirname(path)) {
@@ -201,6 +203,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
     data.tasks.forEach(captureTransition)
     const before = seenReleased.get(canonical) ?? releasedIds(data.tasks)
     await persist(tree)
+    if (commits.hasSubscribers) commits.publish({ at: Date.now(), data })
     resources.publish(canonical, data.tasks)
     runtime?.recordWorkers?.(data.tasks)
     syncHold(tree)

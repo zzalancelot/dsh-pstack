@@ -1,3 +1,4 @@
+import { channel } from 'node:diagnostics_channel'
 import { memberRoutes, switchMember } from './worker-model.mjs'
 import { nativeKey } from '../shared/models.mjs'
 import { boardAction } from './workspace-board.mjs'
@@ -195,6 +196,8 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
       const request = command && isCommand(command) ? original?.trimStart().slice(command.length).trimStart() : original
       if (!args && (!request?.trim() || request.startsWith(summaryPrefix))) throw new Error('Missing user request')
       const { data, goal, tasks } = parallel ? parallelIntake(tree, parallel.tasks, request, taskId, callId, available) : intake(tree, args, request, taskId, callId, available)
+      const rpcId = raw?.data.source?.rpcId
+      channel('pstack.dispatch').publish({ session: agent.session.id, rpcId, goal: goal.id, at: Date.now(), callId })
       const hint = followUpOf ?? (request && refersToLast(request) ? 'last' : undefined)
       if (parallel && phaseOf(agent.session) === 'live') {
         const previous = tree.data.goals?.at(-1)
@@ -237,6 +240,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
       if (goal.analysis) requireAvailable({ id: goal.id, capabilities: available, requiredCapabilities: goal.analysis.requiredCapabilities })
       tasks.forEach(requireAvailable)
       await schedule(tree, data)
+      channel('pstack.receipt').publish({ session: agent.session.id, rpcId, goal: goal.id, at: Date.now(), callId, tasks: tasks.map(t => t.id) })
       wake(tree.session.id)
       return receipt(goal, tasks)
     })
