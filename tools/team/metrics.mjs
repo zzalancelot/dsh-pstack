@@ -1,0 +1,49 @@
+// Evaluate only named business assertions from the unmodified evaluator.
+// A later failure retracts an earlier pass. Absent checks are not re-tested.
+export function throughput(marks, seconds, tokens) {
+  const active = new Map(), seen = new Set(), curve=[]
+  let invalidated=0
+  for(const {at,checks} of marks) {
+    if (!Number.isFinite(at) || at < (curve.at(-1)?.at ?? 0) || at>seconds) throw Error('Invalid measurement time')
+    const before=active.size
+    let added=0, lost=0
+    for (const [key,value] of Object.entries(checks)) {
+      if(typeof value!=='boolean') throw Error('Expected a boolean check')
+      seen.add(key)
+      if(value && !active.has(key)){active.set(key,at); added++}
+      if(!value && active.delete(key)){invalidated++;lost++}
+    }
+    const confirmed=Object.values(checks).filter(Boolean).length
+    curve.push({at,confirmed,tested:Object.keys(checks).length,confirmedPerHour:at?confirmed*3600/at:null,added,lost,net:active.size-before,valid:active.size,assessed:seen.size,
+      ratePerHour:at ? active.size*3600/at : null})
+  }
+  const final=curve.at(-1)
+  return {curve,confirmed:final?.confirmed??0,confirmedPerHour:seconds>0&&final?final.confirmed*3600/seconds:null,
+    confirmedAccuracy:final?.tested?final.confirmed/final.tested:null,distinct:seen.size,retained:active.size,invalidated,
+    accuracy:seen.size?active.size/seen.size:null,
+    retainedPerHour:seconds>0?active.size*3600/seconds:null,
+    completedAt:seen.size && active.size===seen.size?Math.max(...active.values()):null,
+    tokenCost:final?.confirmed && Number.isSafeInteger(tokens) && tokens>0?tokens/final.confirmed:null}
+}
+
+export function flow(saved,origin,end) {
+  const status=new Map(), durations={},curve=[]
+  const pending=new Set(['queued','parked','waiting'])
+  let peak=0
+  function advance(task,at) {
+    const old=status.get(task)
+    if(!old || !pending.has(old.status))return
+    const reason=old.paused?'pause':old.approval?'approval':old.blockers?.length?'dependencyOrResource':
+      old.status==='queued'?'queue':old.phase??'unknown'
+    durations[reason]=(durations[reason]??0)+Math.max(0,at-old.at)
+  }
+  for(const row of saved) {
+    advance(row.task,row.at)
+    status.set(row.task,row)
+    const n=[...status.values()].filter(x=>pending.has(x.status)).length
+    if(n!==(curve.at(-1)?.depth??0)) curve.push({at:(row.at-origin)/1000,depth:n})
+    peak=Math.max(peak,n)
+  }
+  for(const task of status.keys())advance(task,end)
+  return {peak,remaining:curve.at(-1)?.depth??0,curve,blockedTaskMs:durations}
+}

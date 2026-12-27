@@ -1,5 +1,7 @@
 // Diagnostics independent of the benchmark score. No review flags are set here.
 import {readFileSync,existsSync,readdirSync} from 'node:fs'
+import {throughput,flow} from './metrics.mjs'
+import {ledger} from './ledger.mjs'
 import {join} from 'node:path'
 import {pathToFileURL} from 'node:url'
 const count=(rows,key)=>Object.fromEntries([...new Set(rows.map(key))].map(k=>[k,rows.filter(r=>key(r)===k).length]))
@@ -62,7 +64,23 @@ export function analyze(path){
   const tokens=trace.findLast(e=>e.type==='usage')?.tokens??null
   const goals=[...new Map(saved.map(x=>[x.goal,x])).values()]
   const verified=goals.filter(g=>g.state==='verified'&&references.some(t=>t.goal===g.goal&&t.checks?.some(([,passed])=>passed===true)))
-  return {path,finished:existsSync(file('finished')),official:final&&{valid:final.valid,score:final.score,blockers:final.blockers,final:final.final},
+  const archive=final?ledger(file('private'),origin,origin+3600000):null
+  const complete=archive && archive.sessions>0 && !archive.seeded && !archive.unreadable && !archive.missingEnd &&
+    !archive.unknown && archive.tokens===tokens && final?.valid===true
+  const capacity=events.filter(e=>e.kind==='capacity')
+  const reused=starts.filter(t=>t.session && t.member && starts.some(x=>x.member===t.member && x.session===t.session && x.start<t.start))
+  return {path,
+    business:final?throughput(final.marks,3600,complete?tokens:null):null,
+    response:final?.timing, archive, usageDelta:archive?archive.tokens-tokens:null,
+    isolation:{externalPathCalls:events.filter(e=>e.kind==='tool'&&e.outside===true).length,
+      unauditedPaths:events.filter(e=>e.kind==='tool'&&e.outside===undefined).length,
+      primaryBusinessCalls:primary.filter(e=>e.kind==='tool'&&['write','edit','bash','pstack_check'].includes(e.name)).length},
+    recovery:{sameSession:reused.length,autoQueued:switches.filter(x=>!x.intervened).length},
+    capacity:{peakModels:Math.max(0,...capacity.map(x=>x.models)),peakChecks:Math.max(0,...capacity.map(x=>x.checks)),
+      backoffs:capacity.filter(e=>e.action==='backoff').length,
+      overLimit:capacity.filter(e=>e.action==='acquire'&&e[e.resource]>e.limits[e.resource]).length},
+    backlog:flow(saved,origin,final?origin+3600000:Date.now()),
+    finished:existsSync(file('finished')),official:final&&{valid:final.valid,score:final.score,blockers:final.blockers,final:final.final},
     inputs:rows.length,accepted:rows.filter(x=>x.receipt).length,p90Ms:p90(rows.map(x=>x.receiptMs)),
     missing:rows.filter(x=>!x.receipt).length,duplicates:rows.reduce((n,x)=>n+x.duplicates,0),
     inFlight:rows.filter(x=>x.pushedWhileRunning).length,early:early.length,switches,

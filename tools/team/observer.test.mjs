@@ -4,8 +4,30 @@ import {mkdirSync,mkdtempSync,writeFileSync,rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {telemetry} from './telemetry.mjs'
+import {throughput,flow} from './metrics.mjs'
 import {analyze} from './report.mjs'
 import {apply} from './observer.mjs'
+test('business gates deduplicate, retract and recover without counting unknown usage',()=>{
+  const gates=[{at:10,checks:{a:true,b:false}},{at:20,checks:{a:true,b:true}},{at:30,checks:{a:false}}]
+  const r=throughput(gates,30,null)
+  assert.deepEqual(r.curve.map(x=>x.valid),[1,2,1])
+  assert.equal(r.confirmed,0)
+  assert.equal(r.invalidated,1)
+  assert.equal(r.retainedPerHour,120)
+  assert.equal(r.tokenCost,null)
+  assert.equal(r.completedAt,null)
+  const final=throughput([...gates,{at:40,checks:{a:true,b:true}}],40,100)
+  assert.equal(final.completedAt,40)
+  assert.equal(final.tokenCost,50)
+  assert.equal(throughput([{at:0,checks:{a:false}}],1,100).tokenCost,null)
+})
+test('backlog time separates approval and queue and accounts for unfinished tasks',()=>{
+  const data=flow([{task:1,status:'parked',approval:'yes',at:1},{task:1,status:'queued',at:5},
+    {task:2,status:'queued',at:6},{task:1,status:'running',at:8}],0,10)
+  assert.equal(data.peak,2)
+  assert.equal(data.remaining,1)
+  assert.deepEqual(data.blockedTaskMs,{approval:4,queue:7})
+})
 test('unassigned input has no dispatch metrics and missing sessions cannot prove reuse',t=>{
   const dir=mkdtempSync(join(tmpdir(),'team-report-'))
   t.after(()=>rmSync(dir,{recursive:true}))

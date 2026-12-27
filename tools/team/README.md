@@ -21,4 +21,10 @@ F 为默认 Full，T 启用常驻调度，S 另要求可写任务申请 Standard
 
 报告的 receiptMs 从 relay 下游接收算到持久化回执，含排队。queueMs 到宿主用户消息事件。仅列有派单的延迟分位数，状态提问、改版和取消等无派单输入单独算 missing。switches 是前单终止时已排队的下一单，未证明所有资源已就绪。early 只计交付时有另一个会话的成功工作步骤跨过该时点。observations 中的 delivery 是成员报告，不能代替业务通过。用量从 assistant/message 汇总，包括观察到的子会话；漏记、截断和外部调用须由原生账本复核。verifiedWithChecks 是内部已验证且至少有一项成员检查通过的目标数，不等于盲测有效需求数。
 
+## 吞吐与审计
+
+使用 Node 24 读取本机 DSH v4 压缩会话。report 按原评分器 marks 的检查名去重，后续失败撤销旧通过。confirmed 仅统计本快照实际通过的业务项，confirmedPerHour 按开始至观测时长折算。retained 仅表示历史最近一次通过且未见失败，缺测可能过期。completedAt 只有累计全部通过时才有值，精度限于快照时间。各快照覆盖面不同，不能把曲线斜率当作固定题量的生产率。tokenCost 仅在原评分有效且账本完整吻合时给出。
+
+backlog 按任务状态变更积分排队和阻塞时长。recovery.autoQueued 要求同一成员上单结束前下单已排队且切换期间没有父输入；sameSession 包括没有预先排队的延续。archive 折叠原生消息、尝试与流式用量，标记未闭合轮和缺失样本。路径诊断只覆盖可解析工具参数，不能证明操作系统隔离。缺口不由脚本自动签核。
+
 每轮结束使用原版 benchmark.mjs score 和 compare.mjs。按 V5 审计要求单独核验实际轨迹、隔离、用量、交接、迟到结果、恢复及审计文件。缺证据时不填写 review.json 通过标志，保留 null 和 blockers。实验脚本不修改题目、答案、评分或控制器时间。

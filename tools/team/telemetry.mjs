@@ -27,7 +27,7 @@ export function telemetry(inputs, origin, emit) {
     if(e.kind==='tool' && e.primary && latest && ['write','edit','bash','pstack_check'].includes(e.name))
       emit({type:'violation',ref:latest,actor:'Primary',verified:true,evidence:evidence+'/'+e.name})
     const ref=refs.get(e.goal)
-    if(!ref||!e.session||e.role==='acceptance')return
+    if(!ref||!e.session||e.role==='acceptance'||e.role==='analyst')return
     const actor=e.session, job=e.job??e.task
     if(e.kind==='work'){
       // Activity spans begin at step/start. Collapse overlapping calls of one actor.
@@ -37,7 +37,7 @@ export function telemetry(inputs, origin, emit) {
       last.set(actor,stop)
       emit({type:'work',ref,actor,job,evidence,start,stop,verified:true})
     }
-    if(e.kind==='saved' && e.status==='completed' && e.report==='PASS' && !done.has(e.task)){
+    if(e.kind==='saved' && ['worker','repair'].includes(e.role) && e.status==='completed' && e.report==='PASS' && !done.has(e.task)){
       done.add(e.task)
       emit({type:'delivery',ref,actor,job,evidence:evidence+'/'+e.revision,verified:true})
     }
