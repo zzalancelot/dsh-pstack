@@ -23,6 +23,12 @@ export function apply(ctx) {
     }
     return ask.call(this,input)
   }
+  const timers=[]
+  if(process.env.TEAM_RESIZE==='burst') {
+    for(const [seconds,n] of [[12,1],[40,2]]) timers.push(setTimeout(()=>{
+      channel('pstack.capacity.resize').publish({models:n,workers:n})
+    },seconds*1000))
+  }
   let root, cursor = 1, stopped = false
   function record({at,data}) {
     if (data.coordinatorSessionId !== root) return
@@ -44,7 +50,7 @@ export function apply(ctx) {
       log('saved',{at,...row})
     }
   }
-  const listeners = {persist:record, dispatch:e=>log('dispatch',e), receipt:e=>log('receipt',e)}
+  const listeners = {capacity:e=>log('capacity',e), persist:record, dispatch:e=>log('dispatch',e), receipt:e=>log('receipt',e)}
   for (const [key,fn] of Object.entries(listeners)) channel('pstack.'+key).subscribe(fn)
   async function pump() {
     while (!stopped) {
@@ -81,7 +87,7 @@ export function apply(ctx) {
     if (agent.session.id===root && !joined) while (!stopped && !existsSync(join(dir,'done'))) await sleep(100)
     return joined
   }
-  ctx.effect(()=>()=>{stopped=true;agents.waitForTreeWork=original
+  ctx.effect(()=>()=>{timers.forEach(clearTimeout);stopped=true;agents.waitForTreeWork=original
     if(ask) questions.ask=ask
     for(const [key,fn] of Object.entries(listeners)) channel('pstack.'+key).unsubscribe(fn)
   })

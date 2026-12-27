@@ -425,6 +425,10 @@ function reserveAcceptance(tree: Tree, task: GoalTask, cwdPeers: Task[]) {
 export async function grant(tree: Tree, task: Task, cwdPeers: Task[] = []) {
   const deps = unmetDependencies(tree, task)
   task.blockers = blockedBy(tree, task, cwdPeers)
+  if (tree.budget && task.writeScopes.length && !task.granted) {
+    const writers = [...tree.data.tasks,...cwdPeers].filter(t => t !== task && t.granted && unfinished(t) && t.writeScopes.length)
+    if (writers.length >= tree.budget.limits.writers) task.blockers.push(...writers.map(t=>t.id))
+  }
   if (task.blockers.length) {
     // Only a task whose explicit dependencies are already satisfied may hold a
     // writer barrier, preventing any dependency-vs-barrier cycle.

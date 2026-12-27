@@ -1,3 +1,4 @@
+import { createBudget } from './team-budget.mjs'
 import { configureTeam, teamOn, syncMembers, currentMember, recordDeliveries } from './persistent-team.mjs'
 import { channel } from 'node:diagnostics_channel'
 import { createNotice } from './coordinator-messages.mjs'
@@ -63,6 +64,22 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
     else runtime.release?.(tree.session, 'workspace-tasks')
   }
   const shutdown = new AbortController()
+  const budget = createBudget(settings, shutdown.signal, () => {
+    for (const id of trees.keys()) wake(id, 10)
+  })
+  if (budget) {
+    const limited = (id:string, message?:string) => {
+      if (cachedAssignmentById(id) && /\b429\b|rate.limit|too many requests|overloaded|限流/i.test(message ?? '')) budget.throttle()
+    }
+    function cachedAssignmentById(id:string) {
+      return [...trees.values()].some(tree => tree.data.tasks.some(t => t.sessionId === id && t.goalId && unfinished(t)))
+    }
+    ctx.on?.('agent/request-error', (p,next) => { limited(p.agent.session.id,p.failure?.message); return next() })
+    ctx.on?.('agent/request-finish', (p,next) => {
+      if (p.reason.kind === 'error') limited(p.agent.session.id,p.reason.failure.message)
+      return next()
+    })
+  }
   const syncArchives = registerSessionArchives(ctx, shutdown.signal)
   function coordinatorMode(session: Session): boolean | 'full' {
     if (visible({ session }, true, full.preview(session))) return 'full'
@@ -191,7 +208,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
         task.error = 'Legacy queued worktree task requires an explicit shared-directory retry'
       }
     }
-    const tree: Tree = { data, path, cwd, session, history: new Map(), archivedSessions: new Set() }
+    const tree: Tree = { budget, data, path, cwd, session, history: new Map(), archivedSessions: new Set() }
     seenReleased.set(tree, persistedReleased)
     const migrated = await restoreBatches(tree, persist)
     if (recoveredQueue || migrated) await save(tree)
@@ -925,6 +942,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
             })
             if (!task.finalAttempt) return { kind: 'reject' }
             const decision = await optimizer.preStep(payload, async () => full.filterSkills(payload.agent, await next()), task)
+            if (decision.kind === 'enter') await budget?.acquire('models',payload.agent.session.id)
             if (decision.kind !== 'enter') return decision
             return { ...decision, messages: [...decision.messages, { id: randomUUID(), role: 'user',
               source: { kind: 'pstack-audit', form: 'notice', summary: '仅提交已有证据' },
@@ -944,6 +962,14 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
         }
       }
       const decision = await optimizer.preStep(payload, async () => full.filterSkills(payload.agent, await next()), task)
+      if (decision.kind === 'enter' && task && budget) {
+        const session = payload.agent.session
+        await budget.acquire('models',session.id)
+        if (!RUNNING.has(task.status) || task.paused || assignment(session)?.taskId !== task.id) {
+          budget.end(session.id)
+          return {kind:'reject'}
+        }
+      }
       if (decision.kind === 'enter' && task?.parallelId) {
         const goal = tree?.data.goals?.find(g => g.id === task.goalId && g.revision === task.revision)
         const unread = goal && unreadNotice(goal, task)
@@ -981,6 +1007,8 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
   }
   const trackActivity = activityRecorder()
   if (runtime?.enabled) ctx.on?.('session/event', (session, event) => {
+    if (event.type === 'step/end' || event.type === 'turn/end' || event.type === 'assistant/message')
+      budget?.end(session.id,event.type === 'assistant/message')
     optimizer.pool.event(session, event)
     full.observeIntake(session, event)
     if (event.type === 'turn/end') optimizer.release(session)

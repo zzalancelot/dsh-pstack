@@ -107,6 +107,10 @@ export interface WorkspaceSettings {
   verificationModel?: string
   verificationCli?: string
   aliases?: readonly string[]
+  teamGovernance?: boolean
+  teamModels?: number
+  teamWriters?: number
+  teamChecks?: number
   teamElastic?: boolean
   teamMinWorkers?: number
   teamMaxWorkers?: number

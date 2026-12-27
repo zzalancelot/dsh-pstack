@@ -20,7 +20,11 @@ const observer=fileURLToPath(new URL('observer.mjs',import.meta.url))
 const patch=yaml.replace(/name: ['"][^'"]*\/(?:join-work|coord-observer)\.mjs['"]/,()=>"name: '"+observer+"'")
 if(patch===yaml||!patch.includes('defaultTaskMode: full')||!patch.includes('model: deepseek-v4.1-flash-1017')) throw Error('Expected isolated 1017 Full profile with observer slot')
 const mode={F:'off',T:'lite',S:'standard',E:'standard',Eplus:'standard'}[process.env.TEAM_ARM]
-fs.writeFileSync(join(target,'cordis.patch.yml'),patch.replace('defaultTaskMode: full','defaultTaskMode: full\n    persistentTeam: '+mode+'\n    teamElastic: '+process.env.TEAM_ARM.startsWith('E')))
+const budget=process.env.TEAM_BUDGET
+const limits={low:[2,2,1,1],equal:[4,4,3,2],high:[8,8,6,4]}[budget]
+if(budget && !Array.isArray(limits))throw Error('Invalid test budget')
+const capacity=limits?'\n    teamGovernance: true\n    '+['teamMaxWorkers','teamModels','teamWriters','teamChecks'].map((key,i)=>key+': '+limits[i]).join('\n    '):''
+fs.writeFileSync(join(target,'cordis.patch.yml'),patch.replace('defaultTaskMode: full','defaultTaskMode: full\n    persistentTeam: '+mode+'\n    teamElastic: '+process.env.TEAM_ARM.startsWith('E')+capacity))
 fs.symlinkSync(fileURLToPath(new URL('../../',import.meta.url)),join(target,'node_modules/ds-harness-pstack'))
 fs.writeFileSync(file('experiment'),process.env.TEAM_ARM)
 fs.writeFileSync(file('events'),'')

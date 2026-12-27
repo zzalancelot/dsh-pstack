@@ -298,6 +298,7 @@ export interface Workspace {
   tasks: Task[]
 }
 export interface Tree {
+  budget?: ReturnType<typeof import('./team-budget.mjs').createBudget>
   data: Workspace
   cwd: string
   session: Session

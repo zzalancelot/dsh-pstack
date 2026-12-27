@@ -8,6 +8,7 @@ import { mkdtemp, mkdir, readFile, writeFile, rm, readdir } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { registerSessionRuntime } from '../lib/session-runtime.mjs';
+import { createBudget } from '../lib/team-budget.mjs';
 import { sleepIdle } from '../lib/persistent-team.mjs';
 import { projectFingerprint } from '../lib/project-checks.mjs';
 import { registerWorkspaceTasks } from '../lib/workspace-tasks.mjs';
@@ -6554,6 +6555,32 @@ test('Persistent team unlocks only verified references and rejects changed bytes
     await writeFile(join(f.cwd, 'contract.txt'), 'version two');
     const rejected = await f.work(b, { action: 'report', verdict: 'PASS', evidence: 'stale' });
     assert.match(rejected.reason, /Changed prerequisite/);
+});
+test('Team governance drains FIFO on resize, aborts waiters and backs off on saturation', async () => {
+    const stop = new AbortController();
+    const budget = createBudget({ teamGovernance: true, defaultTaskMode: 'full', taskConcurrency: 0, teamModels: 2, teamChecks: 1 }, stop.signal, () => { });
+    budget.resize({ models: 1 });
+    await budget.acquire('models', 'a');
+    const b = budget.acquire('models', 'b');
+    const c = budget.acquire('models', 'c');
+    budget.resize({ models: 99 });
+    assert.equal(budget.limits.models, 1);
+    budget.resize({ models: 2 });
+    await b;
+    budget.throttle();
+    budget.end('a');
+    budget.end('b');
+    assert.equal(budget.saturated(), true);
+    await c;
+    budget.end('c', true);
+    assert.equal(budget.saturated(), false);
+    await budget.acquire('checks', 'first');
+    const cancel = new AbortController();
+    const waiting = budget.acquire('checks', 'second', cancel.signal);
+    cancel.abort();
+    await assert.rejects(waiting, /cancelled/);
+    budget.release('checks', 'first');
+    stop.abort();
 });
 test('Elastic idle timers preserve a warm floor and never sleep an active owner', () => {
     const members = ['a', 'b', 'c'].map(id => ({ id, generation: 1, sessionId: id, idleSince: 10, sleeping: false, current: id === 'c' ? 'job' : undefined }));

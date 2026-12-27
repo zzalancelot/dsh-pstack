@@ -539,7 +539,14 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
       return clone({ prompt: task.prompt, criteria: task.criteria, criterionIds: Object.keys(numbered(task.criteria)), constraints: goal.constraints,
         previousFailure: task.retryOf ? find(tree, task.retryOf).error : undefined })
     }
-    if (args.action === 'check') return check(args, exec, job, active)
+    if (args.action === 'check') {
+      const budget = trees.get(id)?.budget
+      if (!budget) return check(args, exec, job, active)
+      const key = exec.agent.session.id + '/' + exec.callId
+      await budget.acquire('checks',key,exec.signal)
+      try { return await check(args, exec, job, active) }
+      finally { budget.release('checks',key) }
+    }
     return locked(id, async () => {
       const tree = await open(id), task = active(tree), goal = lookup(tree, task.goalId)
       if (task.resourceLease) throw new Error('Release leases first')

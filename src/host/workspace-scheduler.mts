@@ -115,6 +115,8 @@ export function createTaskScheduler({ concurrency, lifecycle, save, locked, tree
           if (holders.some(peer => conflicts(peer, task)) || live.some(peer => conflicts(peer, task)) || crossTree.some(peer => conflicts(peer, task))) continue
           if (!task.goalId && barriers.some(waiter => scopedConflict(waiter, task))) continue
           if (task.goalId && !data.goals?.some(g => g.id === task.goalId && g.revision === task.revision && g.status !== 'cancelled')) continue
+          if (task.goalId && task.role !== 'acceptance' && tree.budget &&
+              live.filter(t => t.goalId && t.role !== 'acceptance').length >= tree.budget.limits.workers) continue
           if (task.memberId) {
             if (elastic && live.filter(t => t.memberId).length >= elastic.max) continue
             const owner = chooseOwner(data, task, reserved)
@@ -122,7 +124,7 @@ export function createTaskScheduler({ concurrency, lifecycle, save, locked, tree
             if (elastic && team) {
               const member = team.members.find(m => m.id === owner)
               if (!member?.sessionId || member.sleeping) {
-                if (grew) continue
+                if (grew || tree.budget?.saturated()) continue
                 grew = true
                 if (!member) team.members.push({ id: owner, generation: 0 })
               }
