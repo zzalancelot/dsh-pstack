@@ -1,4 +1,4 @@
-import { memberReady, orderTasks } from './persistent-team.mjs'
+import { chooseOwner, orderTasks } from './persistent-team.mjs'
 import { holdsSlot } from './parallel-work.mjs'
 import { errorMessage } from '../shared/contracts.mjs'
 import type { Lock, Save, Session, Task, Tree, Warn } from './workspace-domain.mjs'
@@ -94,6 +94,7 @@ export function createTaskScheduler({ concurrency, lifecycle, save, locked, tree
   async function schedule(tree: Tree, data = tree.data) {
     return withCwdLock(tree.cwd, async () => {
       const reserved: Task[] = []
+      const claims = new Map<Task,string>()
       if (data.enabled && !abortRequested(tree) && visible({ session: tree.session })) {
         const live = data.tasks.filter(task => LIVE.has(task.status) || holdsSlot(task))
         // Peers conflict exactly like a local live task: a granted Full worker
@@ -105,11 +106,19 @@ export function createTaskScheduler({ concurrency, lifecycle, save, locked, tree
         for (const task of orderTasks(data)) {
           if (live.length >= concurrency) break
           if (task.status !== 'queued' || task.paused) continue
-          if (!memberReady(data, task) || (task.memberId && reserved.some(t => t.memberId === task.memberId))) continue
           if (task.requiredMode === 'standard' && task.mode !== 'standard') continue
           if (holders.some(peer => conflicts(peer, task)) || live.some(peer => conflicts(peer, task)) || crossTree.some(peer => conflicts(peer, task))) continue
           if (!task.goalId && barriers.some(waiter => scopedConflict(waiter, task))) continue
           if (task.goalId && !data.goals?.some(g => g.id === task.goalId && g.revision === task.revision && g.status !== 'cancelled')) continue
+          if (task.memberId) {
+            const owner = chooseOwner(data, task, reserved)
+            if (!owner) continue
+            if (task.pool && !task.pool.claimedAt) {
+              claims.set(task, task.memberId)
+              task.memberId = owner
+              task.pool.claimedAt = Date.now()
+            }
+          }
           reserved.push(task)
           live.push(task)
         }
@@ -119,6 +128,10 @@ export function createTaskScheduler({ concurrency, lifecycle, save, locked, tree
       try { await save({ ...tree, data }) }
       catch (error) {
         for (const task of reserved) task.status = 'queued'
+        for (const [task, preferred] of claims) {
+          task.memberId = preferred
+          delete task.pool!.claimedAt
+        }
         throw error
       }
       tree.data = data

@@ -762,6 +762,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
           outputFile: { ...string, description: 'Primary relative file this job must produce or modify, including documents.' },
           priority: { type: 'integer', minimum: -10, maximum: 10 },
           upstream: { type: 'array', items: string, description: 'Earlier team task IDs with declared outputs. Requires verified revisions.' },
+          reassignable: { type: 'boolean', description: 'Allow another idle team member to claim before start. Never for required identities or held checkpoints.' },
           memberId: { ...string, description: 'Persistent team owner across goals. Defaults to the local job id.' },
           requiredMode: { enum: ['lite','standard'], description: 'Only when Standard is required. User approval before launch. Rejection blocks this job.' },
           reuseTaskId: { ...string, description: 'Explicit reuse of a completed same-name worker from the preceding related batch. For paused work use resume instead.' },

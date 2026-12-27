@@ -75,6 +75,7 @@ export interface Citation {
 
 export interface Task extends ResourceAssignment {
   memberId?: string
+  pool?: { preferred: string, claimedAt?: number, reads: string[], writes: string[] }
   generation?: number
   queueSeq?: number
   priority?: number

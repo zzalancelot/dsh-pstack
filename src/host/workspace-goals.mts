@@ -164,7 +164,11 @@ export function parallelIntake(tree: Tree, input: unknown, request: string | und
         task.status = 'parked'
         task.blockers = row.upstream
       }
-    } else if (row.upstream?.length) throw new Error('Persistent team required')
+      if (row.reassignable) {
+        if (holders.has(row.id)) throw new Error('Checkpoint holder must be bound')
+        task.pool = { preferred: task.memberId!, reads: task.inputs?.map(i => i.file) ?? [], writes: row.outputFile ? [row.outputFile] : [] }
+      }
+    } else if (row.reassignable || row.upstream?.length) throw new Error('Persistent team required')
     if (row.reuseTaskId) task.reuseTaskId = row.reuseTaskId
     if (row.holdSlot) task.holdSlot = true
     task.delivery = row.hold || holders.has(row.id) ? 'hold' : row.stopOnExit ? 'fail' : 'complete'
@@ -803,7 +807,7 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
       const versions = t.plannedDependencies.flatMap(id => dependency(tree, id).outputVersion ?? [])
       if (versions.length) t.readFiles = list([...(t.readFiles ?? []), ...versions.map(v => v.file)])
     }
-    if (t.memberId && !memberReady(tree.data, t)) continue
+    if (t.memberId && (!t.pool || t.pool.claimedAt) && !memberReady(tree.data, t)) continue
     if (t.plan && !t.replan && !await grant(tree, t, cwdPeers)) { t.phase = 'resources'; continue }
     if (!t.plan || t.replan) { t.phase = 'design'; t.blockers = [] }
     delete t.park

@@ -86,6 +86,17 @@ export function memberReady(data: Workspace, task: Task) {
     (LIVE.has(other.status) || (!!other.sessionId && !other.suspension) || other.granted || other.resourceLease))
 }
 
+// The scheduler commits the chosen identity and starting state together.
+export function chooseOwner(data: Workspace, task: Task, reserved: Task[]) {
+  const available = (id: string) => !reserved.some(t => t.memberId === id) &&
+    !data.tasks.some(other => other !== task && other.memberId === id && unfinished(other) &&
+      (LIVE.has(other.status) || (!!other.sessionId && !other.suspension) || other.granted || other.resourceLease))
+  if (!task.memberId || (!data.team?.enabled && !task.sessionId)) return
+  if (available(task.memberId)) return task.memberId
+  if (!task.pool || task.pool.claimedAt || task.sessionId || task.granted || task.resourceLease || task.plan) return
+  return data.team?.members.find(m => available(m.id))?.id
+}
+
 // The persisted task list is the queue. Publish the binding in the same rename.
 export function syncMembers(data: Workspace) {
   if (!data.team) return

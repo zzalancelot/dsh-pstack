@@ -6554,6 +6554,26 @@ test('Persistent team unlocks only verified references and rejects changed bytes
     const rejected = await f.work(b, { action: 'report', verdict: 'PASS', evidence: 'stale' });
     assert.match(rejected.reason, /Changed prerequisite/);
 });
+test('Shared pool claims once without taking a busy identity or migrating a bound job', async (t) => {
+    const f = await fullFixture(t, { team: 'lite', concurrency: 3 });
+    const send = (id, memberId, reassignable = false) => teamBatch(f, id, [{ id, memberId, reassignable, prompt: id }]);
+    const a = await f.started((await send('one', 'A')).tasks[0]);
+    const b = await f.started((await send('two', 'B')).tasks[0]);
+    const bound = await send('bound', 'A');
+    const pooled = await send('pool', 'A', true);
+    assert.equal(pooled.tasks[0].status, 'queued');
+    await f.plan(b, 'two');
+    await f.finish(b);
+    await Promise.all([f.sync(), f.sync()]);
+    const claimed = await f.started(await f.tasks.get(f.root, pooled.tasks[0].id));
+    assert.equal(claimed.memberId, 'B');
+    assert.equal(claimed.sessionId, b.sessionId);
+    assert.notEqual(claimed.sessionId, a.sessionId);
+    assert.equal((await f.tasks.get(f.root, bound.tasks[0].id)).status, 'queued');
+    assert.equal((await f.view()).goals.at(-1).tasks[0].pool.preferred, 'A');
+    assert.equal(f.calls.filter(([k, r]) => k === 'prompt' && r.sessionId === b.sessionId).length, 2);
+    await assert.rejects(teamBatch(f, 'bad', [{ id: 'x', prompt: 'bad', reassignable: true, reuseTaskId: a.id }]), /bound worker/);
+});
 test('Persistent team priority order 1 3 2 4 keeps the actual owner and isolated event ranges', async (t) => {
     const f = await fullFixture(t, { team: 'lite' });
     const ids = [];
