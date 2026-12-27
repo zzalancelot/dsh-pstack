@@ -160,6 +160,7 @@ export function parallelIntake(tree: Tree, input: unknown, request: string | und
       task.blockers = [...task.dependencies ?? [], ...task.afterCheckpoint ? [task.afterCheckpoint] : []]
       task.status = 'parked'
     }
+    if (row.requiredMode === 'standard') requireStandard(result.goal, task)
     ids.set(row.id, task.id)
   }
   return result
@@ -244,6 +245,12 @@ export function goalSessionId(data: Workspace, goal: Goal) {
   return primary?.sessionId ?? workers.find(t => t.id === primary?.continueFrom)?.sessionId
 }
 
+export function requireStandard(goal: Goal, task: Task) {
+  task.requiredMode = 'standard'
+  task.status = 'parked'
+  requestDecision(goal, task, { action: 'upgrade', question: '本次工程交付需要 Standard，拒绝将阻塞本单，请缩小范围后重新派单。' })
+}
+
 export function requestDecision(goal: Goal, task: Task, args: DecisionRequest) {
   const kind = args.action
   const question = required(args.question)
@@ -289,6 +296,11 @@ export function decide(tree: Tree, goal: Goal, args: Decision, actor: Actor) {
     if (a.interview) applyInterview(goal, t, a, answer)
     if (a.kind === 'permission') t.shellApproved = answer === 'approve'
     if (a.kind === 'upgrade' && answer === 'approve') t.mode = 'standard'
+    if (a.kind === 'upgrade' && answer === 'reject' && t.requiredMode === 'standard') {
+      t.status = 'failed'
+      t.verdict = 'BLOCKED'
+      t.error = 'Standard declined. Narrow the assignment before resubmitting.'
+    }
     if (a.kind === 'conflict' && t.replan) (t.resolvedConflicts ??= []).push(t.replan)
     t.answer = { question: a.question, answer, actor }
     delete t.approvalId
@@ -614,6 +626,7 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
       goal.repairs++
       const fix = newTask(tree.data, goal, { title: '修复 ' + owner.title,
         prompt: JSON.stringify({ original: owner.prompt, defect: last.report.evidence }), criteria: owner.criteria, taskType: owner.taskType, requiredCapabilities: owner.requiredCapabilities }, 'repair', available)
+      if (owner.requiredMode === 'standard') requireStandard(goal, fix)
       if (owner.parentReadOnly) fix.parentReadOnly = true
       fix.repairOf = decision.target ?? owner.id
       if (decision.signature) fix.repairSignature = decision.signature
@@ -670,7 +683,7 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
     // A single line of work can change roles in place. Never pick one
     // parallel author's history as the context for a combined review.
     const independentReview = /独立.{0,8}(?:审核|审计|验收|复核|验证)|\bindependent(?:ly)?\s+(?:review|audit|verif|check)/i.test(goal.original)
-    if (!independentReview && !goal.analysis && goal.sessionId && deliverables.every(t => t.sessionId === goal.sessionId)) {
+    if (!deliverables.some(t => t.requiredMode === 'standard') && !independentReview && !goal.analysis && goal.sessionId && deliverables.every(t => t.sessionId === goal.sessionId)) {
       acceptance.continueFrom = latest.id
     }
     acceptance.priorRounds = group.filter(t => t.role === 'acceptance').reduce((n, t) => n + (t.stageUsage?.rounds ?? 0), 0)

@@ -751,6 +751,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
       tasks: { type: 'array', minItems: 1, items: { type: 'object', additionalProperties: false,
         properties: { id: string, title: string, prompt: string, criteria: { type: 'array', minItems: 1, items: string },
           outputFile: { ...string, description: 'Primary relative file this job must produce or modify, including documents.' },
+          requiredMode: { enum: ['lite','standard'], description: 'Only when Standard is required. User approval before launch. Rejection blocks this job.' },
           reuseTaskId: { ...string, description: 'Explicit reuse of a completed same-name worker from the preceding related batch. For paused work use resume instead.' },
           holdSlot: { type: 'boolean', description: 'Keep a concurrency slot at a requested checkpoint, including read-only work. No artificial dependencies.' },
           holdFile: { ...string, description: 'Instead of outputFile ONLY for an explicitly unfinished writer. Save this first file and retain it until control.' },

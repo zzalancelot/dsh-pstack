@@ -6634,6 +6634,34 @@ test('A cancelled checkpoint waiter stays cancelled when its owner exits without
   assert.equal(last.sessionId, undefined)
 })
 
+for (const answer of ['approve','reject']) test('Required Standard before launch: ' + answer, async t => {
+  const f = await fullFixture(t)
+  const r = await dispatchBatch(f, [{ id: 'A', prompt: 'Implement', requiredMode: 'standard' }])
+  assert.equal(r.tasks[0].status, 'parked')
+  const approvalId = (await f.view()).goals[0].approvals[0].id
+  const args = { action: 'decide', approvalId, answer }
+  await assert.rejects(f.control(r.goalId, args), /User approval/)
+  await f.control(r.goalId, args, 'user')
+  const task = (await f.view()).goals[0].tasks[0]
+  if (answer === 'reject') {
+    assert.equal(task.status, 'failed')
+    assert.equal(task.sessionId, undefined)
+    return
+  }
+  const a = await f.started(task)
+  assert.equal(a.mode, 'standard')
+  await f.plan(a, 'src')
+  await f.check(a)
+  await f.work(a, { action: 'report', verdict: 'PASS', evidence: 'suite passed' })
+  finishChild(f, a)
+  f.stop(a)
+  await f.sync()
+  const review = await f.started((await f.view()).goals[0].tasks.at(-1))
+  assert.equal(review.role, 'acceptance')
+  assert.notEqual(review.sessionId, a.sessionId)
+  assert.ok(f.tasks.writeDenial(f.agents.get(review.sessionId).session, f.cwd, { path: 'src' }))
+})
+
 async function dispatchBatch(f: FullFixture, tasks: Fixture[]) {
   const message = { source: { kind: 'user' }, content: [{ type: 'text', text: '并行派独立任务，按阶段交付' }] }
   f.ctx.hooks.get('agent/inbox/claimed')({ agent: f.root, message })

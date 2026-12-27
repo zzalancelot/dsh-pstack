@@ -10,7 +10,10 @@ process.umask(0o077)
 fs.mkdirSync(home)
 const file=name=>join(home,name), profile=basename(source), target=file('profiles/'+profile)
 fs.mkdirSync(join(target,'node_modules'),{recursive:true})
-for(const name of ['package.json','cordis.yml']) fs.copyFileSync(join(source,name),join(target,name))
+const manifest=JSON.parse(fs.readFileSync(join(source,'package.json'),'utf8'))
+manifest.dependencies['ds-harness-pstack']='link:'+fileURLToPath(new URL('../../',import.meta.url))
+fs.writeFileSync(join(target,'package.json'),JSON.stringify(manifest))
+for(const name of ['cordis.yml']) fs.copyFileSync(join(source,name),join(target,name))
 const yaml=fs.readFileSync(join(source,'cordis.patch.yml'),'utf8')
 const observer=fileURLToPath(new URL('observer.mjs',import.meta.url))
 const patch=yaml.replace(/name: ['"][^'"]*\/(?:join-work|coord-observer)\.mjs['"]/,()=>"name: '"+observer+"'")
@@ -28,10 +31,10 @@ for await (const line of createInterface({input:process.stdin})) {
   if(child) continue
   const fd=fs.openSync(file('native.log'),'a')
   child=spawn(cli,[profile,'--permission-mode','workspace-write','--approval-policy','never','--json','-'],
-    {cwd:resolve('.'),env:{...process.env,DSH_HOME:home},stdio:['pipe',fd,fd]})
+    {cwd:resolve('.'),env:{...process.env,DSH_HOME:home,GIT_CEILING_DIRECTORIES:resolve('..')},stdio:['pipe',fd,fd]})
   fs.closeSync(fd)
   child.once('exit',code=>{if(!closing||code) process.exit(1)})
-  child.stdin.end(input.text)
+  child.stdin.end('/pstack '+input.text)
 }
 closing=true
 fs.writeFileSync(file('done'),'')

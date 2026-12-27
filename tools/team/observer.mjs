@@ -12,6 +12,17 @@ export function apply(ctx) {
   const controller = ctx.get('sessionController'), agents = ctx.get('subagents')
   const original = agents.waitForTreeWork
   const seen = new Map()
+  // Test authorization is scoped to the native task upgrade card only.
+  const questions=ctx.get('userQuestions'), ask=questions?.ask
+  if (ask && process.env.TEAM_APPROVE_STANDARD==='1') questions.ask=function(input) {
+    const [q]=input.questions
+    if(input.questions.length===1 && q.id.startsWith('pstack-approval-') &&
+        q.intent?.approve==='允许开启 /pstack' && input.agent.session.id===root) {
+      log('upgrade',{id:q.id})
+      return Promise.resolve({answers:[{id:q.id,selected:[q.intent.approve]}]})
+    }
+    return ask.call(this,input)
+  }
   let root, cursor = 1, stopped = false
   function record({at,data}) {
     if (data.coordinatorSessionId !== root) return
@@ -64,6 +75,7 @@ export function apply(ctx) {
     return joined
   }
   ctx.effect(()=>()=>{stopped=true;agents.waitForTreeWork=original
+    if(ask) questions.ask=ask
     for(const [key,fn] of Object.entries(listeners)) channel('pstack.'+key).unsubscribe(fn)
   })
 }

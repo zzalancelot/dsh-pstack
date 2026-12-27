@@ -32,7 +32,7 @@ import { purgeRequested } from './worker-optimizer.mjs'
 import { nativeApprovals } from './workspace-approvals.mjs'
 import { coordinatorSkills } from './worker-skills.mjs'
 import { randomUUID } from 'node:crypto'
-import { lstatSync } from 'node:fs'
+import { appendFileSync, lstatSync } from 'node:fs'
 import { resolve, relative } from 'node:path'
 import { isInternal } from './tool-surface.mjs'
 import { projectFingerprint } from './project-checks.mjs'
@@ -40,7 +40,7 @@ import { find, summary } from './workspace-batches.mjs'
 import { workerPolicy, allowsInventory, capabilityPlan, current, goalStatus, lookup, reportOnly, taskType } from './workspace-policy.mjs'
 import {
   advanceGoals, changedInput, validateDependencies, decide, dependency, goalSessionId, intake, parallelIntake, newTask,
-  record, registerPlan, requestDecision, routeWorker, stage,
+  record, registerPlan, requestDecision, requireStandard, routeWorker, stage,
 } from './workspace-goals.mjs'
 import { hasScopeBarrier } from './workspace-scheduler.mjs'
 import { resourceIssue } from './workspace-resources.mjs'
@@ -684,6 +684,15 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
             ;(task.reportHistory ??= []).push({ report: task.report, reason: 'superseded', at: Date.now() })
           }
           task.report = { version: (task.reportHistory?.length ?? 0) + 1, verdict, stages, evidence, coverage, ...(args.issueType ? { issueType: args.issueType } : {}), taskId: args.taskId, at: Date.now() }
+          if (task.requiredMode === 'standard' && task.granted && verdict === 'PASS' && task.auditLog) {
+            const log = task.auditLog
+            if (log !== '.pstack/task-sessions/' + task.sessionId + '.tsv' || !safePath(tree.cwd, log)) throw new Error('Invalid task audit path')
+            const path = resolve(tree.cwd, log)
+            const header = lstatSync(path, { throwIfNoEntry: false }) ? '' : 'ts\tphase\tdecision\twhy\tevidence\tresult\n'
+            const row = [new Date().toISOString(), 'report', task.id, task.plan || task.title,
+              task.checks?.map(c => c.id).join(',') || 'no checks', 'open'].map(s => s.replace(/[\r\n\t]+/g, ' '))
+            appendFileSync(path, header + row.join('\t') + '\n', { mode: 0o600 })
+          }
           if (coverage?.length) task.report.coverageById = numbered(coverage)
           delete task.pendingReport
           delete task.reportError
@@ -751,6 +760,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
         const acceptance = task.role === 'acceptance' && task.report.verdict === 'PASS'
         const verify = settings.verificationCli || settings.verificationModel ? 'Call pstack_verify with scope, then ' : ''
         return { accepted: true, verdict: task.report.verdict, version: task.report.version, phase: task.phase,
+          ...(task.mode === 'standard' && !acceptance && task.report.verdict === 'PASS' ? { next: verify + 'call pstack_closeout last. First line PASS only after verified closeout.' } : {}),
           ...(acceptance ? { next: verify + 'call pstack_closeout({"kind":"read-only"}) last. After VERIFIED first line PASS.' } : {}) }
       }
       // The registered write scopes are the request. Loading tools does not
@@ -1023,6 +1033,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
             const criteria = !direct ? t.criteria : args.criteria?.length ? listCriteria(args.criteria)
               : whole || !t.customCriteria ? [prompt] : t.criteria
             const replacement = newTask(tree.data, goal, { title: t.title, prompt, criteria, taskType: taskType(t) }, t.role, available, plans.get(t.id))
+            if (t.requiredMode === 'standard') requireStandard(goal, replacement)
             if (t.parentReadOnly) replacement.parentReadOnly = true
             if (t.parallelId) {
               replacement.parallelId = t.parallelId
@@ -1101,6 +1112,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
               next.criteria = args.criteria?.length ? args.criteria : [next.prompt]
             }
           }
+          if (t.requiredMode === 'standard') requireStandard(goal, next)
           if (t.parentReadOnly) next.parentReadOnly = true
           if (t.routing && t.routing !== 'selected') next.routing = 'pending'
           if (t.role === 'acceptance') {

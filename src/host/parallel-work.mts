@@ -12,7 +12,8 @@ export function parallelPlan(input: unknown) {
   if (!Array.isArray(input)) throw new Error('Expected parallel assignments')
   const options = input.map((row: unknown) => {
     if (!isRecord(row)) throw new Error('Invalid parallel assignment')
-    const { readOnly = false, holdSlot = false, reuseTaskId, afterCheckpoint, holdFile, outputFile = holdFile, stopOnExit, ...spec } = row
+    const { requiredMode, readOnly = false, holdSlot = false, reuseTaskId, afterCheckpoint, holdFile, outputFile = holdFile, stopOnExit, ...spec } = row
+    if (requiredMode !== undefined && requiredMode !== 'lite' && requiredMode !== 'standard') throw new Error('Invalid required mode')
     if (outputFile !== undefined && (typeof outputFile !== 'string' || !outputFile.trim() || readOnly))
       throw new Error('An output file requires a writable assignment')
     if (holdFile !== undefined && (holdFile !== outputFile || stopOnExit !== undefined))
@@ -28,7 +29,7 @@ export function parallelPlan(input: unknown) {
       ? 'Fulfil the complete assignment and verify its deliverable.' : spec.prompt]
     if (typeof readOnly !== 'boolean' || (afterCheckpoint !== undefined && typeof afterCheckpoint !== 'string'))
       throw new Error('Invalid parallel options')
-    return { readOnly, holdSlot, reuseTaskId, afterCheckpoint, outputFile, holdFile, stopOnExit, spec }
+    return { requiredMode: requiredMode === 'standard' ? 'standard' as const : 'lite' as const, readOnly, holdSlot, reuseTaskId, afterCheckpoint, outputFile, holdFile, stopOnExit, spec }
   })
   const seen = new Set<string>()
   const checkpoint = checkpointQueue()
@@ -39,7 +40,7 @@ export function parallelPlan(input: unknown) {
     if (gate !== undefined && (!seen.has(gate) || row.dependencies.includes(gate)))
       throw new Error('Checkpoint must refer to an earlier independent task')
     seen.add(row.id)
-    return { ...row, afterCheckpoint: gate, readOnly, outputFile, hold: !!holdFile, reuseTaskId: options[i]!.reuseTaskId, holdSlot: options[i]!.holdSlot, stopOnExit }
+    return { ...row, requiredMode: options[i]!.requiredMode, afterCheckpoint: gate, readOnly, outputFile, hold: !!holdFile, reuseTaskId: options[i]!.reuseTaskId, holdSlot: options[i]!.holdSlot, stopOnExit }
   })
 }
 

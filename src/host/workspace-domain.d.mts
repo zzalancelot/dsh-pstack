@@ -74,6 +74,7 @@ export interface Citation {
 }
 
 export interface Task extends ResourceAssignment {
+  requiredMode?: 'standard' | 'lite'
   intakeStart?: number
   intakeCorrection?: string
   intakeRetries?: number
