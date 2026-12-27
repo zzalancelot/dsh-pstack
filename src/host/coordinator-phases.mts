@@ -13,17 +13,26 @@ export function createCoordinatorPhases({ ctx, settings, pool, runtime, assignme
   const phases = new WeakMap<Session, Phase>()
   const commands = new Set(['pstack', ...(settings.aliases ?? [])].map(name => '/' + name))
   const phaseMasks = new Map<Session, { dispose: () => void, apply?: (phase: Phase) => () => void }>()
+  const inspections = new WeakMap<Session, Set<string>>()
+  function inspectOnce(session: Session, key: string) {
+    const seen = inspections.get(session) ?? new Set<string>()
+    if (seen.has(key)) throw new Error('Status already provided for this turn. Do not poll. Use the snapshot or finish.')
+    seen.add(key)
+    inspections.set(session, seen)
+  }
   const preview = new WeakSet<Session>()
   function resetPhase(session: Session) {
     phaseMasks.get(session)?.dispose()
     phaseMasks.delete(session)
     preview.delete(session)
+    inspections.delete(session)
     phases.delete(session)
     requests.delete(session.id)
   }
   signal.addEventListener('abort', () => { for (const session of phaseMasks.keys()) resetPhase(session) }, { once: true })
   function phaseAllows(session: Session, suffix: string) {
     const phase = phases.get(session)
+    if (phase === 'live' && suffix === 'create' && teamOn(settings.persistentTeam)) return false
     return phase === undefined ? suffix !== 'parallel' : coordinatorPhases[phase].tools.includes('pstack_task_' + suffix)
   }
   function setPhase(session: Session, phase: Phase) {
@@ -98,7 +107,7 @@ export function createCoordinatorPhases({ ctx, settings, pool, runtime, assignme
   }
 
   return {
-    resetPhase, phaseAllows, observeIntake, intakeMode,
+    resetPhase, phaseAllows, inspectOnce, observeIntake, intakeMode,
     phaseOf: (session: Session) => phases.get(session),
     requestFor: (id: string) => requests.get(id),
     isPreview: (session: Session) => preview.has(session),

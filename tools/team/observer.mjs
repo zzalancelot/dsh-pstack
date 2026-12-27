@@ -11,7 +11,7 @@ export function apply(ctx) {
   const log = (kind, fields) => appendFileSync(join(dir,'events'), JSON.stringify({kind,at:Date.now(),...fields})+'\n')
   const controller = ctx.get('sessionController'), agents = ctx.get('subagents')
   const original = agents.waitForTreeWork
-  const seen = new Map()
+  const seen = new Map(), work = new Set()
   // Test authorization is scoped to the native task upgrade card only.
   const questions=ctx.get('userQuestions'), ask=questions?.ask
   if (ask && process.env.TEAM_APPROVE_STANDARD==='1') questions.ask=function(input) {
@@ -28,8 +28,14 @@ export function apply(ctx) {
     if (data.coordinatorSessionId !== root) return
     for (const t of data.tasks) {
       const goal = data.goals?.find(g => g.id === t.goalId)
+      for(const step of t.activity ?? []) {
+        const key=t.id+'/'+step.callId
+        if(work.has(key)) continue
+        work.add(key)
+        log('work',{...step,task:t.id,goal:t.goalId,session:t.sessionId,job:t.parallelId,member:t.memberId})
+      }
       const row = {task:t.id,session:t.sessionId,goal:t.goalId,revision:t.revision,job:t.parallelId,
-        member:t.memberId,mode:t.mode,status:t.status,role:t.role,start:t.startedAt,output:t.outputVersion,
+        member:t.memberId,generation:t.generation,priority:t.priority,mode:t.mode,status:t.status,role:t.role,start:t.startedAt,output:t.outputVersion,
         report:t.report?.verdict,checks:t.checks?.map(c=>[c.id,c.passed]),state:goal?.status,
         approvals:goal?.approvals.filter(a=>a.taskIds.includes(t.id)).map(a=>[a.kind,a.at,a.resolvedAt,a.status])}
       const value = JSON.stringify(row)
@@ -62,6 +68,7 @@ export function apply(ctx) {
     const meta={session:session.id,parent:session.header?.parentSession,primary:session.id===root,seq}
     if (type==='user/message' && data.source?.kind==='user') log('input',{...meta,rpcId:data.source?.rpcId})
     if (type==='turn/end') log('end',{...meta,reason:data.reason?.kind})
+    if (type==='tool/call') log('tool',{...meta,name:data.name})
     if (type==='request/context') log('request',{...meta,model:data.model})
     if (type==='assistant/message') {
       const parts=data.message?.content??[]

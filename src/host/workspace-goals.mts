@@ -515,6 +515,15 @@ function expandAnalysis(tree: Tree, goal: Goal, analyst: GoalTask, available: Ca
 export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: () => Capabilities | undefined = () => undefined, roundLimit = 20) {
   const pending = []
   for (const goal of tree.data.goals ?? []) {
+    if (goal.status === 'verified' && goal.teamId) {
+      const invalid = current(tree, goal).find(t => t.inputs?.length && inputState(tree.data, t) !== 'ready')
+      if (invalid) {
+        delete goal.productVerdict
+        record(goal, 'upstream-invalidated', invalid.id)
+        stage(goal, 'failed')
+        continue
+      }
+    }
     if (['verified', 'cancelled'].includes(goal.status)) continue
     const group = current(tree, goal)
     if (goal.repairBlock && group.at(-1)?.id !== goal.repairBlock.review) delete goal.repairBlock
@@ -583,6 +592,37 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
       stage(goal, 'approval')
       continue
     }
+    // A disjoint write can invalidate the global review fingerprint. Never
+    // re-use that review, or silently retry denials or substantive findings.
+    const review = group.at(-1)
+    if (goal.teamId && review?.role === 'acceptance' && review.status === 'failed' &&
+        !review.retryOf && !review.stopReason && review.baseline && goal.status !== 'failed' &&
+        !goal.approvals.some(a => a.status === 'rejected' && a.taskIds.includes(review.id)) &&
+        (review.report?.verdict === 'BLOCKED' || review.error === 'Source changed during acceptance') &&
+        (!roundLimit || (review.priorRounds ?? 0) + (review.stageUsage?.rounds ?? 0) < roundLimit)) {
+      const files: [string,string][] = []
+      const hash = await projectFingerprint(tree.cwd, review.auditLog, undefined, files)
+      const before = new Map(review.baseline.files), after = new Map(files)
+      const changed = [...new Set([...before.keys(), ...after.keys()])].filter(p => before.get(p) !== after.get(p))
+      if (hash !== review.baseline.fingerprint && changed.length && changed.every(p =>
+        !review.readFiles?.some(path => path === p || p.startsWith(path + '/')) &&
+        tree.data.tasks.some(t => t.memberId && t.goalId !== goal.id &&
+          t.activity?.some(a => a.file === p && a.end >= review.baseline!.capturedAt)))) {
+        const retry = newTask(tree.data, goal, { title: review.title, prompt: review.prompt,
+          criteria: review.criteria, taskType: review.taskType }, 'acceptance', detect())
+        review.retriedBy = retry.id
+        retry.retryOf = review.id
+        retry.readFiles = review.readFiles
+        retry.acceptanceLevel = review.acceptanceLevel
+        retry.reportsOnly = review.reportsOnly
+        retry.priorRounds = (review.priorRounds ?? 0) + (review.stageUsage?.rounds ?? 0)
+        if (review.inputs) retry.inputs = structuredClone(review.inputs)
+        reserveAcceptance(tree, retry, cwdPeers)
+        record(goal, 'fresh-acceptance', retry.id)
+        stage(goal, 'acceptance')
+        continue
+      }
+    }
     if (group.some(t => t.status === 'failed')) { stage(goal, 'failed'); continue }
     if (group.some(unfinished)) {
       stage(goal, group.some(t => t.role === 'acceptance' && unfinished(t)) ? 'acceptance' : 'developing')
@@ -618,6 +658,10 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
       continue
     }
     if (last.role === 'acceptance') {
+      if (last.inputs?.length && inputState(tree.data, last) !== 'ready') {
+        stage(goal, 'failed')
+        continue
+      }
       if (last.verdict === 'VERIFIED') {
         const reports = group.filter(t => reportOnly(t) && t.status === 'completed')
         goal.productVerdict = reports.some(t => t.verdict === 'PARTIAL') ? 'PARTIAL'

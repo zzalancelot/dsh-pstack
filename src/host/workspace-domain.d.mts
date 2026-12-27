@@ -81,6 +81,7 @@ export interface Task extends ResourceAssignment {
   inputs?: { taskId: string, revision: number, file: string, digest?: string }[]
   deliveries?: { id: string, state: string, at: number, checks: string[], output?: Task['outputVersion'] }[]
   freshSession?: boolean
+  suspension?: { at: number, sessionId: string, generation: number, scopes: string[], checks: string[] }
   requiredMode?: 'standard' | 'lite'
   intakeStart?: number
   intakeCorrection?: string

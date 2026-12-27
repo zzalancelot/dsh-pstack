@@ -6669,6 +6669,17 @@ async function teamBatch(f: FullFixture, callId: string, tasks: Fixture[]) {
   return f.definitions.get('pstack_task_parallel').definition.execute({ tasks }, { agent: f.root, callId })
 }
 
+test('Persistent team limits status to one snapshot per query per turn', async t => {
+  const f = await fullFixture(t, { team: 'lite' })
+  const receipt = await teamBatch(f, 'snapshot', [{ id:'A', prompt:'first' }])
+  const query = () => f.definitions.get('pstack_task_status').definition.execute({ timeoutSeconds:120 }, { agent:f.root, callId:'query' })
+  assert.equal((await query()).tasks[0].id, receipt.tasks[0].id)
+  await assert.rejects(query(), /Do not poll/)
+  f.tasks.full.observeIntake(f.root.session, { type:'turn/end' })
+  f.ctx.hooks.get('agent/inbox/claimed')({ agent:f.root, message:{ source:{ kind:'user' }, content:[{ type:'text', text:'查看任务进度' }] } })
+  assert.equal((await query()).tasks[0].id, receipt.tasks[0].id)
+})
+
 test('Persistent team serializes one owner, replays intake and automatically reuses idle sessions', async t => {
   const f = await fullFixture(t, { team: 'lite' })
   const submit = (key: string) => teamBatch(f, key, [{ id: key, memberId: 'A', prompt: key }])
@@ -6757,6 +6768,83 @@ test('Persistent team unlocks only verified references and rejects changed bytes
   await writeFile(join(f.cwd,'contract.txt'),'version two')
   const rejected = await f.work(b,{action:'report',verdict:'PASS',evidence:'stale'})
   assert.match(rejected.reason,/Changed prerequisite/)
+})
+
+test('Persistent team invalidates already verified descendants when an upstream goal is cancelled', async t => {
+  const f = await fullFixture(t, { team: 'lite' })
+  const deliver = async (id: string, upstream: string[]) => {
+    const receipt = await teamBatch(f, id, [{ id, prompt: id, outputFile: id, upstream }])
+    await f.sync()
+    const job = await f.started(await f.tasks.get(f.root, receipt.tasks[0].id))
+    await f.plan(job, id)
+    await writeFile(join(f.cwd, id), id)
+    await f.finish(job)
+    const review = await f.started((await f.view()).goals.at(-1).tasks.at(-1))
+    await f.check(review)
+    await f.work(review, { action: 'report', verdict: 'PASS', evidence: 'integration', coverage: ['verified'] })
+    finishChild(f, review)
+    f.stop(review)
+    await f.sync()
+    return job
+  }
+  const first = await deliver('producer', [])
+  const second = await deliver('consumer', [first.id])
+  await deliver('downstream', [second.id])
+  assert.deepEqual((await f.view()).goals.map((g: Fixture) => g.status), ['verified','verified','verified'])
+  await f.control(first.goalId, { action: 'cancel-goal' })
+  await f.sync()
+  assert.deepEqual((await f.view()).goals.map((g: Fixture) => g.status), ['cancelled','failed','failed'])
+  assert.equal(await readFile(join(f.cwd, 'downstream'), 'utf8'), 'downstream')
+})
+
+test('Persistent team rejects invalid subscriptions and never grants Lite on Standard rejection', async t => {
+  const f = await fullFixture(t, { team: 'standard' })
+  await assert.rejects(teamBatch(f,'future',[{ id:'a',prompt:'a',upstream:['task-9'] }]), /earlier team output/)
+  const r = await teamBatch(f,'build',[{id:'A',prompt:'build',requiredMode:'lite'}])
+  const approval = (await f.view()).goals[0].approvals[0]
+  await f.control(r.goalId, {action:'decide',answer:'reject',approvalId:approval.id},'user')
+  assert.equal((await f.tasks.get(f.root,r.tasks[0].id)).status,'failed')
+  assert.ok(!f.calls.some(([name])=>name==='prompt'))
+})
+
+test('Persistent team keeps a possibly admitted launch exclusive until reconciliation', async t => {
+  const f = await fullFixture(t, { team: 'lite' })
+  const controller = f.services.sessionController, prompt = controller.prompt
+  controller.prompt = async (request: Fixture) => {
+    await prompt(request)
+    throw Error('transport closed after admission')
+  }
+  const a = await teamBatch(f,'create',[{id:'A',prompt:'create'}])
+  const running = await f.started(a.tasks[0])
+  assert.equal(running.status,'running')
+  const b = await teamBatch(f,'later',[{id:'A',prompt:'later'}])
+  assert.equal(b.tasks[0].status,'queued')
+  await f.unload()
+  const restored = f.make()
+  assert.equal((await restored.get(f.root,running.id)).status,'running')
+  assert.equal((await restored.get(f.root,b.tasks[0].id)).status,'queued')
+  assert.equal(f.calls.filter(([name])=>name==='prompt').length,1)
+})
+
+test('Persistent team safely hands off an explicitly paused owner and rechecks before resuming', async t => {
+  const f = await fullFixture(t, { team: 'lite' })
+  const first = await f.started((await teamBatch(f,'one',[{id:'A',prompt:'one'}])).tasks[0])
+  await f.plan(first,'src')
+  await f.control(first.goalId,{action:'pause',taskId:first.id})
+  const prior = f.agents.get(first.sessionId).session
+  assert.ok(f.tasks.writeDenial(prior, f.cwd, { path: 'src' }))
+  const urgent = await f.started((await teamBatch(f,'two',[{id:'A',prompt:'two',priority:10}])).tasks[0])
+  assert.equal(urgent.status,'running')
+  assert.notEqual(urgent.sessionId,first.sessionId)
+  await f.control(first.goalId,{action:'resume',taskId:first.id})
+  assert.equal((await f.tasks.get(f.root,first.id)).status,'parked')
+  await f.plan(urgent,'other')
+  await f.finish(urgent)
+  const resumed = await f.started(await f.tasks.get(f.root,first.id))
+  assert.equal(resumed.sessionId,first.sessionId)
+  assert.equal(resumed.status,'running')
+  assert.ok(resumed.generation>urgent.generation)
+  assert.ok(f.tasks.writeDenial(f.agents.get(urgent.sessionId).session,f.cwd,{path:'other'}))
 })
 
 async function dispatchBatch(f: FullFixture, tasks: Fixture[]) {

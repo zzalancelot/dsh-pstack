@@ -1,4 +1,4 @@
-import { configureTeam, syncMembers, currentMember, recordDeliveries } from './persistent-team.mjs'
+import { configureTeam, teamOn, syncMembers, currentMember, recordDeliveries } from './persistent-team.mjs'
 import { channel } from 'node:diagnostics_channel'
 import { createNotice } from './coordinator-messages.mjs'
 import { unreadNotice } from './workspace-board.mjs'
@@ -749,7 +749,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
       parameters: { type: 'object', properties, required, additionalProperties: false },
       output: { schema: { type: 'object', additionalProperties: true }, render: (_args: unknown, value: unknown) => [{ type: 'text', text: JSON.stringify(suffix === 'create' ? createNotice(value) : value) }] },
       async execute(args, exec) {
-        await guard(exec.agent, options)
+        await guard(exec.agent, suffix === 'status' && teamOn(settings.persistentTeam) ? { ...options, quiet: true } : options)
         exec.signal?.throwIfAborted()
         if (!full.phaseAllows(exec.agent.session, suffix)) throw new Error('Task operation unavailable during this phase')
         const value = await execute(exec.agent, args, exec.callId)
@@ -797,7 +797,16 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
       resourceAudit: { type: 'boolean' }, offset: { type: 'integer', minimum: 0 },
       taskId: string, timeoutSeconds: { type: 'number', minimum: 0, maximum: 120, default: 0 },
     }, [], async (agent, args) => {
+      if (teamOn(settings.persistentTeam)) {
+        full.inspectOnce(agent.session, args.resourceAudit ? 'audit/' + (args.offset ?? 0) : 'task/' + (args.taskId ?? ''))
+      }
       if (args.resourceAudit) return service.audit(agent, args)
+      // A team status request reads the committed snapshot. Only lifecycle
+      // events and scheduler wakeups advance work, never a model's status loop.
+      if (teamOn(settings.persistentTeam)) return locked(agent.session.id, async () => {
+        const tree = await guard(agent, { quiet: true })
+        return args.taskId ? summary(find(tree, args.taskId), true) : { tasks: snapshot(tree) }
+      })
       if (!args.timeoutSeconds || full.status(agent.session.id)) return args.taskId ? service.get(agent, args.taskId) : { tasks: await service.list(agent) }
       const result = await service.wait(agent, args)
       return args.taskId ? result : { tasks: result }

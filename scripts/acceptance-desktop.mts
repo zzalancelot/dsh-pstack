@@ -50,7 +50,9 @@ try {
     return out.result.value
   }
   for (const label of ['插件', '查看 DSH pstack']) {
-    const button = `document.querySelector('button[aria-label="${label}"]')`
+    const exact = `document.querySelector('button[aria-label="${label}"]')`
+    const button = label === '插件' ? exact :
+      `(${exact} ?? [...document.querySelectorAll('button,[role=button],[role=treeitem],span')].find(e=>e.textContent.trim()==='DSH pstack'))`
     await until(() => evaluate('!!' + button))
     await evaluate(button + '.click()')
   }

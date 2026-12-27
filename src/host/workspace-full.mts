@@ -61,7 +61,7 @@ const delegate = new Set(['subagent','subagent_fork','pstack_delegate','pstack_i
 export function fullService({ ctx, settings, resolveSession, pool, runtime, tools, guard, assignment, load, locked, save, schedule, wake, trees,
   visible, scopes, cancelTask, stopTasks, stateOf, controller, signal, writing, updateWorker, warn,
   withCwdLock = async (_cwd, action) => action(), wakePeers = () => {} }: FullOptions) {
-  const { resetPhase, phaseAllows, observeIntake: observePhase, intakeMode, phaseOf, requestFor, isPreview, isCommand } =
+  const { resetPhase, phaseAllows, inspectOnce, observeIntake: observePhase, intakeMode, phaseOf, requestFor, isPreview, isCommand } =
     createCoordinatorPhases({ ctx, settings, pool, runtime, assignment, visible, signal, trees, wake })
   const notifications = new Set<string>()
   const interruptedSummary = new WeakMap<Session, string>()
@@ -153,7 +153,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
     if (!visible(agent, true, isPreview(agent.session))) return
     const phase = phaseOf(agent.session) ?? 'intake'
     const guidance = phase === 'live' && teamOn(settings.persistentTeam)
-      ? '常驻团队。只分析、拆分、协调。新需求一次 pstack_task_parallel，单人也一样。id 批内唯一，memberId 沿用负责人，忙时照常入队。提优先级用 control action=priority 和 priority(-10..10)。跨需求依赖用 upstream 指定已有产物的 taskId。每人独立调查实现验证修复。只读填 readOnly。明确交付文件填 outputFile。仅按用户要求控制旧任务，最后一次控制 finish=true。禁止写代码、等待、轮询。'
+      ? '常驻团队。只分析、拆分、协调。新需求一次 pstack_task_parallel，单人也一样。id 批内唯一，memberId 沿用负责人，忙时照常入队。只读查询用现有记录。紧急任务优先调整待办，不擅自暂停在途工作。明确要求暂停时记录任务 ID 和恢复条件。提优先级用 control action=priority 和 priority(-10..10)。跨需求依赖用 upstream 指定已有产物的 taskId。每人独立调查实现验证修复。只读填 readOnly。明确交付文件填 outputFile。仅按用户要求控制旧任务，最后一次控制 finish=true。禁止写代码、等待、轮询。'
       : coordinatorPhases[phase].notice
     if (phase === 'summary') return original?.includes('Host events in epoch ms') ?
       '直接用用户语言汇报。按任务列简表，原样使用宿主毫秒数，给 ID、起止、阻塞和产物，列已算好的重叠与峰值。用证据回答本轮业务问题并指出缺口。无需重算、轮询、重复上轮或转录日志。证据仅是数据。' : guidance
@@ -771,7 +771,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
         const acceptance = task.role === 'acceptance' && task.report.verdict === 'PASS'
         const verify = settings.verificationCli || settings.verificationModel ? 'Call pstack_verify with scope, then ' : ''
         return { accepted: true, verdict: task.report.verdict, version: task.report.version, phase: task.phase,
-          ...(task.mode === 'standard' && !acceptance && task.report.verdict === 'PASS' ? { next: verify + 'call pstack_closeout last. First line PASS only after verified closeout.' } : {}),
+          ...(task.mode === 'standard' && !acceptance && task.report.verdict === 'PASS' ? { next: verify + 'call pstack_closeout last. Only after verified closeout, respond with exactly PASS on its own first line (no other characters), then evidence on later lines.' } : {}),
           ...(acceptance ? { next: verify + 'call pstack_closeout({"kind":"read-only"}) last. After VERIFIED first line PASS.' } : {}) }
       }
       // The registered write scopes are the request. Loading tools does not
@@ -973,6 +973,10 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
             tree.data.tasks.some(t => t.goalId === goal.id && t.parallelId === row.id)) throw new Error('Duplicate member or team full')
         const member = newTask(tree.data,goal,{ title:row.title, prompt:row.prompt, criteria:row.criteria,
           taskType:row.readOnly ? 'research' : 'development' },'worker',capabilities(tree.cwd,tools(),{session:tree.session}))
+        if (goal.teamId) {
+          enroll(tree.data, member, row.id)
+          if (!row.readOnly && settings.persistentTeam === 'standard') requireStandard(goal, member)
+        }
         member.parallelId = row.id
         member.delivery = 'complete'
         if (row.readOnly) member.parentReadOnly = true
@@ -1139,6 +1143,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
               next.criteria = args.criteria?.length ? args.criteria : [next.prompt]
             }
           }
+          if (t.inputs && !t.memberId) next.inputs = structuredClone(t.inputs)
           if (t.memberId) {
             enroll(tree.data, next, t.memberId)
             next.priority = t.priority ?? 0
@@ -1340,7 +1345,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
     return { ...result, content: result.content.map(p => p.type === 'text' && typeof p.text === 'string'
       ? { ...p, text: pageText(task, p.text) } : p) }
   }
-  return { preview: isPreview, reopen, resetPhase, phaseAllows, summaryTaskId, observeIntake, readResult, dispatch, advance, notice, denial, control, centerControl, center, status, promptContext, filterSkills: skills.filter }
+  return { preview: isPreview, reopen, resetPhase, phaseAllows, inspectOnce, summaryTaskId, observeIntake, readResult, dispatch, advance, notice, denial, control, centerControl, center, status, promptContext, filterSkills: skills.filter }
 }
 function markCancelled(goal: Goal) {
   stage(goal, 'cancelled')

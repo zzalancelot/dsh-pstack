@@ -164,6 +164,14 @@ export function createTaskLifecycle({ stageLimits, controller, workspaceRegistry
       // A late prompt must quiesce before Resume can reuse the child.
       if (launches.has(task)) return
       delete task.pauseRequested
+      if (task.memberId && task.sessionId && task.generation && !task.resourceLease &&
+          !task.approvalId && !task.holdSlot && !task.boardWait && !task.pendingReport) {
+        task.suspension = { at: Date.now(), sessionId: task.sessionId, generation: task.generation,
+          scopes: [...task.writeScopes], checks: task.checks?.map(c => c.id) ?? [] }
+        delete task.outputBefore
+        delete task.outputVersion
+        delete task.baseline
+      }
       task.status = 'parked'
       task.granted = false
       task.paused = true
@@ -335,6 +343,14 @@ export function createTaskLifecycle({ stageLimits, controller, workspaceRegistry
         if (stopped()) return
         if (stale) throw new Error(stale)
       }
+      if (task.suspension) {
+        const { sessionId } = task.suspension
+        const { agent } = await bounded(() => controller().resolveAgent(sessionId))
+        if (!agent || sessionId !== task.sessionId || !ownsWorker(tree, task, agent.session) ||
+            occupied(await stateOf(sessionId))) throw new Error('Suspended worker not available for exclusive resume')
+        if (stopped()) return
+        delete task.suspension
+      }
       if (!task.sessionId && task.goalId) await continueSession(tree, task, stopped)
       if (stopped()) return
       if (!task.sessionId) {
@@ -436,7 +452,12 @@ export function createTaskLifecycle({ stageLimits, controller, workspaceRegistry
           task.verdict = 'BLOCKED'
           throw new Error(task.stopReason)
         }
-        if (task.status === 'starting') throw new Error('Interrupted task startup; prompt admission was not confirmed')
+        if (task.status === 'starting') {
+          const admitted = task.memberId && task.promptRequestId && taskEvents(child, task).some(e =>
+            e.type === 'user/message' && e.data.source?.rpcId === task.promptRequestId)
+          if (!admitted) throw new Error('Interrupted task startup; prompt admission was not confirmed')
+          task.status = 'running'
+        }
         if (task.routing === 'pending' && task.goalId && child) {
           const goal = lookup(tree, task.goalId)
           const result = naturalDelivery(child, goal, task)

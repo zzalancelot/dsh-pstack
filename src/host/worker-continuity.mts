@@ -1,3 +1,4 @@
+import { workerPolicy } from './workspace-policy.mjs'
 import type { Goal, Task, Tree } from './workspace-domain.mjs'
 import { SAFE_ID, unfinished } from './workspace-state.mjs'
 
@@ -90,6 +91,8 @@ export function planContinuation(tree: Tree, task: Task): Continuation | undefin
         previous.role !== task.role || previous.parentReadOnly !== task.parentReadOnly ||
         previous.permissionMode !== task.permissionMode || previous.shellApproved !== undefined ||
         !tree.data.goals?.some(g => g.id === previous.goalId && g.status !== 'cancelled' && g.revision === previous.revision)) return
+    const prior = tree.data.goals?.find(g => g.id === previous.goalId)
+    if (!goal || !prior || JSON.stringify(workerPolicy(prior, previous)) !== JSON.stringify(workerPolicy(goal, task))) return
     return { kind: 'persistent', previous, sessionId }
   }
   // Named reuse is mandatory. Never silently substitute a new session,

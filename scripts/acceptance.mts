@@ -75,6 +75,7 @@ try {
   const concurrency = 'document.querySelector("select[aria-label=并行工作会话上限]")'
   const saved = () => until(() => evaluate(`[...document.querySelectorAll('.pstack-settings div')].some(e => !e.children.length && e.textContent.trim() === '已保存')`))
   const setCount = (value: number) => evaluate(`(()=>{const s=${field};s.value=${JSON.stringify(String(value))};s.dispatchEvent(new Event('change',{bubbles:true}));return true})()`)
+  const pluginEntry = `(document.querySelector('button[aria-label="查看 DSH pstack"]') ?? [...document.querySelectorAll('button,[role=button],[role=treeitem],span')].find(e=>e.textContent.trim()==='DSH pstack'))`
   await targetPage.call('Page.navigate', { url })
   await until(() => evaluate(`!!document.querySelector('button[aria-label="插件"]')`))
   await until(async () => {
@@ -82,8 +83,8 @@ try {
     return evaluate(`![...document.querySelectorAll('[role="dialog"]')].some(e=>e.textContent.includes('预览版说明')||e.textContent.includes('开始使用'))`)
   })
   await evaluate(`document.querySelector('button[aria-label="插件"]').click()`)
-  await until(() => evaluate(`!!document.querySelector('button[aria-label="查看 DSH pstack"]')`))
-  await evaluate(`document.querySelector('button[aria-label="查看 DSH pstack"]').click()`)
+  await until(() => evaluate(`!!${pluginEntry}`))
+  await evaluate(`${pluginEntry}.click()`)
   await until(() => evaluate(`!!${field}`))
   record('Installed plugin detail exposes the real settings page')
   const sections = await evaluate(`document.querySelector('.pstack-settings').innerText`)
@@ -125,8 +126,8 @@ try {
   await targetPage.call('Page.reload')
   await until(() => evaluate(`window.__pstackAcceptanceReload !== true && document.readyState === 'complete' && !!document.querySelector('button[aria-label="插件"]')`))
   await evaluate(`(()=>{if(document.body.innerText.includes('开始使用'))document.querySelector('button[aria-label="关闭"]')?.click();if(!document.querySelector('select[aria-label="每阶段人数上限"]'))document.querySelector('button[aria-label="插件"]').click();return true})()`)
-  await until(() => evaluate(`!!document.querySelector('button[aria-label="查看 DSH pstack"]') || !!${field}`))
-  if (!await evaluate(`!!${field}`)) await evaluate(`document.querySelector('button[aria-label="查看 DSH pstack"]').click()`)
+  await until(() => evaluate(`!!${pluginEntry} || !!${field}`))
+  if (!await evaluate(`!!${field}`)) await evaluate(`${pluginEntry}.click()`)
   await until(() => evaluate(`!!${field} && document.body.innerText.includes('已恢复草稿')`))
   assert.equal(await evaluate(`${field}.value`), '3')
   record('Reload restores the unsaved draft and warns about server changes')

@@ -38,18 +38,28 @@ export function recordDeliveries(data: Workspace) {
 
 // Only immutable references to earlier tasks are accepted. No conversation text crosses goals.
 export function inputState(data: Workspace, t: Task) {
-  for (const input of t.inputs ?? []) {
+  // Each edge is pinned to a task that already existed when the goal was created.
+  // Verify ancestors too, including ones whose own artifact did not change.
+  const visited = new Set<string>()
+  const pending = [...t.inputs ?? []]
+  let waiting = false
+  for (const input of pending) {
+    if (input.taskId === t.id) return 'stale'
     const source = data.tasks.find(p => p.id === input.taskId)
     const goal = data.goals?.find(g => g.id === source?.goalId)
     if (!goal || !source || source.retriedBy || source.revision !== input.revision || goal.revision !== input.revision ||
         goal.teamId !== data.team?.id || source.outputFile !== input.file || ['cancelled','failed'].includes(source.status) ||
         ['cancelled','failed'].includes(goal.status)) return 'stale'
-    if (goal.status !== 'verified') return 'waiting'
+    if (!visited.has(source.id)) {
+      visited.add(source.id)
+      pending.push(...source.inputs ?? [])
+    }
+    if (goal.status !== 'verified') { waiting = true; continue }
     if (goal.productVerdict !== 'PASS' || source.report?.verdict !== 'PASS' || !source.outputVersion ||
         source.outputVersion.file !== input.file || (input.digest && source.outputVersion.digest !== input.digest)) return 'stale'
     input.digest = source.outputVersion.digest
   }
-  return 'ready'
+  return waiting ? 'waiting' : 'ready'
 }
 
 export const teamOn = (mode?: string) => mode === 'lite' || mode === 'standard'
@@ -72,7 +82,7 @@ export function memberReady(data: Workspace, task: Task) {
   if (!task.memberId) return true
   if (!data.team?.enabled && !task.sessionId) return false
   return !data.tasks.some(other => other !== task && other.memberId === task.memberId && unfinished(other) &&
-    (LIVE.has(other.status) || !!other.sessionId || other.granted || other.resourceLease))
+    (LIVE.has(other.status) || (!!other.sessionId && !other.suspension) || other.granted || other.resourceLease))
 }
 
 // The persisted task list is the queue. Publish the binding in the same rename.
@@ -80,7 +90,7 @@ export function syncMembers(data: Workspace) {
   if (!data.team) return
   for (const member of data.team.members) {
     const assigned = data.tasks.filter(t => t.memberId === member.id)
-    const active = assigned.filter(t => unfinished(t) && (LIVE.has(t.status) || t.sessionId))
+    const active = assigned.filter(t => unfinished(t) && (LIVE.has(t.status) || (t.sessionId && !t.suspension)))
     if (active.length > 1) throw new Error('Concurrent member contexts')
     const task = active[0]
     if (!task) delete member.current
@@ -90,10 +100,10 @@ export function syncMembers(data: Workspace) {
         member.sessionId = task.sessionId
         member.generation++
       }
-      task.generation = member.generation
+      if (task.sessionId) task.generation = member.generation
     }
     const last = assigned.findLast(t => t.status === 'completed' && t.report?.verdict === 'PASS' &&
-      data.goals?.some(g => g.id === t.goalId && g.revision === t.revision && g.status === 'verified'))
+      data.goals?.some(g => g.id === t.goalId && g.revision === t.revision && g.status === 'verified' && g.productVerdict === 'PASS'))
     if (last) member.lastVerified = last.id
     else delete member.lastVerified
   }

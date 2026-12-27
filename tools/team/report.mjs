@@ -1,0 +1,82 @@
+// Diagnostics independent of the benchmark score. No review flags are set here.
+import {readFileSync,existsSync,readdirSync} from 'node:fs'
+import {join} from 'node:path'
+import {pathToFileURL} from 'node:url'
+const count=(rows,key)=>Object.fromEntries([...new Set(rows.map(key))].map(k=>[k,rows.filter(r=>key(r)===k).length]))
+const p90=values=>values.filter(Number.isFinite).sort((a,b)=>a-b)[Math.ceil(values.filter(Number.isFinite).length*.9)-1]??null
+const diff=(a,b)=>Number.isFinite(a)&&Number.isFinite(b)&&b>=a?b-a:null
+export function analyze(path){
+  const file=n=>join(path,n)
+  const json=n=>JSON.parse(readFileSync(file(n),'utf8'))
+  const lines=n=>readFileSync(file(n),'utf8').split('\n').slice(0,-1).map(JSON.parse)
+  const origin=Date.parse(readFileSync(file('started'),'utf8'))
+  const inside=e=>e.at>=origin&&e.at<origin+3600000
+  const trace=lines('trace.jsonl'),events=lines('private/events').filter(inside)
+  const inputs=lines('private/inputs'),primary=events.filter(e=>e.primary)
+  const first=inputs[0]?.id
+  const receipts=events.filter(e=>e.kind==='receipt')
+  const saved=events.filter(e=>e.kind==='saved')
+  const tasks=[...new Map(saved.map(e=>[e.task,e])).values()]
+  const starts=[...new Map(saved.filter(e=>e.start).map(e=>[e.task,e])).values()]
+  const rows=trace.filter(e=>e.type==='human').map(e=>{
+    const id=e.id, received=inputs.find(x=>x.id===id)?.received
+    const input=primary.find(x=>x.kind==='input'&&(x.rpcId??first)===id)?.at
+    const rpc=receipts.filter(x=>(x.rpcId??first)===id)
+    const goal=rpc[0]?.goal
+    const receipt=rpc[0]?.at
+    const started=goal && starts.filter(x=>x.goal===goal).sort((a,b)=>a.start-b.start)[0]?.start
+    const artifact=goal && saved.find(x=>x.goal===goal&&x.output)?.output?.at
+    const verified=goal && saved.find(x=>x.goal===goal&&x.state==='verified')?.at
+    const inflight=new Map(saved.filter(x=>x.at<received).map(x=>[x.task,x]))
+    return {id,goal,received,input,receipt,started,artifact,verified,
+      pushedWhileRunning:[...inflight.values()].some(x=>x.status==='running'),
+      queueMs:diff(received,input),receiptMs:diff(received,receipt),startMs:diff(receipt,started),
+      duplicates:Math.max(0,rpc.length-1)}
+  })
+  const turns=[],work=events.filter(e=>e.kind==='work')
+  let open
+  for(const e of primary){
+    if(e.kind==='input')open={at:e.at,user:inputs.some(i=>i.id===(e.rpcId??first))}
+    if(e.kind==='end'&&open){turns.push({...open,ms:e.at-open.at});open=undefined}
+  }
+  const switches=[]
+  const terminal=['failed','cancelled','completed']
+  for(const t of starts.filter(x=>x.member)){
+    const done=saved.find(x=>x.task===t.task&&terminal.includes(x.status))
+    if(!done)continue
+    const next=starts.filter(x=>x.member===t.member&&x.start>=done.at&&x.task!==t.task).sort((a,b)=>a.start-b.start)[0]
+    if(!next||!saved.some(x=>x.task===next.task&&x.at<=done.at&&x.status==='queued'))continue
+    switches.push({from:t.task,to:next.task,ms:next.start-done.at,reused:!!t.session && next.session===t.session,
+      intervened:primary.some(x=>x.kind==='input'&&x.at>done.at&&x.at<next.start)})
+  }
+  const references=tasks.filter(t=>t.role==='worker'&&t.status==='completed'&&t.report==='PASS')
+  const early=references.filter(t=>{
+    const at=saved.find(x=>x.task===t.task&&x.status==='completed')?.at
+    return work.some(w=>w.task!==t.task&&w.session!==t.session&&w.start<at&&w.end>at)
+  })
+  const dir='project/.pstack/workspace-tasks/'
+  const store=existsSync(file(dir))?readdirSync(file(dir)).find(n=>n.endsWith('.json')):null
+  const data=store?json(dir+store):{}
+  const approvals=(data.goals??[]).flatMap(g=>g.approvals).filter(x=>x.kind==='upgrade'&&inside(x))
+  const final=existsSync(file('score.json'))?json('score.json'):null
+  const tokens=trace.findLast(e=>e.type==='usage')?.tokens??null
+  const goals=[...new Map(saved.map(x=>[x.goal,x])).values()]
+  const verified=goals.filter(g=>g.state==='verified'&&references.some(t=>t.goal===g.goal&&t.checks?.some(([,passed])=>passed===true)))
+  return {path,finished:existsSync(file('finished')),official:final&&{valid:final.valid,score:final.score,blockers:final.blockers,final:final.final},
+    inputs:rows.length,accepted:rows.filter(x=>x.receipt).length,p90Ms:p90(rows.map(x=>x.receiptMs)),
+    missing:rows.filter(x=>!x.receipt).length,duplicates:rows.reduce((n,x)=>n+x.duplicates,0),
+    inFlight:rows.filter(x=>x.pushedWhileRunning).length,early:early.length,switches,
+    tools:count(primary.filter(x=>x.kind==='tool'),x=>x.name),
+    childTools:count(events.filter(x=>!x.primary&&x.kind==='tool'),x=>x.name),
+    gateErrors:trace.filter(x=>x.type==='gate'&&x.error).length,approvalP90Ms:p90(approvals.map(x=>diff(x.at,x.resolvedAt))),
+    observations:count(trace,x=>x.type),goals:count(goals,x=>x.state),tasks:count(tasks,x=>x.status),
+    approvals:count(approvals,x=>x.status),approvalMs:approvals.map(x=>diff(x.at,x.resolvedAt)),
+    modes:count(starts.filter(x=>['worker','repair'].includes(x.role)),x=>x.mode),
+    primaryUserMs:turns.filter(t=>t.user).map(t=>t.ms),primaryNotificationsMs:turns.filter(t=>!t.user).map(t=>t.ms),
+    workerPass:references.length,verifiedWithChecks:verified.length,tokens,
+    tokensPerVerifiedGoal:verified.length&&tokens?Math.round(tokens/verified.length):null,
+    unknownUsage:events.filter(e=>e.kind==='assistant'&&!Number.isSafeInteger(e.tokens)).length,
+    invalid:trace.filter(e=>e.type==='invalid').length,rows}
+}
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)
+  console.log(JSON.stringify(process.argv.slice(2).map(analyze),null,2))

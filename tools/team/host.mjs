@@ -1,4 +1,5 @@
 // relay.mjs NAME node /absolute/path/to/host.mjs
+import {telemetry} from './telemetry.mjs'
 import fs from 'node:fs'
 import {spawn} from 'node:child_process'
 import {createInterface} from 'node:readline'
@@ -23,11 +24,37 @@ fs.writeFileSync(join(target,'cordis.patch.yml'),patch.replace('defaultTaskMode:
 fs.symlinkSync(fileURLToPath(new URL('../../',import.meta.url)),join(target,'node_modules/ds-harness-pstack'))
 fs.writeFileSync(file('experiment'),process.env.TEAM_ARM)
 fs.writeFileSync(file('events'),'')
-let child,closing=false
+const inputs=new Map()
+let child,closing=false,offset=0,origin,consume
+const pump=()=>{
+  if(!child || !fs.existsSync('../started')) return
+  origin??=Date.parse(fs.readFileSync('../started','utf8'))
+  consume??=telemetry(inputs,origin,e=>process.stdout.write(JSON.stringify(e)+'\n'))
+  const fd=fs.openSync(file('events'),'r')
+  const chunk=Buffer.alloc(262144)
+  const n=fs.readSync(fd,chunk,0,chunk.length,offset)
+  fs.closeSync(fd)
+  const end=chunk.subarray(0,n).lastIndexOf(10)+1
+  if(!end)return
+  for(const row of chunk.subarray(0,end).toString().trimEnd().split('\n')){
+    const event=JSON.parse(row)
+    if(event.kind==='failed'||event.model && event.model!=='deepseek-v4.1-flash-1017') {
+      child.kill()
+      throw Error('DSH queue or model mismatch')
+    }
+    consume(event)
+  }
+  offset+=end
+}
+const timer=setInterval(pump,125)
+timer.unref()
+process.on('exit',()=>child?.kill())
+process.on('SIGTERM',()=>process.exit(1))
 const cli=process.env.DSH_CLI||'/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'
 for await (const line of createInterface({input:process.stdin})) {
   const input=JSON.parse(line)
   if(input.type!=='human'||!input.text||!input.id) throw Error('Invalid push')
+  inputs.set(input.id,input)
   fs.appendFileSync(file('inputs'),JSON.stringify({...input,received:Date.now()})+'\n')
   if(child) continue
   const fd=fs.openSync(file('native.log'),'a')
@@ -38,5 +65,6 @@ for await (const line of createInterface({input:process.stdin})) {
   child.stdin.end('/pstack '+input.text)
 }
 closing=true
+clearInterval(timer)
 fs.writeFileSync(file('done'),'')
 if(child) setTimeout(()=>child.kill(),5000).unref()
