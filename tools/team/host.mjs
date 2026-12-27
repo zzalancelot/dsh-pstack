@@ -6,7 +6,7 @@ import {createInterface} from 'node:readline'
 import {join,basename,resolve} from 'node:path'
 import {fileURLToPath} from 'node:url'
 const home=process.env.TEAM_HOME, source=process.env.TEAM_PROFILE
-if (!home || !source || !['F','T','S'].includes(process.env.TEAM_ARM)) throw Error('Set TEAM_HOME, TEAM_PROFILE and TEAM_ARM')
+if (!home || !source || !['F','T','S','E','Eplus'].includes(process.env.TEAM_ARM)) throw Error('Set TEAM_HOME, TEAM_PROFILE and TEAM_ARM')
 process.umask(0o077)
 fs.mkdirSync(home)
 const file=name=>join(home,name), profile=basename(source), target=file('profiles/'+profile)
@@ -19,8 +19,8 @@ const yaml=fs.readFileSync(join(source,'cordis.patch.yml'),'utf8')
 const observer=fileURLToPath(new URL('observer.mjs',import.meta.url))
 const patch=yaml.replace(/name: ['"][^'"]*\/(?:join-work|coord-observer)\.mjs['"]/,()=>"name: '"+observer+"'")
 if(patch===yaml||!patch.includes('defaultTaskMode: full')||!patch.includes('model: deepseek-v4.1-flash-1017')) throw Error('Expected isolated 1017 Full profile with observer slot')
-const mode={F:'off',T:'lite',S:'standard'}[process.env.TEAM_ARM]
-fs.writeFileSync(join(target,'cordis.patch.yml'),patch.replace('defaultTaskMode: full','defaultTaskMode: full\n    persistentTeam: '+mode))
+const mode={F:'off',T:'lite',S:'standard',E:'standard',Eplus:'standard'}[process.env.TEAM_ARM]
+fs.writeFileSync(join(target,'cordis.patch.yml'),patch.replace('defaultTaskMode: full','defaultTaskMode: full\n    persistentTeam: '+mode+'\n    teamElastic: '+process.env.TEAM_ARM.startsWith('E')))
 fs.symlinkSync(fileURLToPath(new URL('../../',import.meta.url)),join(target,'node_modules/ds-harness-pstack'))
 fs.writeFileSync(file('experiment'),process.env.TEAM_ARM)
 fs.writeFileSync(file('events'),'')

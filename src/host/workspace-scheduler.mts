@@ -1,4 +1,4 @@
-import { chooseOwner, orderTasks } from './persistent-team.mjs'
+import { sleepIdle, chooseOwner, orderTasks } from './persistent-team.mjs'
 import { holdsSlot } from './parallel-work.mjs'
 import { errorMessage } from '../shared/contracts.mjs'
 import type { Lock, Save, Session, Task, Tree, Warn } from './workspace-domain.mjs'
@@ -94,6 +94,11 @@ export function createTaskScheduler({ concurrency, lifecycle, save, locked, tree
   async function schedule(tree: Tree, data = tree.data) {
     return withCwdLock(tree.cwd, async () => {
       const reserved: Task[] = []
+      const slept = sleepIdle(data)
+      const team = data.team
+      const elastic = team?.elastic
+      const initialSize = team?.members.length ?? 0
+      let grew = false
       const claims = new Map<Task,string>()
       if (data.enabled && !abortRequested(tree) && visible({ session: tree.session })) {
         const live = data.tasks.filter(task => LIVE.has(task.status) || holdsSlot(task))
@@ -111,8 +116,17 @@ export function createTaskScheduler({ concurrency, lifecycle, save, locked, tree
           if (!task.goalId && barriers.some(waiter => scopedConflict(waiter, task))) continue
           if (task.goalId && !data.goals?.some(g => g.id === task.goalId && g.revision === task.revision && g.status !== 'cancelled')) continue
           if (task.memberId) {
+            if (elastic && live.filter(t => t.memberId).length >= elastic.max) continue
             const owner = chooseOwner(data, task, reserved)
             if (!owner) continue
+            if (elastic && team) {
+              const member = team.members.find(m => m.id === owner)
+              if (!member?.sessionId || member.sleeping) {
+                if (grew) continue
+                grew = true
+                if (!member) team.members.push({ id: owner, generation: 0 })
+              }
+            }
             if (task.pool && !task.pool.claimedAt) {
               claims.set(task, task.memberId)
               task.memberId = owner
@@ -123,11 +137,16 @@ export function createTaskScheduler({ concurrency, lifecycle, save, locked, tree
           live.push(task)
         }
       }
-      if (!reserved.length && data === tree.data) return
+      if (elastic && team) {
+        const idle = team.members.filter(m => m.idleSince && !m.sleeping && !m.current)
+        if (idle.length > elastic.min) wake(tree.session.id, Math.max(10, Math.min(...idle.map(m => m.idleSince! + elastic.idleMs - Date.now()))))
+      }
+      if (!slept && !reserved.length && data === tree.data) return
       for (const task of reserved) task.status = 'starting'
       try { await save({ ...tree, data }) }
       catch (error) {
         for (const task of reserved) task.status = 'queued'
+        team?.members.splice(initialSize)
         for (const [task, preferred] of claims) {
           task.memberId = preferred
           delete task.pool!.claimedAt
@@ -135,6 +154,7 @@ export function createTaskScheduler({ concurrency, lifecycle, save, locked, tree
         throw error
       }
       tree.data = data
+      if (grew && data.tasks.some(t => t.status === 'queued')) wake(tree.session.id, 50)
       for (const task of reserved) {
         if (abortRequested(tree)) break
         lifecycle.launch(tree, task, schedule)

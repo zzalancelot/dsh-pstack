@@ -164,7 +164,8 @@ export function parallelIntake(tree: Tree, input: unknown, request: string | und
         task.status = 'parked'
         task.blockers = row.upstream
       }
-      if (row.reassignable) {
+      const automatic = result.data.team?.elastic && !row.memberId && !row.reuseTaskId && !row.holdSlot && !row.hold && !holders.has(row.id)
+      if (row.reassignable ?? automatic) {
         if (holders.has(row.id)) throw new Error('Checkpoint holder must be bound')
         task.pool = { preferred: task.memberId!, reads: task.inputs?.map(i => i.file) ?? [], writes: row.outputFile ? [row.outputFile] : [] }
       }

@@ -8,6 +8,7 @@ import { mkdtemp, mkdir, readFile, writeFile, rm, readdir } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { registerSessionRuntime } from '../lib/session-runtime.mjs'
+import { sleepIdle } from '../lib/persistent-team.mjs'
 import { projectFingerprint } from '../lib/project-checks.mjs'
 import { registerWorkspaceTasks } from '../lib/workspace-tasks.mjs'
 import { runCheck } from '../lib/workspace-checks.mjs'
@@ -17,7 +18,7 @@ import { normalizeConfig } from '../lib/settings.mjs'
 
 interface QuestionReply { answers: { id: string; selected: string[] }[] }
 interface WorkerTask extends Fixture { sessionId: string; id: string }
-interface FixtureOptions { team?: string; fail?: string; concurrency?: number; deferServices?: string[] }
+interface FixtureOptions { elastic?: boolean; maxWorkers?: number; team?: string; fail?: string; concurrency?: number; deferServices?: string[] }
 type BaseFixture = Awaited<ReturnType<typeof fixture>>
 type WorkspaceFixture = Omit<BaseFixture, 'start'>
 type FullFixture = Awaited<ReturnType<typeof fullFixture>>
@@ -74,7 +75,7 @@ async function fixture(t: TestContext, options: FixtureOptions = {}) {
   const hooks = new Map()
   const ctx: Fixture = { get: (name: string) => services[name], effect(setup: () => Cleanup) { disposers.push(setup()) }, on: (key: string, fn: Hook) => hooks.set(key, fn), hooks }
   const runtime: Fixture = { enabled: true, isActive: (session: Fixture) => session.active, execution: () => ({ participants: [] }) }
-  const settings = normalizeConfig({ persistentTeam: options.team, taskConcurrency: options.concurrency ?? 2 })
+  const settings = normalizeConfig({ teamElastic:options.elastic, teamMaxWorkers:options.maxWorkers, persistentTeam: options.team, taskConcurrency: options.concurrency ?? 2 })
   const make = () => registerWorkspaceTasks(ctx, settings, runtime)
   const tasks = make()
   // Most scenarios need the worker after startup. Only poll starting tasks,
@@ -6768,6 +6769,27 @@ test('Persistent team unlocks only verified references and rejects changed bytes
   await writeFile(join(f.cwd,'contract.txt'),'version two')
   const rejected = await f.work(b,{action:'report',verdict:'PASS',evidence:'stale'})
   assert.match(rejected.reason,/Changed prerequisite/)
+})
+
+test('Elastic idle timers preserve a warm floor and never sleep an active owner', () => {
+  const members = ['a','b','c'].map(id=>({ id, generation:1, sessionId:id, idleSince:10, sleeping:false, current:id==='c' ? 'job' : undefined }))
+  const data = { team:{ elastic:{ min:1, max:3, idleMs:300000 }, members } } as Parameters<typeof sleepIdle>[0]
+  assert.equal(sleepIdle(data,300009),false)
+  assert.equal(sleepIdle(data,300010),true)
+  assert.deepEqual(members.map(m=>m.sleeping),[true,true,false])
+  assert.equal(sleepIdle(data,300011),false)
+})
+
+test('Elastic members expand only for ready work and respect the active ceiling', async t => {
+  const f = await fullFixture(t,{ team:'standard', elastic:true, maxWorkers:2, concurrency:5 })
+  const r = await teamBatch(f,'burst',['a','b','c'].map(id=>({ id,prompt:id,readOnly:true })))
+  await f.sync()
+  await f.sync()
+  const jobs = await Promise.all(r.tasks.map((j:Fixture)=>f.tasks.get(f.root,j.id)))
+  assert.equal(jobs.filter(j=>j.status==='queued').length,1)
+  assert.equal(new Set(jobs.filter(j=>j.sessionId).map(j=>j.sessionId)).size,2)
+  assert.equal((await f.view()).team.elastic.max,2)
+  assert.equal((await f.view()).goals[0].tasks[2].pool.preferred,'c')
 })
 
 test('Shared pool claims once without taking a busy identity or migrating a bound job', async t => {

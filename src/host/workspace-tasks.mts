@@ -177,6 +177,12 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
     const persistedReleased = releasedIds(data.tasks)
     const wasEnabled = data.team?.enabled
     configureTeam(data, settings.persistentTeam)
+    if (data.team) {
+      if (settings.teamElastic && settings.persistentTeam === 'standard') {
+        data.team.elastic = { min: settings.teamMinWorkers ?? 0, max: settings.teamMaxWorkers ?? 8, idleMs: (settings.teamIdleSeconds ?? 300) * 1000 }
+        if (data.team.elastic.min && !data.team.members.length) data.team.members.push({id:'worker-1', generation:0})
+      } else delete data.team.elastic
+    }
     let recoveredQueue = wasEnabled !== data.team?.enabled
     for (const task of data.tasks) {
       if (recoverWaiter(task)) recoveredQueue = true

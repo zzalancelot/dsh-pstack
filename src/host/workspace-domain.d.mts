@@ -280,10 +280,12 @@ export interface Member {
   generation: number
   current?: string
   sessionId?: string
+  idleSince?: number
+  sleeping?: boolean
   lastVerified?: string
 }
 export interface Workspace {
-  team?: { id: string, enabled: boolean, nextSeq: number, members: Member[] }
+  team?: { id: string, enabled: boolean, nextSeq: number, members: Member[], elastic?: { min: number, max: number, idleMs: number } }
   enabled: boolean
   version: 1
   coordinatorSessionId: string

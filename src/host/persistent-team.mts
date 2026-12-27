@@ -92,9 +92,36 @@ export function chooseOwner(data: Workspace, task: Task, reserved: Task[]) {
     !data.tasks.some(other => other !== task && other.memberId === id && unfinished(other) &&
       (LIVE.has(other.status) || (!!other.sessionId && !other.suspension) || other.granted || other.resourceLease))
   if (!task.memberId || (!data.team?.enabled && !task.sessionId)) return
+  const team = data.team
+  if (team?.elastic && task.pool && !task.pool.claimedAt && !task.sessionId && !task.granted && !task.plan && !task.resourceLease) {
+    const idle = team.members.filter(m => available(m.id))
+    const preferred = idle.find(m => m.id === task.pool!.preferred && m.sessionId)
+    const related = idle.find(m => task.inputs?.some(i => i.taskId === m.lastVerified))
+    const warm = idle.find(m => m.sessionId && !m.sleeping)
+    const candidate = preferred ?? related ?? warm ?? idle.find(m => m.sessionId) ?? idle.find(m => m.id === task.memberId) ?? idle[0]
+    if (candidate) return candidate.id
+    let i = 1
+    while (team.members.some(m => m.id === 'worker-' + i)) i++
+    return 'worker-' + i
+  }
   if (available(task.memberId)) return task.memberId
   if (!task.pool || task.pool.claimedAt || task.sessionId || task.granted || task.resourceLease || task.plan) return
   return data.team?.members.find(m => available(m.id))?.id
+}
+
+export function sleepIdle(data: Workspace, now = Date.now()) {
+  const team = data.team
+  if (!team?.elastic) return false
+  let warm = team.members.filter(m => m.sessionId && !m.sleeping).length
+  let changed = false
+  for (const m of team.members) {
+    if (warm <= team.elastic.min) break
+    if (m.current || m.sleeping || !m.idleSince || now - m.idleSince < team.elastic.idleMs) continue
+    m.sleeping = true
+    warm--
+    changed = true
+  }
+  return changed
 }
 
 // The persisted task list is the queue. Publish the binding in the same rename.
@@ -105,8 +132,12 @@ export function syncMembers(data: Workspace) {
     const active = assigned.filter(t => unfinished(t) && (LIVE.has(t.status) || (t.sessionId && !t.suspension)))
     if (active.length > 1) throw new Error('Concurrent member contexts')
     const task = active[0]
-    if (!task) delete member.current
-    else {
+    if (!task) {
+      delete member.current
+      if (data.team.elastic && member.sessionId) member.idleSince ??= Date.now()
+    } else {
+      delete member.idleSince
+      delete member.sleeping
       member.current = task.id
       if (task.sessionId && task.sessionId !== member.sessionId) {
         member.sessionId = task.sessionId

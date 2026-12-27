@@ -107,6 +107,10 @@ export interface WorkspaceSettings {
   verificationModel?: string
   verificationCli?: string
   aliases?: readonly string[]
+  teamElastic?: boolean
+  teamMinWorkers?: number
+  teamMaxWorkers?: number
+  teamIdleSeconds?: number
   persistentTeam?: string
   taskConcurrency: number
   defaultTaskMode: string
