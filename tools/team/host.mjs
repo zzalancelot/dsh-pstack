@@ -24,8 +24,11 @@ const budget=process.env.TEAM_BUDGET
 const limits={low:[2,2,1,1],equal:[4,4,3,2],high:[8,8,6,4]}[budget]
 if(budget && !Array.isArray(limits))throw Error('Invalid test budget')
 const backend=process.env.TEAM_WORKSPACE==='git'?'git':'shared'
+const trial=process.env.TEAM_TRIAL
+const ci=trial==='CI'
+const flags=trial?'\n    teamBusiness: '+ci+'\n    teamATDD: '+ci+'\n    teamSpeculation: 0':''
 const capacity=limits?'\n    teamGovernance: true\n    '+['teamMaxWorkers','teamModels','teamWriters','teamChecks'].map((key,i)=>key+': '+limits[i]).join('\n    '):''
-fs.writeFileSync(join(target,'cordis.patch.yml'),patch.replace('defaultTaskMode: full','defaultTaskMode: full\n    persistentTeam: '+mode+'\n    teamElastic: '+process.env.TEAM_ARM.startsWith('E')+'\n    teamWorkspace: '+backend+capacity))
+fs.writeFileSync(join(target,'cordis.patch.yml'),patch.replace('defaultTaskMode: full','defaultTaskMode: full\n    persistentTeam: '+mode+'\n    teamElastic: '+process.env.TEAM_ARM.startsWith('E')+'\n    teamWorkspace: '+backend+flags+capacity))
 fs.symlinkSync(fileURLToPath(new URL('../../',import.meta.url)),join(target,'node_modules/ds-harness-pstack'))
 fs.writeFileSync(file('experiment'),process.env.TEAM_ARM)
 fs.writeFileSync(file('events'),'')
@@ -64,7 +67,7 @@ for await (const line of createInterface({input:process.stdin})) {
   if(child) continue
   const fd=fs.openSync(file('native.log'),'a')
   child=spawn(cli,[profile,'--permission-mode','workspace-write','--approval-policy','never','--json','-'],
-    {cwd:resolve('.'),env:{...process.env,DSH_HOME:home,GIT_CEILING_DIRECTORIES:resolve('..')},stdio:['pipe',fd,fd]})
+    {cwd:resolve('.'),env:{...process.env,...trial?{PSTACK_TRIAL_PARENT:resolve(fileURLToPath(new URL('../../../',import.meta.url)))}:{},DSH_HOME:home,GIT_CEILING_DIRECTORIES:resolve('..')},stdio:['pipe',fd,fd]})
   fs.closeSync(fd)
   child.once('exit',code=>{if(!closing||code) process.exit(1)})
   child.stdin.end('/pstack '+input.text)

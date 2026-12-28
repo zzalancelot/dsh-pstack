@@ -6,8 +6,21 @@ import {join} from 'node:path'
 import {telemetry} from './telemetry.mjs'
 import {throughput,flow} from './metrics.mjs'
 import {archivedPaths} from './ledger.mjs'
-import {analyze} from './report.mjs'
+import {analyze,productStats} from './report.mjs'
 import {apply,outsideProject} from './observer.mjs'
+test('product recovery excludes retries, stale revisions and revoked verification',()=>{
+  const attempt={task:'r',goal:'g',revision:1,issued:'id',proof:'failed',regression:[false,true]}
+  const fix={task:'f',goal:'g',revision:1,repairReview:'r'}
+  const done={task:'z',goal:'g',revision:1,state:'verified',contract:'passed',integrated:10}
+  const rows=[attempt,attempt,fix,done]
+  assert.equal(productStats(rows).observedFailureRate,0.5)
+  assert.equal(productStats(rows).priorChecks,2)
+  assert.equal(productStats(rows).recoveryRate,1)
+  rows.push({...done,state:'failed'})
+  assert.equal(productStats(rows).invalidated,1)
+  assert.equal(productStats(rows).recoveryRate,0)
+  assert.equal(productStats([]).recoveryRate,null)
+})
 test('archive review resolves relative to the assigned worktree and requires explicit tool results',()=>{
   const call=(path,callId)=>({type:'tool/call',data:{callId,name:'write',arguments:JSON.stringify({path})}})
   const error={type:'tool/result',data:{message:{toolCallId:'b',isError:true}}}

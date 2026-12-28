@@ -1,4 +1,4 @@
-import { withSeatbelt, type SeatbeltProvider } from './check-seatbelt.mjs'
+import { trialReads, withSeatbelt, type SeatbeltProvider } from './check-seatbelt.mjs'
 import { isRecord } from '../shared/contracts.mjs'
 import type { Agent, Stage, Task } from './workspace-domain.mjs'
 interface Execution {
@@ -257,10 +257,11 @@ export async function runCheck(tools: Registry, exec: Execution, cwd: string, ta
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'pstack-check-')))
   try {
     let sandbox
+    const reads=trialReads(cwd)
     if (process.platform === 'darwin' && existsSync('/usr/bin/sandbox-exec')) {
       const local = '(allow network-bind (local ip "localhost:*"))(allow network-inbound (local ip "localhost:*"))(allow network-outbound (remote ip "localhost:*"))'
       const profile = '(version 1)(allow default)(deny network*)' + (loopback ? local : '') + '(deny file-write*)(allow file-write* (literal "/dev/null") (subpath ' + JSON.stringify(dir) + '))'
-      sandbox = '/usr/bin/sandbox-exec -p ' + quote(profile)
+      sandbox = '/usr/bin/sandbox-exec -p ' + quote(profile+reads)
     } else if (process.platform === 'linux') {
       sandbox = '/usr/bin/bwrap --die-with-parent --unshare-net --ro-bind / / --dev /dev --proc /proc --bind ' + quote(dir) + ' ' + quote(dir)
     } else throw new Error('No supported read-only test sandbox. Report BLOCKED.')
@@ -275,7 +276,7 @@ export async function runCheck(tools: Registry, exec: Execution, cwd: string, ta
     const command = sandbox + ' ' + inner
     const before = await projectFingerprint(cwd, task.auditLog, task.writeScopes)
     const started = Date.now()
-    const batch = await withSeatbelt(provider, { command, inner, scratch: dir, loopback }, () => calls.run({ agent: exec.agent, command }, () => tools.execute({ agent: exec.agent, signal: exec.signal,
+    const batch = await withSeatbelt(provider, { command, inner, scratch: dir, loopback, reads }, () => calls.run({ agent: exec.agent, command }, () => tools.execute({ agent: exec.agent, signal: exec.signal,
       calls: [{ type: 'tool-call', name: 'bash', id: exec.callId + '-test', arguments: JSON.stringify({
         command, description: 'Run isolated project ' + suite + ' tests', timeoutMs: 120000,
       }) }] })))

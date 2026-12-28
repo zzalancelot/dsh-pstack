@@ -8,6 +8,7 @@ interface CheckScope {
   command: string
   inner: string
   scratch?: string
+  reads?:string
   loopback: boolean
 }
 const active = new AsyncLocalStorage<CheckScope>()
@@ -28,7 +29,17 @@ export function composeSeatbelt(argv: string[], scope: CheckScope) {
   // Never grant scratch access when the host is read-only.
   const writes = '(deny file-write* (require-not (require-any ' + exceptions + ')))'
   const local = '(allow network-bind (local ip "localhost:*"))(allow network-inbound (local ip "localhost:*"))(allow network-outbound (remote ip "localhost:*"))'
-  return [binary, flag, profile + ' ' + writes + '(deny network*)' + (scope.loopback ? local : ''), separator, shell, option, scope.inner]
+  return [binary, flag, profile + ' ' + writes + (scope.reads??'') + '(deny network*)' + (scope.loopback ? local : ''), separator, shell, option, scope.inner]
+}
+
+// Optional experiment boundary. Deny reads from sibling runs, the evaluator,
+// other task worktrees and private control state in both Seatbelt paths.
+export function trialReads(cwd:string,parent=process.env.PSTACK_TRIAL_PARENT){
+  if(!parent)return ''
+  if(!parent.startsWith('/')||!cwd.startsWith(parent+'/'))throw Error('Unrecognized trial directory')
+  const path=(p:string)=>'(subpath '+JSON.stringify(p)+')'
+  return '(deny file-read-data (require-all '+path(parent)+' (require-not '+path(cwd)+')) '+
+    path(cwd+'/.pstack')+' '+path(cwd+'/.git')+')'
 }
 
 // Scope the adapter to the native tool call. Concurrent checks share a

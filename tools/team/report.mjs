@@ -7,6 +7,29 @@ import {pathToFileURL} from 'node:url'
 const count=(rows,key)=>Object.fromEntries([...new Set(rows.map(key))].map(k=>[k,rows.filter(r=>key(r)===k).length]))
 const p90=values=>values.filter(Number.isFinite).sort((a,b)=>a-b)[Math.ceil(values.filter(Number.isFinite).length*.9)-1]??null
 const diff=(a,b)=>Number.isFinite(a)&&Number.isFinite(b)&&b>=a?b-a:null
+// Count a recovery only for the same goal revision with a later verified
+// publication. Local repair reports and assignments are not recoveries.
+export function productStats(saved){
+  const key=x=>x.goal+'/'+x.revision
+  const latest=[...new Map(saved.filter(x=>x.goal).map(x=>[key(x),x])).values()]
+  const attempts=[...new Map(saved.filter(x=>x.issued).map(x=>[x.issued,x])).values()]
+  const tasks=[...new Map(saved.map(x=>[x.task,x])).values()]
+  const verified=new Set(saved.filter(x=>x.state==='verified').map(key))
+  const invalidated=[...verified].filter(k=>!latest.some(x=>key(x)===k&&x.state==='verified'))
+  const published=new Set(saved.filter(x=>x.integrated&&x.contract==='passed').map(key))
+  const repaired=new Set(tasks.filter(x=>x.repairReview).map(key))
+  const recovered=latest.filter(x=>repaired.has(key(x))&&published.has(key(x))&&x.state==='verified')
+  const prior=attempts.flatMap(x=>x.regression??[])
+  const failed=prior.filter(x=>x===false).length
+  return {generated:latest.reduce((n,x)=>n+(x.generated??0),0),locked:latest.reduce((n,x)=>n+(x.locked??0),0),
+    authors:tasks.filter(x=>x.qa==='author').length,red:tasks.filter(x=>x.red).length,
+    attempts:attempts.length,failed:attempts.filter(x=>x.proof==='failed').length,
+    blocked:attempts.filter(x=>x.proof==='blocked').length,
+    priorChecks:prior.length,priorFailures:failed,observedFailureRate:prior.length?failed/prior.length:null,
+    verified:verified.size,invalidated:invalidated.length,repairRevisions:repaired.size,recovered:recovered.length,
+    recoveryRate:repaired.size?recovered.length/repaired.size:null}
+}
+
 export function analyze(path){
   const file=n=>join(path,n)
   const json=n=>JSON.parse(readFileSync(file(n),'utf8'))
@@ -69,7 +92,10 @@ export function analyze(path){
     !archive.unknown && archive.tokens===tokens && final?.valid===true
   const capacity=events.filter(e=>e.kind==='capacity')
   const reused=starts.filter(t=>t.session && t.member && starts.some(x=>x.member===t.member && x.session===t.session && x.start<t.start))
-  return {path,
+  const questionCards=(data.goals??[]).flatMap(g=>g.approvals).filter(a=>a.kind==='question'&&inside(a))
+  return {path,product:productStats(saved),
+    intervention:{upgrades:events.filter(e=>e.kind==='upgrade').length,questions:questionCards.length,
+      answered:questionCards.filter(a=>a.actor==='user'&&a.status==='answered'&&a.resolvedAt<origin+3600000).length},
     business:final?throughput(final.marks,3600,complete?tokens:null):null,
     response:final?.timing, archive, usageDelta:archive?archive.tokens-tokens:null,
     isolation:{denied:events.filter(e=>e.kind==='scopeDenied').length,externalPathCalls:events.filter(e=>e.kind==='tool'&&e.outside===true).length,
