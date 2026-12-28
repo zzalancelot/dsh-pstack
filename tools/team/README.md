@@ -27,6 +27,12 @@ F 为默认 Full，T 启用常驻调度，S 另要求可写任务申请 Standard
 
 backlog 按任务状态变更积分排队和阻塞时长。blockedTaskMs 累计任务毫秒，wallByReason 按原因取时间区间并集，wallMs 为全部等待的并集。旧观测缺少具体归因时列为 unknown。M10 E+ 曾记录的约 125 分钟混合了依赖与工程资源等待，并行等待有重叠，无法视为可节省的墙钟时间。recovery.autoQueued 要求同一成员上单结束前下单已排队且切换期间没有父输入；sameSession 包括没有预先排队的延续。archive 折叠原生消息、尝试与流式用量，标记未闭合轮和缺失样本。路径诊断只覆盖可解析工具参数，不能证明操作系统隔离。缺口不由脚本自动签核。
 
+## Linux 可选 ContextFS 实验
+
+参考 [上游分支集成测试](https://github.com/thustorage/ContextFS/blob/5daff08f620cfcd04384e16f5fe34829a874bba9/tests/system/test_cas_multi_branch_merge.sh)。在独立 Linux 环境准备 agentvfs、agentvfs-ctl、FUSE3、Node、bash 和可写的 cgroup v2 委派目录。设置 TEAM_CGROUP 指向该目录。先运行 `node tools/team/contextfs.mjs`，缺少条件返回 77。条件齐备后使用 `node tools/team/contextfs.mjs --run`。脚本只在临时源树挂载，验证两个进程读到各自的同名文件，执行检查点、回滚、分支合并和卸载。清理失败会报错。不会自动提权或安装依赖。
+
+仅为独立进程的后端适配实验。DSH 多个会话可能共享进程和 cgroup，在确认会话执行器隔离之前不能用此路由代替独立工作区。没有把 ContextFS 设成运行依赖。
+
 ## 四组串行对照
 
 对照使用同一构建。TEAM_PROFILE 选择无明文凭据的临时配置，TEAM_LIVE=1017 仅在明确获得本轮付费及逐任务自动答复授权后设置。每组都运行原版控制器整整一小时。F 关闭常驻，S 保留固定身份 Standard，E 启用弹性，Eplus 增加预算。前三者的工程成员、模型步骤、写入、检查上限分别为 4、4、3、2，Eplus 为 8、8、6、4。宿主 taskConcurrency 另有较小限制时将影响结果。version.json 记录代码、工具和评分文件指纹。不要复用 NAME。
