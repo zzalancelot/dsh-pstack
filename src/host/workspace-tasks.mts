@@ -244,9 +244,9 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
       }
       reconcileOptions(tree,t)
     }
+    recordDeliveries(data)
     syncMembers(data)
     for (const t of data.tasks) trackWait(data,t)
-    recordDeliveries(data)
     data.tasks.forEach(captureTransition)
     const before = seenReleased.get(canonical) ?? releasedIds(data.tasks)
     await persist(tree)

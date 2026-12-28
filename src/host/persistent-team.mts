@@ -167,8 +167,10 @@ export function syncMembers(data: Workspace) {
       }
       if (task.sessionId) task.generation = member.generation
     }
-    const last = assigned.findLast(t => t.status === 'completed' && t.report?.verdict === 'PASS' &&
+    const last = assigned.filter(t => !t.retriedBy && t.status === 'completed' && t.report?.verdict === 'PASS' &&
       data.goals?.some(g => g.id === t.goalId && g.revision === t.revision && g.status === 'verified' && g.productVerdict === 'PASS'))
+      .sort((a,b)=>(a.deliveries?.findLast(d=>d.state==='verified')?.at??a.updatedAt??0)-
+        (b.deliveries?.findLast(d=>d.state==='verified')?.at??b.updatedAt??0)).at(-1)
     if (last) member.lastVerified = last.id
     else delete member.lastVerified
   }

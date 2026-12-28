@@ -85,6 +85,27 @@ function activeOwner(tree: Tree, sessionId: string) {
   return owners.length === 1 ? owners[0] : undefined
 }
 
+function compatibleSpace(previous:Task,next:Task){
+  return previous.space?.id===next.space?.id && previous.space?.cwd===next.space?.cwd &&
+    previous.space?.root===next.space?.root
+}
+
+// A member may change session and workspace. Transfer only a validated technique,
+// never a former prompt, tool result, approval, file name or session identifier.
+export function memberExperience(tree:Tree,task:Task,goal:Goal){
+  const member=tree.data.team?.members.find(m=>m.id===task.memberId)
+  const prior=tree.data.tasks.find(t=>t.id===member?.lastVerified)
+  if(!prior||prior.memberId!==task.memberId||prior.status!=='completed'||prior.retriedBy||
+    prior.report?.verdict!=='PASS'||prior.mode!==task.mode||prior.role!==task.role)return
+  const source=tree.data.goals?.find(g=>g.id===prior.goalId)
+  if(!source||!goal.teamId||source.teamId!==goal.teamId||source.revision!==prior.revision||
+    source.status!=='verified'||source.productVerdict!=='PASS')return
+  const local=source.decisions?.findLast(d=>d.kind==='localOrder'&&d.source==='worker'&&d.sourceId===prior.id&&
+    d.scope===prior.id&&d.revision===source.revision&&!d.invalidatedAt)
+  const technique=local&&['tests-first','implementation-first'].includes(local.answer)?local.answer:undefined
+  return {technique,passedChecks:prior.checks?.filter(c=>c.passed).length??0}
+}
+
 export function planContinuation(tree: Tree, task: Task): Continuation | undefined {
   const goal = tree.data.goals?.find(g => g.id === task.goalId)
   if (task.memberId && !task.reuseTaskId) {
@@ -92,7 +113,7 @@ export function planContinuation(tree: Tree, task: Task): Continuation | undefin
     const sessionId = member?.sessionId
     if (task.freshSession || !sessionId || sessionId === tree.session.id || !SAFE_ID.test(sessionId) || tree.archivedSessions.has(sessionId)) return
     const previous = activeOwner(tree, sessionId)
-    if (previous?.memberId !== task.memberId || previous.generation !== member.generation ||
+    if (previous?.memberId !== task.memberId || !previous || !compatibleSpace(previous,task) || previous.generation !== member.generation ||
         previous.status !== 'completed' || previous.report?.verdict !== 'PASS' || previous.mode !== task.mode ||
         previous.role !== task.role || previous.parentReadOnly !== task.parentReadOnly ||
         previous.permissionMode !== task.permissionMode || previous.shellApproved !== undefined ||
@@ -108,11 +129,15 @@ export function planContinuation(tree: Tree, task: Task): Continuation | undefin
     const previous = tree.data.tasks.find(t => t.id === task.reuseTaskId)
     const sessionId = previous?.sessionId
     if (!prior?.parallel || prior.status === 'cancelled' || !goal?.parallel || !task.parallelId ||
-        previous?.goalId !== prior.id || previous.revision !== prior.revision || previous.retriedBy ||
+        previous?.goalId !== prior.id || !compatibleSpace(previous,task) || previous.revision !== prior.revision || previous.retriedBy ||
         previous.memberId !== task.memberId || previous.parallelId !== task.parallelId || previous.role !== 'worker' || previous.status !== 'completed' ||
         previous.report?.verdict !== 'PASS' || !sessionId || !SAFE_ID.test(sessionId) || sessionId === tree.session.id ||
         tree.archivedSessions.has(sessionId) || activeOwner(tree, sessionId) !== previous)
       throw new Error('Unavailable or mismatched worker identity')
+    if(goal.teamId && (previous.mode!==task.mode||previous.shellApproved!==undefined||
+      previous.permissionMode!==task.permissionMode||previous.parentReadOnly!==task.parentReadOnly||
+      JSON.stringify(workerPolicy(prior,previous))!==JSON.stringify(workerPolicy(goal,task))))
+      throw new Error('Incompatible worker authority')
     return { kind: 'member', sessionId, previous }
   }
   if (!task.continueFrom) return followUp(tree, task, goal)

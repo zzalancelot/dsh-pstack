@@ -5,7 +5,7 @@ import { analystProtocol } from './analysis-handoff.mjs'
 import type { Goal, Task, Tree } from './workspace-domain.mjs'
 import { current, lookup, reportOnly, workerPolicy, allowsInventory } from './workspace-policy.mjs'
 import { numbered } from './report-coverage.mjs'
-import { resumedFrom } from './worker-continuity.mjs'
+import { memberExperience, resumedFrom } from './worker-continuity.mjs'
 import { asksOneQuestion } from './workspace-answer.mjs'
 import { find } from './workspace-batches.mjs'
 import { suiteNames, customSuites } from './workspace-checks.mjs'
@@ -201,8 +201,6 @@ export function goalBrief(tree: Tree, task: Task, environment?: {protocol?: stri
   if (task.deliveryRecovery) info.recovery = task.deliveryRecovery
   if (task.continuation) info.continuation = 'Resume now. Re-read inputs. This supersedes the original stop: ' + task.continuation
   if (task.memberId) {
-    const member = tree.data.team?.members.find(m => m.id === task.memberId)
-    const anchor = tree.data.tasks.find(t => t.id === member?.lastVerified)
     if(tree.data.team?.speculation && task.space && task.outputFile?.match(/[.](?:txt|md)$/i))
       info.optionalAlternatives='For a user question only, alternatives may propose literal {choice,find,replace} on your existing authorized text output. No external actions.'
     if(task.proposal?.status==='confirmed'&&task.resumePoint?.consumed)info.confirmedText={path:task.proposal.path,...task.proposal.selected,rule:'Re-read input and use the normal authorized edit and test flow. A suggestion gives no permission.'}
@@ -211,8 +209,7 @@ export function goalBrief(tree: Tree, task: Task, environment?: {protocol?: stri
     if (task.resumePoint?.consumed) Object.assign(info,{ resumedFiles:task.resumePoint.files, resumeRule:'Re-read prior edits, never repeat side effects, run fresh checks.' })
     if (task.inputs) info.verifiedInputs = task.inputs
     info.owner = { id: task.memberId, generation: task.generation,
-      handoff: anchor && { task: anchor.id, revision: anchor.revision, output: anchor.outputVersion,
-        checks: anchor.checks?.filter(c => c.passed).map(c => c.id) },
+      handoff: memberExperience(tree,task,goal),
       rule: 'New assignment. Re-read current inputs. Previous grants and approvals do not apply.' }
   }
   if (task.parallelId) {
@@ -222,7 +219,7 @@ export function goalBrief(tree: Tree, task: Task, environment?: {protocol?: stri
       info.aggregation = 'Identify the immediate inputs at the requested stage. Compare local subtotals with the global recomputation, not just raw records. Check version identity and cross-input duplicates. Verify source path and version together. Reject stale or conflicting inputs before opening published files for writing. Validate the full result in memory. Read an existing target first. Use a single native write for the entire file. Never publish placeholders or append incrementally. Do not claim multi-file atomicity.'
     }
     // Pass only historical digest claims, never raw worker text or session data.
-    if (/指纹|哈希|摘要值|sha-?256|fingerprint|checksum|hash/i.test(task.prompt)) {
+    if (!goal.teamId && /指纹|哈希|摘要值|sha-?256|fingerprint|checksum|hash/i.test(task.prompt)) {
       const claims = tree.data.tasks.flatMap(source => {
         if (!source.parallelId || source.goalId === goal.id || source.status !== 'completed' ||
             source.role !== 'worker' || source.report?.verdict !== 'PASS' ||
