@@ -18,6 +18,7 @@ export interface Condition {
   state:'draft'|'ready'|'manual'|'missing'|'unavailable'
 }
 export interface Contract {
+  delivery?:{constraints:string[],limits:Partial<import('./settings.mjs').StageLimits>,repairs:number}
   revision:number
   items:Condition[]
   status:'pending'|'blocked'|'passed'|'invalidated'
@@ -40,6 +41,13 @@ export function declareBusiness(cwd:string,goal:Goal,tasks:Task[],input:unknown,
       dependencies:[...owner.plannedDependencies??[],...owner.inputs?.map(i=>i.taskId)??[]]}
     items.push(item)
     if(row.manual===true){item.state='manual';continue}
+    const matches=goal.verification?.rules.filter(r=>r.criterion===item.criterion)??[]
+    if(row.file===undefined&&matches.length===1){
+      item.file=matches[0]!.file
+      item.hash=matches[0]!.hash
+      item.state='ready'
+      continue
+    }
     if(generate&&row.file===undefined&&!owner.parentReadOnly){
       item.generated=true
       if(goal.deliveryPolicy?.mode==='owner'){
@@ -201,6 +209,7 @@ function policy(tree:Tree,goal:Goal,t:Task){
   if(!b||b.revision!==goal.revision||t.revision!==goal.revision||t.goalId!==goal.id||!t.space||
     goal.status==='cancelled'||b.status==='invalidated'||!b.items.length||!t.businessBase||
     t.businessBase!==baseVersion(tree.cwd))throw Error('Stale business baseline or missing criteria')
+  if(b.delivery&&JSON.stringify(b.delivery.constraints)!==JSON.stringify(goal.constraints))throw Error('Stale delivery constraints')
   const items=requirements(tree,goal)
   if(goal.verification){
     const owner=items.find(c=>c.goal===goal.id)
@@ -219,7 +228,7 @@ function policy(tree:Tree,goal:Goal,t:Task){
       if(!body||digest(body)!==c.hash)throw Error('Business check changed')
     }
   }
-  return {items,key:digest(Buffer.from(JSON.stringify(items)))}
+  return {items,key:digest(Buffer.from(JSON.stringify(b.delivery?[items,b.delivery,goal.verification?.hash]:items)))}
 }
 
 export async function regress(tree:Tree,goal:Goal,t:Task,attempt:string,run:(file:string)=>Promise<Check>):Promise<BusinessEvidence>{
@@ -229,8 +238,10 @@ export async function regress(tree:Tree,goal:Goal,t:Task,attempt:string,run:(fil
     const plan=policy(tree,goal,t)
     proof.policy=plan.key
     proof.selection=plan.items.filter(c=>c.id.startsWith('map:')).map(c=>c.criterion)
+    const evidence=new Map<string,Check>()
     for(const c of plan.items){
-      const result=await run(c.file!)
+      const result=evidence.get(c.file!)??await run(c.file!)
+      evidence.set(c.file!,result)
       if(!result.terminal||!result.outputHash||!result.commandHash||result.fingerprint!==proof.candidate||
         result.exitCode===undefined||!result.at||!result.output.trim())throw Error('Missing terminal business evidence')
       const count=(key:string)=>Number(result.output.match(new RegExp('^# '+key+' ([0-9]+)$','m'))?.[1])

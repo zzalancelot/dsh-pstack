@@ -6477,6 +6477,9 @@ test('Business gates owner keeps three criteria in one Standard assignment acros
     assert.equal(g.deliveryPolicy.mode, 'owner');
     assert.equal(g.tasks.length, 1);
     assert.equal(g.business.items.length, 3);
+    assert.deepEqual(g.business.delivery.constraints, g.constraints);
+    assert.equal(g.business.delivery.repairs, 2);
+    assert.ok(Number.isInteger(g.business.delivery.limits.failures));
     assert.ok(g.business.items.every((x) => x.author === g.tasks[0].id && !x.reviewer));
     assert.equal(g.approvals[0].kind, 'upgrade');
     await f.control(g.id, { action: 'decide', approvalId: g.approvals[0].id, answer: 'approve' }, 'user');

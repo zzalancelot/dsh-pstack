@@ -621,7 +621,7 @@ function businessRepair(tree:Tree,goal:Goal,review:GoalTask,group:GoalTask[],ava
   }
   try { validateBusiness(tree,goal,review) }
   catch(error){return stop(errorMessage(error))}
-  if(goal.repairs>=2)return stop('Repair budget exhausted')
+  if(goal.repairs>=(contract.delivery?.repairs??2))return stop('Repair budget exhausted')
   if(review.stopReason||limit&&(review.priorRounds??0)+(review.stageUsage?.rounds??0)>=limit)
     return stop('Review budget exhausted')
   if(goal.approvals.some(a=>a.revision===goal.revision&&a.status==='rejected'))return stop('Approval rejected')

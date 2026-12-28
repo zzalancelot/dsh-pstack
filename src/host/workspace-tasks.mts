@@ -956,22 +956,28 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
       const selected = payload.modelSelection ?? payload.agent.model?.current?.()
       if (task && selected?.provider && selected.model) task.model = selected.provider + '/' + selected.model
       let correction: string | undefined
-      if (tree && task && settings.stageLimits && RUNNING.has(task.status)) {
+      const policy=tree?.data.goals?.find(g=>g.id===task?.goalId&&g.revision===task?.revision)?.business?.delivery
+      const limits={...settings.stageLimits}
+      if(policy)for(const key of Object.keys(policy.limits) as (keyof typeof limits)[]){
+        const n=policy.limits[key]
+        if(n&&(!limits[key]||n<limits[key]!))limits[key]=n
+      }
+      if (tree && task && (settings.stageLimits||policy) && RUNNING.has(task.status)) {
         const usage = stageUsage(taskEvents(payload.agent.session, task))
         task.stageUsage = usage
         correction = usage.recovery
-        const cap = settings.stageLimits.modelCalls
+        const cap = limits.modelCalls
         if (task.role === 'worker' && cap && !task.report && !task.routing) {
           const left = cap - usage.models
           if (left > 0 && left <= 5) correction ??=
             'Model calls left including this one: ' + left + '. Finish the authorized work and tests now. Submit pstack_work report before the limit, with honest gaps if blocked.'
         }
-        const reason = task.finalAttempt?.reason ?? stopReason(usage, task, settings.stageLimits)
+        const reason = task.finalAttempt?.reason ?? stopReason(usage, task, limits)
         // One bounded delivery step on repeated tool failures only. Hard ceilings,
         // cancellations, approval holds and explicit stop requests always win.
         if (reason && !task.stopReason && !task.finalAttempt && !task.report && !task.park && !task.paused &&
             task.mode === 'lite' && task.role === 'worker' && task.taskType === 'research' &&
-            !stopReason({ ...usage, failures: {} }, task, settings.stageLimits)) {
+            !stopReason({ ...usage, failures: {} }, task, limits)) {
           const index = evidenceIndex(payload.agent.session, task)
           if (index.length || task.checks?.some(c => c.passed)) {
             await locked(job.coordinatorSessionId, async () => {
@@ -1023,7 +1029,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
           source: { kind: 'pstack-audit', form: 'notice', summary: '工具调用修正' },
           content: [{ type: 'text', text: correction }] }]
       }
-      const limit = settings.stageLimits?.acceptanceRounds ?? 20
+      const limit = limits.acceptanceRounds ?? 20
       if (decision.kind === 'enter' && task?.role === 'acceptance' && limit) {
         const remaining = limit - (task.priorRounds ?? 0) - (task.stageUsage?.rounds ?? 0)
         if (remaining <= 4 || remaining === 8) return { ...decision, messages: [...decision.messages, {

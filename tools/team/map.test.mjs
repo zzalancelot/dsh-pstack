@@ -3,6 +3,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {git,gitProvider} from '../../lib/team-workspace.mjs'
 import {pinMap,mapped} from '../../lib/verification-map.mjs'
+import {declareBusiness} from '../../lib/team-business.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
@@ -16,6 +17,11 @@ test('map pins clean tracked rules and refuses candidate or command changes',t=>
  save();writeFileSync(join(root,file),'test')
  git(root,'add','.');git(root,'commit','-qm','test')
  const map=pinMap(root),space=gitProvider.create(root)
+ const goal={id:'g',teamId:'t',isolated:true,revision:1,verification:map,deliveryPolicy:{mode:'owner',version:2}}
+ const jobs=[{parallelId:'A',goalId:'g',revision:1,id:'a'}]
+ const result=declareBusiness(root,goal,jobs,['x','y'].map(id=>({id,owner:'A',criterion:id})),true)
+ assert.deepEqual(result.items.map(c=>c.state),['ready','draft'])
+ assert.equal(result.items[0].file,file)
  writeFileSync(join(space.cwd,file),'changed')
  assert.throws(()=>mapped(root,{space},map),/changed/)
  rule.command='bad';save()
