@@ -1,3 +1,20 @@
+// Controller time is sampled before it drains the observations file. Hold
+// work records for two pump cycles, preserving their original measurement.
+// A delayed record beyond the trial window remains unscored.
+export function delayWork(emit,clock=Date.now){
+  const waiting=[]
+  return {
+    send(row){
+      if(row.type==='work'||row.type==='rework')waiting.push({row,ready:clock()+250})
+      else emit(row)
+    },
+    flush(){
+      const now=clock()
+      while(waiting.length&&waiting[0].ready<=now)emit(waiting.shift().row)
+    }
+  }
+}
+
 // Only audited host events count. Time zero is the controller's start marker.
 export function telemetry(inputs, origin, emit) {
   const refs=new Map(), done=new Set(), last=new Map()

@@ -1,5 +1,5 @@
 // relay.mjs NAME node /absolute/path/to/host.mjs
-import {telemetry} from './telemetry.mjs'
+import {delayWork,telemetry} from './telemetry.mjs'
 import fs from 'node:fs'
 import {spawn} from 'node:child_process'
 import {createInterface} from 'node:readline'
@@ -34,10 +34,13 @@ fs.writeFileSync(file('experiment'),process.env.TEAM_ARM)
 fs.writeFileSync(file('events'),'')
 const inputs=new Map()
 let child,closing=false,offset=0,origin,consume
+const emit=e=>process.stdout.write(JSON.stringify(e)+'\n')
+const delayed=delayWork(emit)
 const pump=()=>{
   if(!child || !fs.existsSync('../started')) return
   origin??=Date.parse(fs.readFileSync('../started','utf8'))
-  consume??=telemetry(inputs,origin,e=>process.stdout.write(JSON.stringify(e)+'\n'))
+  delayed.flush()
+  consume??=telemetry(inputs,origin,trial?delayed.send:emit)
   const fd=fs.openSync(file('events'),'r')
   const chunk=Buffer.alloc(262144)
   const n=fs.readSync(fd,chunk,0,chunk.length,offset)

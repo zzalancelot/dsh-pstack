@@ -3,11 +3,22 @@ import assert from 'node:assert/strict'
 import {mkdirSync,mkdtempSync,writeFileSync,rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {telemetry} from './telemetry.mjs'
+import {delayWork,telemetry} from './telemetry.mjs'
 import {throughput,flow} from './metrics.mjs'
 import {archivedPaths} from './ledger.mjs'
 import {analyze,productStats} from './report.mjs'
 import {apply,outsideProject} from './observer.mjs'
+test('trial dispatch delays work observations without changing their time or delaying replies',()=>{
+  let now=0
+  const rows=[],q=delayWork(r=>rows.push(r),()=>now)
+  const e={type:'work',start:1,stop:2}
+  q.send(e)
+  q.send({type:'decision'})
+  now=249;q.flush()
+  assert.deepEqual(rows,[{type:'decision'}])
+  now=250;q.flush();q.flush()
+  assert.deepEqual(rows,[{type:'decision'},e])
+})
 test('product recovery excludes retries, stale revisions and revoked verification',()=>{
   const attempt={task:'r',goal:'g',revision:1,issued:'id',proof:'failed',regression:[false,true]}
   const fix={task:'f',goal:'g',revision:1,repairReview:'r'}

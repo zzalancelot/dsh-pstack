@@ -53,6 +53,23 @@ node tools/team/stress.mjs "$PRIVATE_NEW_DIRECTORY"
 
 用 `node tools/team/lineage.mjs "$GIT_RUN" "$SHARED_RUN"` 读取本机可信运行目录。仅分析已保存的八轮评分、快照、交付事件与任务状态，不执行候选工程。按 session、task、revision 连接 PASS 与交付，重复或缺失则报错。主文件摘要包含文件模式，快照重写模式可能产生不匹配。交付时点和目标终态不同，表中未发布、后续覆盖和调研结果均应单列。输出含项目路径等信息，请保存在私有目录。
 
+## Standard 三组对照
+
+需取得新的逐轮费用和审批授权。仅在 macOS 本仓库独立私有 V5 副本使用，沿用上文 TEAM_PROFILE、TEAM_LIVE 和全新 PREFIX。
+
+```sh
+for trial in S G CI; do
+  TEAM_ORDER='S G CI' TEAM_TRIAL="$trial" node tools/team/run.mjs "$V5_COPY" S "$PREFIX-$trial" || exit 1
+done
+node tools/team/report.mjs "$V5_COPY"/runs/"$PREFIX"-{S,G,CI}
+```
+
+三组固定预算，宿主统一 Standard。S 为共享，G 为独立 Git，CI 为独立 Git 加业务回归及独立测试生成。单轮顺序实验不能排除时间漂移。用 version.json 交叉核对源码、CLI、运行参数和评分器版本。实验 Seatbelt 策略限制检查进程读取同一开发父目录下的其他工程、控制器和私有状态。路径档案仍需人工核验。
+
+product.priorFailures / priorChecks 表示实际执行过的历史标准中观察到的失败占比。没有完整真实缺陷清单时无法估计检出召回率。recoveryRate 只统计同一修订自动派修后实际发布且仍通过的比例。没有样本时保留 null。intervention 区分升级卡、业务提问及用户回答。失效按已验证目标修订和原评分同名检查从通过变失败分别统计。成本只在审计有效且用量核对完整时作为正式结果。不要以后台事件总量或失败占比代替业务得分。
+
+可用 `node tools/team/trial-audit.mjs "$V5_COPY" "$PREFIX"` 对可信的本地原始八轮快照调用现有 probe 并复核已有结果。诊断值与正式分数分列，缺少正式报告不会补写分数。后续试验发送 work 前缓存 250 ms 以降低控制器批量读取时的时钟竞争。保留真实起止，窗口外迟到的记录不会计分。
+
 ## 固定预算工作区对照
 
 须另行取得本轮模型用量及逐单升级许可。仅在隔离副本使用独立配置和下列命令，沿用上文 TEAM_PROFILE、TEAM_LIVE、V5_COPY 与全新 PREFIX。请为小样指定不存在的私有目录。小样区分恢复原目录与两单最终通过。
