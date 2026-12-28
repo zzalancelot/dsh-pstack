@@ -107,6 +107,7 @@ export interface WorkspaceSettings {
   verificationModel?: string
   verificationCli?: string
   aliases?: readonly string[]
+  teamBusiness?: boolean
   teamSpeculation?: number
   teamWorkspace?: string
   teamGovernance?: boolean
@@ -125,6 +126,7 @@ export interface WorkspaceSettings {
 }
 export interface TaskInput {
   finish?: boolean
+  business?: unknown
   tasks?: unknown
   followUpOf?: string
   taskId?: string

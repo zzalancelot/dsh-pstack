@@ -727,6 +727,7 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
             throw new Error('Integration evidence changed')
           const approved=group.filter(t=>t.role!=='acceptance'&&t.status==='completed').flatMap(t=>t.writeScopes)
           if(gitProvider.diff(last.space).some(p=>!approved.some(s=>s===p||p.startsWith(s+'/'))))throw new Error('Unapproved integration path')
+          if(goal.business)throw Error('Business gate: '+(goal.business.reason??'missing verification'))
           const paths=integrate(tree,last)
           const files:[string,string][]=[]
           if(paths.length)await projectFingerprint(tree.cwd,undefined,paths,files)
@@ -807,7 +808,8 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
       }
     }
     // Existing saved workflows retain their original model review.
-    if (goal.requestedLevel || goal.acceptanceLevel === 'L0') {
+    if (goal.business) goal.acceptanceLevel = goal.requestedLevel==='L3'?'L3':'L2'
+    else if (goal.requestedLevel || goal.acceptanceLevel === 'L0') {
       goal.acceptanceLevel = selectLevel(goal, group)
       if (goal.acceptanceLevel === 'L1') {
         let proof

@@ -1,3 +1,4 @@
+import { invalidateBusiness } from './team-business.mjs'
 import { reconcileOptions } from './team-speculation.mjs'
 import { taskCwd, checkpointTask } from './team-workspace.mjs'
 import { createBudget } from './team-budget.mjs'
@@ -244,6 +245,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
       }
       reconcileOptions(tree,t)
     }
+    for(const goal of data.goals??[])invalidateBusiness(goal)
     recordDeliveries(data)
     syncMembers(data)
     for (const t of data.tasks) trackWait(data,t)
@@ -796,6 +798,8 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
         return value },
     }, agent => isAgent(agent) && visible(agent, true, full.preview(agent.session)) && full.phaseAllows(agent.session, suffix))
     register('parallel', 'One batch in submission order. Use id and the exact user clause for each job. Host supplies original context. Do not invent directories or extra requirements. Omit title and criteria unless needed. Host handles clocks, queues and evidence. Never delegate host bookkeeping.', {
+      ...(settings.teamBusiness?{business:{type:'array',maxItems:16,items:{type:'object',additionalProperties:false,
+        required:['id','owner','criterion'],properties:{id:string,owner:string,criterion:string,file:string,manual:{type:'boolean'}}}}}:{}),
       tasks: { type: 'array', minItems: 1, items: { type: 'object', additionalProperties: false,
         properties: { id: string, title: string, prompt: string, criteria: { type: 'array', minItems: 1, items: string },
           outputFile: { ...string, description: 'Primary relative file this job must produce or modify, including documents.' },
@@ -812,7 +816,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
           afterCheckpoint: { ...string, description: 'Queue a competing writer after this earlier holder saves. Include outputFile. Do not add the holder to dependencies.' },
           readOnly: { type: 'boolean', description: 'No file output at all.' } },
         required: ['id', 'prompt'] } },
-    }, ['tasks'], (agent, args, id) => full.dispatch(agent, undefined, id, undefined, { tasks: args.tasks }))
+    }, ['tasks'], (agent, args, id) => full.dispatch(agent, undefined, id, undefined, { tasks: args.tasks, business:args.business }))
     register('create', 'Forward the user message unchanged. Reuse the worker for related requests. Call once and end at the receipt.', {
       followUpOf: { ...string, description: 'Same background: "last" for the preceding request, or an earlier Goal ID (G-1 etc.). Omit for independent work.' },
     }, [], (agent, args, id) => full.dispatch(agent, undefined, id, args.followUpOf))

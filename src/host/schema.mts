@@ -72,6 +72,7 @@ export const Config = schema === undefined
       .description('退出模式时触发原生压缩的历史 Token 门槛，不计系统提示。默认 8000；短对话不付摘要成本。'),
     humanConfirmation: schema.boolean().default(DEFAULTS.humanConfirmation).description('讨论结果由用户二次确认；在各方案底部显示选择按钮。'),
     workerPermissions: schema.union(['strict','inherit','ask'].map(v => schema.const(v))).default(DEFAULTS.workerPermissions).description('Full 子会话权限策略'),
+    teamBusiness: schema.boolean().default(false).description('Git 常驻团队强制业务回归'),
     teamSpeculation: schema.number().min(0).max(2).default(0).description('独立工作区可逆文本候选总数，0 关闭'),
     teamWorkspace: schema.union([schema.const('shared'), schema.const('git')]).default('shared').description('常驻团队工作目录，git 为实验性独立工作区'),
     teamGovernance: schema.boolean().default(false).description('限制 Full 子会话模型步骤、写入与检查并发'),

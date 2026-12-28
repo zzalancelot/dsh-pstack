@@ -246,6 +246,7 @@ export interface TeamDecision {
   kind:'question'|'localOrder', question:string, choices:string[], answer:string, invalidatedAt?:number
 }
 export interface Goal {
+  business?: import('./team-business.mjs').Contract
   decisions?: TeamDecision[]
   requestId?: string
   teamId?: string

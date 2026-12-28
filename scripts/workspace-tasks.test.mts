@@ -21,7 +21,7 @@ import { normalizeConfig } from '../lib/settings.mjs'
 
 interface QuestionReply { answers: { id: string; selected: string[] }[] }
 interface WorkerTask extends Fixture { sessionId: string; id: string }
-interface FixtureOptions { isolated?:boolean; elastic?: boolean; maxWorkers?: number; team?: string; fail?: string; concurrency?: number; deferServices?: string[] }
+interface FixtureOptions { business?:boolean; isolated?:boolean; elastic?: boolean; maxWorkers?: number; team?: string; fail?: string; concurrency?: number; deferServices?: string[] }
 type BaseFixture = Awaited<ReturnType<typeof fixture>>
 type WorkspaceFixture = Omit<BaseFixture, 'start'>
 type FullFixture = Awaited<ReturnType<typeof fullFixture>>
@@ -78,7 +78,7 @@ async function fixture(t: TestContext, options: FixtureOptions = {}) {
   const hooks = new Map()
   const ctx: Fixture = { get: (name: string) => services[name], effect(setup: () => Cleanup) { disposers.push(setup()) }, on: (key: string, fn: Hook) => hooks.set(key, fn), hooks }
   const runtime: Fixture = { enabled: true, isActive: (session: Fixture) => session.active, execution: () => ({ participants: [] }) }
-  const settings = normalizeConfig({ teamWorkspace:options.isolated?'git':'shared', teamElastic:options.elastic, teamMaxWorkers:options.maxWorkers, persistentTeam: options.team, taskConcurrency: options.concurrency ?? 2 })
+  const settings = normalizeConfig({ teamBusiness:options.business, teamWorkspace:options.isolated?'git':'shared', teamElastic:options.elastic, teamMaxWorkers:options.maxWorkers, persistentTeam: options.team, taskConcurrency: options.concurrency ?? 2 })
   const make = () => registerWorkspaceTasks(ctx, settings, runtime)
   const tasks = make()
   // Most scenarios need the worker after startup. Only poll starting tasks,
@@ -6666,12 +6666,36 @@ for (const answer of ['approve','reject']) test('Required Standard before launch
   assert.ok(f.tasks.writeDenial(f.agents.get(review.sessionId).session, f.cwd, { path: 'src' }))
 })
 
-async function teamBatch(f: FullFixture, callId: string, tasks: Fixture[]) {
+async function teamBatch(f: FullFixture, callId: string, tasks: Fixture[],business?:Fixture[]) {
   f.tasks.full.observeIntake(f.root.session, { type: 'turn/end' })
   f.ctx.hooks.get('agent/inbox/claimed')({ agent: f.root, message: { source: { kind: 'user' },
     content: [{ type: 'text', text: callId }] } })
-  return f.definitions.get('pstack_task_parallel').definition.execute({ tasks }, { agent: f.root, callId })
+  return f.definitions.get('pstack_task_parallel').definition.execute({ tasks,business }, { agent: f.root, callId })
 }
+
+test('Business gates pin tracked checks and fail closed on missing, manual, dirty or retired declarations',async t=>{
+  const f=await fullFixture(t,{team:'lite',isolated:true,business:true})
+  privateGit(f.cwd,'init','-q')
+  await writeFile(join(f.cwd,'contract.test.mjs'),'import "node:test"')
+  privateGit(f.cwd,'add','contract.test.mjs')
+  privateGit(f.cwd,'commit','-qm','seed')
+  const row={id:'api',owner:'A',criterion:'API connects modules',file:'contract.test.mjs'}
+  const push=async(name:string,business?:Fixture[])=>{
+    const r=await teamBatch(f,name,[{id:'A',prompt:name}],business)
+    return (await f.view()).goals.find((g:Fixture)=>g.id===r.goalId)
+  }
+  const g=await push('pinned',[row])
+  assert.equal(g.business.items[0].task,g.tasks[0].id)
+  assert.equal(g.business.items[0].hash.length,64)
+  assert.equal(g.business.status,'pending')
+  await f.control(g.id,{action:'cancel-goal'})
+  assert.equal((await f.view()).goals[0].business.status,'invalidated')
+  assert.equal((await push('missing')).business.reason,'missing')
+  assert.equal((await push('manual',[{...row,manual:true}])).business.reason,'manual')
+  await writeFile(join(f.cwd,row.file),'different')
+  assert.equal((await push('dirty',[row])).business.reason,'unavailable')
+  await assert.rejects(push('unsafe',[{...row,file:'../escape.test.mjs'}]),/relative Node/)
+})
 
 test('Persistent team limits status to one snapshot per query per turn', async t => {
   const f = await fullFixture(t, { team: 'lite' })

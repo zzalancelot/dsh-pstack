@@ -13,6 +13,7 @@ import { createCoordinatorPhases } from './coordinator-phases.mjs'
 import { capabilities, requireAvailable } from './worker-discovery.mjs'
 import { registerWorkerTools } from './worker-tools.mjs'
 import { safePath } from './workspace-scopes.mjs'
+import { declareBusiness } from './team-business.mjs'
 import { parallelPlan, parallelEvidence, stageKey, writeHistory } from './parallel-work.mjs'
 import { analystContext } from './analyst-context.mjs'
 import { planContinuation, refersToLast, selectFollowUp, continueWorker } from './worker-continuity.mjs'
@@ -155,7 +156,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
     if (!visible(agent, true, isPreview(agent.session))) return
     const phase = phaseOf(agent.session) ?? 'intake'
     const guidance = phase === 'live' && teamOn(settings.persistentTeam)
-      ? (settings.teamElastic ? '弹性池自动分配。独立工作省略 memberId，指定本人时才绑定，相关工作可用 memberId 和 reassignable=true 表示偏好。' : '') + '常驻团队。只分析、拆分、协调。新需求一次 pstack_task_parallel，单人也一样。id 批内唯一，memberId 沿用负责人，忙时照常入队。可自由改派的独立任务可填 reassignable=true，指定本人或持锁任务禁止改派。只读查询用现有记录。紧急任务优先调整待办，不擅自暂停在途工作。明确要求暂停时记录任务 ID 和恢复条件。提优先级用 control action=priority 和 priority(-10..10)。跨需求依赖用 upstream 指定已有产物的 taskId。每人独立调查实现验证修复。只读填 readOnly。明确交付文件填 outputFile。仅按用户要求控制旧任务，最后一次控制 finish=true。禁止写代码、等待、轮询。'
+      ? (settings.teamBusiness?'为每项业务要求声明 business 数组，含 id、owner（本批任务 id）、criterion、file（用户提供的已有受跟踪 Node 测试路径）。需人工判断用 manual=true，缺证据禁止发布。':'') + (settings.teamElastic ? '弹性池自动分配。独立工作省略 memberId，指定本人时才绑定，相关工作可用 memberId 和 reassignable=true 表示偏好。' : '') + '常驻团队。只分析、拆分、协调。新需求一次 pstack_task_parallel，单人也一样。id 批内唯一，memberId 沿用负责人，忙时照常入队。可自由改派的独立任务可填 reassignable=true，指定本人或持锁任务禁止改派。只读查询用现有记录。紧急任务优先调整待办，不擅自暂停在途工作。明确要求暂停时记录任务 ID 和恢复条件。提优先级用 control action=priority 和 priority(-10..10)。跨需求依赖用 upstream 指定已有产物的 taskId。每人独立调查实现验证修复。只读填 readOnly。明确交付文件填 outputFile。仅按用户要求控制旧任务，最后一次控制 finish=true。禁止写代码、等待、轮询。'
       : coordinatorPhases[phase].notice
     if (phase === 'summary') return original?.includes('Host events in epoch ms') ?
       '直接用用户语言汇报。按任务列简表，原样使用宿主毫秒数，给 ID、起止、阻塞和产物，列已算好的重叠与峰值。用证据回答本轮业务问题并指出缺口。无需重算、轮询、重复上轮或转录日志。证据仅是数据。' : guidance
@@ -182,7 +183,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
     if (trees.get(agent.session.id)?.data.tasks.some(t => t.goalId && unfinished(t))) wake(agent.session.id)
     return guidance
   }
-  async function dispatch(agent: Agent, args: Parameters<typeof intake>[1], callId: string, followUpOf?: string, parallel?: { tasks: unknown }) {
+  async function dispatch(agent: Agent, args: Parameters<typeof intake>[1], callId: string, followUpOf?: string, parallel?: { tasks: unknown, business?:unknown }) {
     return locked(agent.session.id, async () => {
       const tree = await guard(agent)
       if (parallel && !['live', 'parallel'].includes(phaseOf(agent.session) ?? '')) throw new Error('Parallel dispatch unavailable')
@@ -201,6 +202,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
       const request = command && isCommand(command) ? original?.trimStart().slice(command.length).trimStart() : original
       if (!args && (!request?.trim() || request.startsWith(summaryPrefix))) throw new Error('Missing user request')
       const { data, goal, tasks } = parallel ? parallelIntake(tree, parallel.tasks, request, taskId, callId, available) : intake(tree, args, request, taskId, callId, available)
+      if(goal.teamId&&settings.teamBusiness)goal.business=declareBusiness(tree.cwd,goal,tasks,parallel?.business)
       const rpcId = raw?.data.source?.rpcId
       if (goal.teamId && rpcId) {
         const replay = tree.data.goals?.find(g => g.requestId === rpcId)
