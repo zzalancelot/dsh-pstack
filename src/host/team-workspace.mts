@@ -185,6 +185,23 @@ export function checkResume(tree:Tree,t:Task) {
   point.consumed=Date.now()
 }
 
+// Retire only untracked artifacts whose author and published bytes are known.
+function retiring(tree:Tree,t:Task){
+  const g=tree.data.goals?.find(x=>x.id===t.goalId)
+  const prior=g?.releasedBusiness
+  if(!g?.business||!prior?.publishedAt||prior.revision>=g.revision)return []
+  return prior.items.flatMap(c=>{
+    const path=c.file
+    if(!c.generated||!path||g.business!.items.some(n=>n.file===path))return []
+    const body=bytes(tree.cwd,path)
+    if(!body||!c.hash||digest(body)!==c.hash||tree.data.team?.managed?.[path]!==c.hash||
+      !tree.data.tasks.some(a=>a.goalId===g.id&&a.id===c.author&&a.contractTask?.kind==='author'&&a.outputFile===path)||
+      git(tree.cwd,'ls-files','--cached','--',path)||git(tree.cwd,'diff','--cached','--name-only','--',path))
+      throw Error('Protected retired test: '+path)
+    return [{path,body}]
+  })
+}
+
 // Caller holds the directory lock. Validate the entire write set before changing
 // any path. The private snapshot remains available for inspection after failure.
 export function integrate(tree:Tree,t:Task, at=Date.now()) {
@@ -206,6 +223,8 @@ export function integrate(tree:Tree,t:Task, at=Date.now()) {
     const mode=actual?lstatSync(target).mode&0o777:0o644
     return {path,original,proposed,target,mode,backup:join(dir,'before-'+i),stage:join(dir,'next-'+i)}
   })
+  const retired=retiring(tree,t).map(({path,body},i)=>({path,body,target:join(root,path),backup:join(dir,'retired-'+i)}))
+  const moved:typeof retired=[]
   const touched:typeof plans=[]
   try{
     for(const p of plans){
@@ -219,8 +238,15 @@ export function integrate(tree:Tree,t:Task, at=Date.now()) {
       }else touched.push(p)
       linkSync(p.stage,p.target)
     }
+    for(const p of retired){
+      if(names.includes(p.path)||existsSync(p.backup))throw Error('Retirement collision')
+      renameSync(p.target,p.backup)
+      moved.push(p)
+      if(!readFileSync(p.backup).equals(p.body))throw Error('Retired file changed')
+    }
     for(const p of plans)unlinkSync(p.stage)
   }catch(error){
+    for(const p of moved.reverse())if(!existsSync(p.target))renameSync(p.backup,p.target)
     for(const p of touched.reverse()){
       const staged=lstatSync(p.stage,{throwIfNoEntry:false})
       if(staged&&staged.ino===lstatSync(p.target,{throwIfNoEntry:false})?.ino)unlinkSync(p.target)
@@ -229,6 +255,7 @@ export function integrate(tree:Tree,t:Task, at=Date.now()) {
     throw error
   }
   for(const p of plans)Object.defineProperty(managed,p.path,{value:digest(p.proposed),enumerable:true,configurable:true})
+  for(const p of retired)delete managed[p.path]
   team.published=Object.keys(managed)
   t.integrated={at,paths:names}
   return names
@@ -241,7 +268,8 @@ export function provision(tree:Tree,t:Task) {
   if(!tree.data.team)throw new Error('Missing isolated team')
   if(t.reuseTaskId)throw new Error('Named session reuse requires its original workspace')
   if(t.sessionId)throw new Error('Cannot move an existing shared session')
-  const w=gitProvider.create(tree.cwd,tree.data.team.published)
+  const omit=new Set(retiring(tree,t).map(p=>p.path))
+  const w=gitProvider.create(tree.cwd,tree.data.team.published?.filter(p=>!omit.has(p)))
   try {
     if(t.role!=='acceptance'){
       const upstream=tree.data.tasks.filter(p=>p.space && p.status==='completed' && (t.businessReview?

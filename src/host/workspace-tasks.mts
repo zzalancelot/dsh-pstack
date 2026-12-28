@@ -79,6 +79,8 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
     }
     ctx.on?.('agent/request-error', (p,next) => { limited(p.agent.session.id,p.failure?.message); return next() })
     ctx.on?.('agent/request-finish', (p,next) => {
+      // Release before the host starts tools (possibly another Standard call).
+      budget.end(p.agent.session.id,p.reason.kind!=='error'&&p.reason.kind!=='aborted')
       if (p.reason.kind === 'error') limited(p.agent.session.id,p.reason.failure.message)
       return next()
     })
@@ -914,7 +916,15 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
         const provider = (payload.modelSelection ?? payload.agent.model?.current?.())?.provider
         if (provider && settings.disabledProviders.includes(provider)) throw new Error(`pStack 子会话渠道 ${provider} 已禁用。`)
       }
-      if (worker) return native.step(payload, next)
+      if (worker) {
+        const decision=await native.step(payload,next)
+        if(decision.kind==='enter'&&budget){
+          const session=payload.agent.session
+          await budget.acquire('models',session.id)
+          if(native.get(session)!==worker){budget.end(session.id);return {kind:'reject'}}
+        }
+        return decision
+      }
       if (job?.goalId) await load(job.coordinatorSessionId)
       restrictWorker(payload.agent)
       if (!job?.goalId) {

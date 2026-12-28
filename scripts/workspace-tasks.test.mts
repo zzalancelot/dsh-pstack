@@ -6879,6 +6879,24 @@ test('Business gates ATDD starts empty, locks independent red test and repairs r
   assert.notEqual(next.items[0].file,file)
   assert.equal(next.items[0].hash,undefined)
   assert.equal(next.items[0].state,'draft')
+  await approve()
+  const implementation=await f.started((await g()).tasks.find((x:Fixture)=>x.id===next.items[0].task))
+  const writer=await f.started((await g()).tasks.find((x:Fixture)=>x.id===next.items[0].author))
+  const newFile=next.items[0].file
+  await deliver(writer,newFile,testBody.replace(',6)',',9)'))
+  await deliver(await f.started((await g()).tasks.find((x:Fixture)=>x.id===next.items[0].reviewer)),newFile)
+  await deliver(implementation,'double.mjs','export const twice=n=>n*3')
+  assert.equal(await readFile(join(f.cwd,file),'utf8'),testBody)
+  const verify=await current()
+  await f.check(verify)
+  await f.work(verify,{action:'report',verdict:'PASS',evidence:'green',coverage:['verified']})
+  finishChild(f,verify);f.stop(verify);await f.sync();await f.sync()
+  assert.equal((await g()).status,'verified')
+  await assert.rejects(readFile(join(f.cwd,file)),{code:'ENOENT'})
+  for(const args of [[],[newFile]]){
+    const r=spawnSync(process.execPath,['--test',...args],{cwd:f.cwd,env:{PATH:process.env.PATH}})
+    assert.equal(r.status,0,r.stdout.toString().slice(-500))
+  }
 })
 
 test('Business gates split independent failures and escalate unowned regressions',async t=>{
@@ -7094,6 +7112,22 @@ test('Persistent team unlocks only verified references and rejects changed bytes
   await writeFile(join(f.cwd,'contract.txt'),'version two')
   const rejected = await f.work(b,{action:'report',verdict:'PASS',evidence:'stale'})
   assert.match(rejected.reason,/Changed prerequisite/)
+})
+
+test('Team governance releases parent before a nested request at capacity one', {timeout:2000},async()=>{
+  const stop=new AbortController()
+  const budget=createBudget({teamGovernance:true,defaultTaskMode:'full',taskConcurrency:0,teamModels:1},stop.signal,()=>{})!
+  try{
+    await budget.acquire('models','parent')
+    const child=budget.acquire('models','child')
+    budget.end('parent',true)
+    await child
+    budget.end('parent')
+    assert.equal(budget.saturated(),true)
+    budget.end('child',true)
+    await budget.acquire('models','parent')
+    budget.end('parent',true)
+  }finally{stop.abort()}
 })
 
 test('Team governance drains FIFO on resize, aborts waiters and backs off on saturation', async () => {

@@ -3,14 +3,14 @@ import assert from 'node:assert/strict'
 import {mkdirSync,mkdtempSync,writeFileSync,rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {delayWork,telemetry} from './telemetry.mjs'
+import {admissions,delayWork,telemetry} from './telemetry.mjs'
 import {throughput,flow} from './metrics.mjs'
 import {archivedPaths} from './ledger.mjs'
 import {analyze,productStats} from './report.mjs'
 import {apply,outsideProject} from './observer.mjs'
 test('trial dispatch delays work observations without changing their time or delaying replies',()=>{
   let now=0
-  const rows=[],q=delayWork(r=>rows.push(r),()=>now)
+  const rows=[],q=delayWork(r=>rows.push(r),()=>now,()=>-2000)
   const e={type:'work',start:1,stop:2}
   q.send(e)
   q.send({type:'decision'})
@@ -18,6 +18,18 @@ test('trial dispatch delays work observations without changing their time or del
   assert.deepEqual(rows,[{type:'decision'}])
   now=250;q.flush();q.flush()
   assert.deepEqual(rows,[{type:'decision'},e])
+})
+test('work cannot precede its measured stop and only seated requests count',()=>{
+  let now=1000
+  const out=[],q=delayWork(e=>out.push(e),()=>now,()=>1000)
+  q.send({type:'work',stop:2})
+  now=3249;q.flush();assert.equal(out.length,0)
+  now++;q.flush();assert.equal(out.length,1)
+  const seat=(id,action)=>({kind:'capacity',resource:'models',id,action})
+  const request=session=>({kind:'assistant',session,parent:'root'})
+  assert.deepEqual(admissions([{kind:'assistant',primary:true},{kind:'saved',session:'a'},seat('a','acquire'),
+    request('a'),seat('a','release'),seat('b','acquire'),request('b'),seat('b','release'),request('c')]),
+    {primary:1,worker:1,nested:1,unknown:1,duplicate:0,peak:1,unmatched:0})
 })
 test('product recovery excludes retries, stale revisions and revoked verification',()=>{
   const attempt={task:'r',goal:'g',revision:1,issued:'id',proof:'failed',regression:[false,true]}

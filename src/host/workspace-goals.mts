@@ -568,8 +568,8 @@ function expandAnalysis(tree: Tree, goal: Goal, analyst: GoalTask, available: Ca
 export function addTestJobs(data:Workspace,goal:Goal,available:Capabilities,standard:boolean){
   const jobs:GoalTask[]=[]
   for(const item of goal.business?.items??[]){
-    if(!item.generated)continue
-    const file='acceptance-'+goal.id+'-r'+goal.revision+'-'+item.id+'.test.mjs'
+    if(!item.generated||item.carried)continue
+    const file='acceptance-'+goal.id+'-r'+goal.revision+'-'+item.id+'.case.mjs'
     if(data.tasks.some(t=>t.outputFile===file))throw Error('Reserved test file collision')
     item.file=file
     const author=newTask(data,goal,{title:'编写验收测试 '+item.id,taskType:'development',criteria:[item.criterion],
@@ -854,7 +854,7 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
           if(goal.business)assertBusiness(tree,goal,last)
           const publishedAt=Date.now()
           const paths=integrate(tree,last,publishedAt)
-          if(goal.business){goal.business.status='passed';goal.business.publishedAt=publishedAt;delete goal.business.reason}
+          if(goal.business){goal.business.status='passed';goal.business.publishedAt=publishedAt;delete goal.business.reason;goal.releasedBusiness=structuredClone(goal.business)}
           const files:[string,string][]=[]
           if(paths.length)await projectFingerprint(tree.cwd,undefined,paths,files)
           for(const source of group)if(source.outputVersion&&paths.includes(source.outputVersion.file)){

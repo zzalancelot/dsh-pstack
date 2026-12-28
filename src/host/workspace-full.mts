@@ -1010,7 +1010,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
         const selected = new Set(args.taskIds ?? [])
         const affected = new Set(selected)
         const allJobs=current(tree,goal)
-        const group = allJobs.filter(t=>!t.contractTask)
+        const group = allJobs.filter(t=>!t.contractTask&&!t.businessReview)
         const changes = args.prompt?.trim()
         // Re-plan dependents too. They cannot keep using a superseded interface.
         for (let size = -1; size !== affected.size;) {
@@ -1035,8 +1035,9 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
           requireAvailable({ ...t, ...plan, capabilities: available })
           plans.set(t.id, plan)
         }
+        if(goal.business?.publishedAt)goal.releasedBusiness=structuredClone(goal.business)
         const nextContract=goal.business?declareBusiness(tree.cwd,goal,group,args.business,settings.teamATDD):undefined
-        for(const job of allJobs.filter(t=>t.contractTask)){
+        for(const job of allJobs.filter(t=>t.contractTask||t.businessReview)){
           affected.add(job.id)
           if(unfinished(job))await cancelTask(tree,job)
         }
@@ -1093,7 +1094,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
               replacement.parallelId = t.parallelId
               if (t.delivery) replacement.delivery = t.delivery
               if (t.stopOnExit) replacement.stopOnExit = t.stopOnExit
-              if ((!direct || fresh) && t.outputFile) replacement.outputFile = t.outputFile
+              if ((!direct || fresh || goal.business) && t.outputFile) replacement.outputFile = t.outputFile
             }
             if (t.routing && t.routing !== 'selected') replacement.routing = 'pending'
             if (t.role === 'analyst' && t.requirements) {
@@ -1138,6 +1139,11 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
           for(const item of nextContract.items){
             item.task=replacements.get(item.task)?.id??item.task
             item.dependencies=item.dependencies.map(id=>replacements.get(id)?.id??id)
+          }
+          for(const old of goal.releasedBusiness?.items??[]){
+            if(!affected.has(old.task)&&!nextContract.items.some(c=>c.id===old.id)){
+              nextContract.items.push({...old,carried:true})
+            }
           }
           goal.business=nextContract
           addTestJobs(tree.data,goal,available,settings.persistentTeam==='standard')

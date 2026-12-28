@@ -163,6 +163,10 @@ export function createWorkerChecks({ ctx, tools, pool, assignment, locked, save,
           if(active(tree)!==task||shellGate(task,job)||task.paused||task.approvalId)throw Error('Stale business execution')
           return {...await runCheck(tools(),{...exec,callId:randomUUID(),agent:exec.agent,signal:exec.signal},job.cwd,task,'node',undefined,ctx.get('sandbox'),file),id:attempt.id}
         })
+        // An empty auto-discovery suite alone is never a pass. A complete,
+        // explicit manifest can supply its cases on a green, stable run.
+        if(proof.status==='passed'&&proof.checks.length&&result.terminal&&result.exitCode===0&&
+          /^# tests 0$/m.test(result.output)&&result.fingerprint===proof.candidate)result.passed=true
       }
     } catch (error) { failure = error }
     finally { if (!listing) discoveries.delete(key) }

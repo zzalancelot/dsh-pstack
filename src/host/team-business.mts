@@ -10,6 +10,7 @@ export interface Condition {
   file?:string
   hash?:string
   generated?:boolean
+  carried?:boolean
   author?:string
   reviewer?:string
   state:'draft'|'ready'|'manual'|'missing'|'unavailable'
@@ -68,15 +69,19 @@ export function invalidateBusiness(goal:Goal) {
 // Recheck all published requirements, even when their original file version
 // was superseded. A changed implementation does not retire a product rule.
 export function requirements(tree:Tree,goal:Goal){
-  return (tree.data.goals??[]).filter(g=>g.teamId===goal.teamId&&g.status!=='cancelled'&&g.business&&
-    g.business.revision===g.revision&&g.business.status!=='invalidated'&&(g.id===goal.id||g.business.publishedAt))
-    .flatMap(g=>g.business!.items.map(c=>({...c,goal:g.id,revision:g.revision})))
+  return (tree.data.goals??[]).flatMap(g=>{
+    if(g.teamId!==goal.teamId)return []
+    const live=g.status!=='cancelled'&&g.business?.revision===g.revision&&g.business?.status!=='invalidated'
+    const contract=g.id===goal.id?(live?g.business:undefined):
+      live&&g.business?.publishedAt?g.business:g.releasedBusiness
+    return contract?.items.map(c=>({...c,goal:g.id,revision:contract.revision}))??[]
+  })
 }
 
 // Lock only after an independent reviewer observes the missing behavior.
 export function lockTests(goal:Goal,group:GoalTask[]){
   for(const item of goal.business?.items??[]){
-    if(!item.generated)continue
+    if(!item.generated||item.carried)continue
     const author=group.find(t=>t.id===item.author)
     const reviewer=group.find(t=>t.id===item.reviewer)
     const red=reviewer?.redTest
@@ -165,7 +170,7 @@ function policy(tree:Tree,goal:Goal,t:Task){
     if(c.goal===goal.id&&!tree.data.tasks.some(job=>job.id===c.task&&job.goalId===goal.id&&job.revision===goal.revision&&
       job.status==='completed'&&!job.retriedBy&&job.report?.verdict==='PASS'))throw Error('Missing business owner delivery')
     if(c.state!=='ready'||!c.file||!c.hash)throw Error('Business condition '+c.state)
-    for(const cwd of c.generated&&c.goal===goal.id?[t.space.cwd]:[tree.cwd,t.space.cwd]){
+    for(const cwd of c.generated&&!c.carried&&c.goal===goal.id?[t.space.cwd]:[tree.cwd,t.space.cwd]){
       const body=bytes(cwd,c.file)
       if(!body||digest(body)!==c.hash)throw Error('Business check changed')
     }

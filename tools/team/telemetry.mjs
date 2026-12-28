@@ -1,11 +1,11 @@
 // Controller time is sampled before it drains the observations file. Hold
 // work records for two pump cycles, preserving their original measurement.
 // A delayed record beyond the trial window remains unscored.
-export function delayWork(emit,clock=Date.now){
+export function delayWork(emit,clock=Date.now,origin=()=>0){
   const waiting=[]
   return {
     send(row){
-      if(row.type==='work'||row.type==='rework')waiting.push({row,ready:clock()+250})
+      if(row.type==='work'||row.type==='rework')waiting.push({row,ready:Math.max(clock(),origin()+row.stop*1000)+250})
       else emit(row)
     },
     flush(){
@@ -13,6 +13,33 @@ export function delayWork(emit,clock=Date.now){
       while(waiting.length&&waiting[0].ready<=now)emit(waiting.shift().row)
     }
   }
+}
+
+// A host assistant completion is the observable unit, including Primary.
+// Never infer a provider call or usage from a seat alone.
+export function admissions(events) {
+  const held=new Set(),known=new Set(),seen=new Set()
+  const totals={primary:0,worker:0,nested:0,unknown:0,duplicate:0,peak:0,unmatched:0}
+  for(const e of events){
+    if(e.kind==='saved'&&e.session)known.add(e.session)
+    if(e.kind==='capacity'&&e.resource==='models'){
+      if(e.action==='acquire'){
+        if(held.has(e.id))totals.duplicate++
+        held.add(e.id)
+        seen.add(e.id)
+        totals.peak=Math.max(totals.peak,held.size)
+      }
+      if(e.action==='release')held.delete(e.id)
+    }
+    if(e.kind!=='assistant')continue
+    if(e.primary)totals.primary++
+    else if(!seen.delete(e.session))totals.unknown++
+    else{
+      totals[known.has(e.session)?'worker':e.parent?'nested':'unknown']++
+    }
+  }
+  totals.unmatched=seen.size
+  return totals
 }
 
 // Only audited host events count. Time zero is the controller's start marker.
@@ -50,7 +77,7 @@ export function telemetry(inputs, origin, emit) {
       // Activity spans begin at step/start. Collapse overlapping calls of one actor.
       const start=Math.max((e.start-origin)/1000,inputs.get(ref).at,last.get(actor)??0)
       const stop=(e.end-origin)/1000
-      if(stop<=start)return
+      if(!Number.isFinite(start)||!Number.isFinite(stop)||stop<=start||stop>3600)return
       last.set(actor,stop)
       emit({type:'work',ref,actor,job,evidence,start,stop,verified:true})
     }
