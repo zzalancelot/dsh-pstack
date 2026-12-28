@@ -525,7 +525,7 @@ export async function registerPlan(tree: Tree, task: Task, args: Plan, scopes: (
   if (task.inputs?.some(i => writeScopes.some(s => i.file === s || i.file.startsWith(s + '/')))) throw new Error('Upstream reference is read-only')
   const readFiles = scopes([ ...(task.readFiles ?? []), ...(args.readFiles ?? []) ])
   if (task.delivery === 'hold' && task.outputFile) {
-    if (writeScopes.some(path => path !== task.outputFile))
+    if (writeScopes.some(path => path !== task.outputFile&&!auto.includes(path)))
       throw new Error('Reserve only the current stage file: ' + task.outputFile)
     const peers = tree.data.tasks.filter(t => t.goalId === task.goalId && t !== task && t.delivery === 'hold' && t.outputFile)
     if (peers.some(t => readFiles.includes(t.outputFile!)))

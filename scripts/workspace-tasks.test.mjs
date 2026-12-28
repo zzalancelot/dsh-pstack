@@ -6619,6 +6619,22 @@ for (const order of ['budget', 'Standard BA', 'Standard AB'])
         assert.equal(metrics.verified, 1);
         assert.ok(runs.includes('api-local.test.mjs=0') && runs.includes('value-local.test.mjs=0') && runs.includes('wiring.test.mjs=1'));
     });
+test('Business gates owner revision replaces every newly assigned example and does not reuse approvals', async (t) => {
+    const f = await fullFixture(t, { team: 'standard', isolated: true, business: true, atdd: true, owner: true });
+    privateGit(f.cwd, 'init', '-q');
+    await teamBatch(f, 'independent pair', ['A', 'B'].map(id => ({ id, prompt: 'create ' + id, outputFile: id + '.mjs' })));
+    const g = (await f.view()).goals[0];
+    const old = g.business.items.map((c) => c.author);
+    await f.control(g.id, { action: 'revise', taskIds: [old[0]], prompt: 'change A' }, 'user');
+    const next = (await f.view()).goals[0];
+    assert.equal(next.business.items.length, 2);
+    for (const c of next.business.items) {
+        assert.ok(!old.includes(c.author));
+        assert.match(c.file, /-r2-/);
+        assert.equal(c.hash, undefined);
+        assert.ok(next.approvals.some((a) => a.status === 'pending' && a.taskIds.includes(c.author)));
+    }
+});
 test('Business gates owner tiered literal data requires an exact Human instruction and tracked test', async (t) => {
     const f = await fullFixture(t, { team: 'standard', isolated: true, business: true, atdd: true, owner: true, tiered: true });
     privateGit(f.cwd, 'init', '-q');

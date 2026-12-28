@@ -12,7 +12,8 @@ fs.mkdirSync(home)
 const file=name=>join(home,name), profile=basename(source), target=file('profiles/'+profile)
 fs.mkdirSync(join(target,'node_modules'),{recursive:true})
 const manifest=JSON.parse(fs.readFileSync(join(source,'package.json'),'utf8'))
-manifest.dependencies['ds-harness-pstack']='link:'+fileURLToPath(new URL('../../',import.meta.url))
+const plugin=process.env.TEAM_PLUGIN??fileURLToPath(new URL('../../',import.meta.url))
+manifest.dependencies['ds-harness-pstack']='link:'+plugin
 fs.writeFileSync(join(target,'package.json'),JSON.stringify(manifest))
 for(const name of ['cordis.yml']) fs.copyFileSync(join(source,name),join(target,name))
 const yaml=fs.readFileSync(join(source,'cordis.patch.yml'),'utf8')
@@ -26,10 +27,10 @@ if(budget && !Array.isArray(limits))throw Error('Invalid test budget')
 const backend=process.env.TEAM_WORKSPACE==='git'?'git':'shared'
 const trial=process.env.TEAM_TRIAL
 const ci=['CI','A','B','C'].includes(trial)
-const flags=trial?'\n    teamBusiness: '+ci+'\n    teamATDD: '+ci+'\n    teamDeliveryMode: '+(['B','C'].includes(trial)?'owner':'legacy')+'\n    teamRiskReview: '+(trial==='C')+'\n    teamSpeculation: 0':''
+const flags=process.env.TEAM_VARIANT==='R'?'':trial?'\n    teamBusiness: '+ci+'\n    teamATDD: '+ci+'\n    teamDeliveryMode: '+(['B','C'].includes(trial)?'owner':'legacy')+'\n    teamRiskReview: '+(trial==='C')+'\n    teamSpeculation: 0':''
 const capacity=limits?'\n    teamGovernance: true\n    '+['teamMaxWorkers','teamModels','teamWriters','teamChecks'].map((key,i)=>key+': '+limits[i]).join('\n    '):''
-fs.writeFileSync(join(target,'cordis.patch.yml'),patch.replace('defaultTaskMode: full','defaultTaskMode: full\n    persistentTeam: '+mode+'\n    teamElastic: '+process.env.TEAM_ARM.startsWith('E')+'\n    teamWorkspace: '+backend+flags+capacity))
-fs.symlinkSync(fileURLToPath(new URL('../../',import.meta.url)),join(target,'node_modules/ds-harness-pstack'))
+fs.writeFileSync(join(target,'cordis.patch.yml'),patch.replace('defaultTaskMode: full','defaultTaskMode: full\n    persistentTeam: '+mode+'\n    teamElastic: '+process.env.TEAM_ARM.startsWith('E')+(process.env.TEAM_VARIANT==='R'?'':'\n    teamWorkspace: '+backend)+flags+capacity))
+fs.symlinkSync(plugin,join(target,'node_modules/ds-harness-pstack'))
 fs.writeFileSync(file('experiment'),process.env.TEAM_ARM)
 fs.writeFileSync(file('events'),'')
 const inputs=new Map()
@@ -73,6 +74,7 @@ for await (const line of createInterface({input:process.stdin})) {
     {cwd:resolve('.'),env:{...process.env,...trial?{PSTACK_TRIAL_PARENT:resolve(fileURLToPath(new URL('../../../',import.meta.url)))}:{},DSH_HOME:home,GIT_CEILING_DIRECTORIES:resolve('..')},stdio:['pipe',fd,fd]})
   fs.closeSync(fd)
   child.once('exit',code=>{if(!closing||code) process.exit(1)})
+  if(process.env.TEAM_VARIANT)setTimeout(()=>{closing=true;child.kill()},3599000).unref()
   child.stdin.end('/pstack '+input.text)
 }
 closing=true

@@ -252,7 +252,9 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
           if (workerPolicy(goal, t).readOnly) throw new Error('Read-only assignment cannot declare output files')
           // A known waiter can join the normal FIFO before launching a session.
           // It still requires grant() under the cwd lock and the worker sandbox.
-          if (t.afterCheckpoint) {
+          // An owner needs registration in its own workspace after approval,
+          // including generated paths and collision checks.
+          if (t.afterCheckpoint && !(goal.deliveryPolicy?.version===2&&goal.business?.items.some(c=>c.self&&c.author===t.id))) {
             t.plan = t.prompt
             t.writeScopes = [file]
           }
@@ -1023,6 +1025,10 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
         const allJobs=current(tree,goal)
         const group = allJobs.filter(t=>!t.contractTask&&!t.businessReview)
         const changes = args.prompt?.trim()
+        const incoming=goal.business?declareBusiness(tree.cwd,goal,group,args.business,goal.deliveryPolicy?.atdd??settings.teamATDD):undefined
+        // A regenerated case belongs to a new task, even on an unchanged sibling.
+        if(selected.size&&goal.deliveryPolicy?.version===2)
+          for(const item of incoming?.items??[])if(item.self)affected.add(item.task)
         // Re-plan dependents too. They cannot keep using a superseded interface.
         for (let size = -1; size !== affected.size;) {
           size = affected.size
@@ -1047,7 +1053,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
           plans.set(t.id, plan)
         }
         if(goal.business?.publishedAt)goal.releasedBusiness=structuredClone(goal.business)
-        const nextContract=goal.business?declareBusiness(tree.cwd,goal,group,args.business,goal.deliveryPolicy?.atdd??settings.teamATDD):undefined
+        const nextContract=incoming
         for(const job of allJobs.filter(t=>t.contractTask||t.businessReview)){
           affected.add(job.id)
           if(unfinished(job))await cancelTask(tree,job)

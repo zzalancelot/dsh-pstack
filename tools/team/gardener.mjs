@@ -16,7 +16,7 @@ export function classify(t,goal){
     /model|transport/i.test(error)?'model':'unknown'
   const module=t.contractTask?'qa':t.role==='acceptance'?'integration':t.businessReview?'repair':t.outputFile?.split('/').length>1?t.outputFile.split('/')[0]:'root'
   return {module,repaired:t.role==='repair'&&t.status==='completed'&&goal?.status==='verified'&&goal.revision===t.revision,id:t.id,goal:t.goalId,revision:t.revision,stage:t.phase??t.role,tool:error.match(/^([a-z_]+(?:\/\w+)?) 连续失败/)?.[1]??null,
-    kind,upstream,linked:!!conditions.length,locked:!!t.selfTests?.length,missing,repair:t.repairOf}
+    kind,upstream,linked:!!conditions.length,locked:!!t.selfTests?.length,validLock:!!conditions.length&&conditions.every(c=>t.selfTests?.some(s=>s.revision===t.revision&&s.file===c.file&&s.base===t.space?.base)),registered:!!t.sessionId&&!!t.plan&&!!t.writeScopes?.length,missing,repair:t.repairOf}
 }
 export function readRun(dir){
   const root=join(dir,'project/.pstack/workspace-tasks')
@@ -33,7 +33,7 @@ export function summary(rows){
     const key=[r.kind,r.tool??r.stage].join('/')
     ranking[key]=(ranking[key]??0)+1
   }
-  return {linked:linked.length,locked:linked.filter(r=>r.locked).length,early:early.length,access:access.length,
+  return {linked:linked.length,current:linked.filter(r=>r.validLock).length,registered:linked.filter(r=>r.registered).length,omitted:linked.filter(r=>r.registered&&r.missing).length,locked:linked.filter(r=>r.locked).length,early:early.length,access:access.length,
     incomplete:access.filter(r=>r.missing).length,downstream:rows.filter(r=>r.upstream).length,
     ranking:Object.entries(ranking).sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0])),
     suggestions:[...access.some(r=>r.missing)?['Review exact example registration']:[],...rows.some(r=>r.upstream)?['Inspect prerequisite termination before retry']:[]]}
