@@ -203,6 +203,7 @@ export function goalBrief(tree: Tree, task: Task, environment?: {protocol?: stri
   if (task.memberId) {
     const member = tree.data.team?.members.find(m => m.id === task.memberId)
     const anchor = tree.data.tasks.find(t => t.id === member?.lastVerified)
+    if (task.resumePoint?.consumed) Object.assign(info,{ resumedFiles:task.resumePoint.files, resumeRule:'Re-read prior edits, never repeat side effects, run fresh checks.' })
     if (task.inputs) info.verifiedInputs = task.inputs
     info.owner = { id: task.memberId, generation: task.generation,
       handoff: anchor && { task: anchor.id, revision: anchor.revision, output: anchor.outputVersion,

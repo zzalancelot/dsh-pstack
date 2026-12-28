@@ -74,6 +74,8 @@ export interface Citation {
 }
 
 export interface Task extends ResourceAssignment {
+  resumePoint?: { at:number, task:string, revision:number, space:string, base:string, snapshot:string, session:string,
+    member:string, generation:number, permission:string, approval:string|null, effects:string[], files:string[], consumed?:number }
   space?: import('./team-workspace.mjs').Space
   waitCause?: 'dependency' | 'file' | 'resource' | undefined
   waits?: { reason: string, start: number, end?: number }[]

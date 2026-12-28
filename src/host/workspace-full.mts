@@ -1,3 +1,4 @@
+import { taskCwd } from './team-workspace.mjs'
 import { enroll, teamOn, orderTasks, currentMember } from './persistent-team.mjs'
 import { channel } from 'node:diagnostics_channel'
 import { memberRoutes, switchMember } from './worker-model.mjs'
@@ -1193,10 +1194,10 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
           t.retriedBy = next.id
         } else if (args.action === 'cancel' && unfinished(t)) {
           // Capture a quiescent holder before releasing its lease to the next writer.
-          if (t.parallelId && t.paused && t.granted && t.outputFile && t.writeScopes.includes(t.outputFile) && safePath(tree.cwd, t.outputFile)) {
+          if (t.parallelId && t.paused && t.granted && t.outputFile && t.writeScopes.includes(t.outputFile) && safePath(taskCwd(tree,t), t.outputFile)) {
             const files: [string, string][] = []
             try {
-              await projectFingerprint(tree.cwd, t.auditLog, [t.outputFile], files)
+              await projectFingerprint(taskCwd(tree,t), t.auditLog, [t.outputFile], files)
               t.cancellationSnapshot = { at: Date.now(), file: t.outputFile, digest: files.find(([path]) => path === t.outputFile)?.[1] ?? null }
             } catch { /* Missing evidence must not prevent cancellation. */ }
           }
@@ -1236,7 +1237,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
           if (t.checkpoint) {
             if (t.granted && t.outputVersion) {
               const manifest: [string, string][] = []
-              await projectFingerprint(tree.cwd, t.auditLog, [t.outputVersion.file], manifest)
+              await projectFingerprint(taskCwd(tree,t), t.auditLog, [t.outputVersion.file], manifest)
               if (new Map(manifest).get(t.outputVersion.file) !== t.outputVersion.digest)
                 throw new Error('Checkpoint file changed. Release and re-read before resuming.')
             }
@@ -1297,7 +1298,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
       answered: current(tree, goal).some(t => t.routing === 'answered' && t.status === 'completed'),
       advisory: current(tree, goal).some(discussing), sessionId: goalSessionId(tree.data, goal), status: state(tree, goal),
       approvals: approvals(goal).map(a => ({ ...a, dismissed: native.dismissed(a.id) })),
-      tasks: tree.data.tasks.filter(t => t.goalId === goal.id).map(t => ({ ...summary(t, true), waits:t.waits, deliveries: t.deliveries, pool: t.pool, inputs: t.inputs, priority: t.priority,
+      tasks: tree.data.tasks.filter(t => t.goalId === goal.id).map(t => ({ ...summary(t, true), resumePoint:t.resumePoint, waits:t.waits, deliveries: t.deliveries, pool: t.pool, inputs: t.inputs, priority: t.priority,
         queuePosition: queue.includes(t) ? queue.filter(q => t.pool && !t.pool.claimedAt ? q.pool && !q.pool.claimedAt : q.memberId === t.memberId && (!q.pool || q.pool.claimedAt)).indexOf(t) + 1 : undefined, boardWait: t.boardWait, clarifying: discussing(t), plan: t.plan, cancellationSnapshot: t.cancellationSnapshot,
         permissionMode: t.permissionMode, shellApproved: t.shellApproved, capabilities: t.capabilities ?? capabilities(tree.cwd, tools(), { session: tree.session }),
         readFiles: t.readFiles, dependencies: t.plannedDependencies ?? t.dependencies, interfaces: t.interfaces, progress: t.progress, blockers: t.blockers, checks: t.checks,

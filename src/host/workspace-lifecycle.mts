@@ -1,4 +1,4 @@
-import { provision, taskCwd } from './team-workspace.mjs'
+import { provision, taskCwd, checkResume } from './team-workspace.mjs'
 import { interrupted, recoveryChecks } from './worker-delivery.mjs'
 import { discussing } from './requirements.mjs'
 import { stageUsage, stopReason, beforeFirstEdit } from './stage-limits.mjs'
@@ -169,7 +169,7 @@ export function createTaskLifecycle({ stageLimits, controller, workspaceRegistry
           !task.approvalId && !task.holdSlot && !task.boardWait && !task.pendingReport) {
         task.suspension = { at: Date.now(), sessionId: task.sessionId, generation: task.generation,
           scopes: [...task.writeScopes], checks: task.checks?.map(c => c.id) ?? [] }
-        delete task.outputBefore
+        if (!task.space) delete task.outputBefore
         delete task.outputVersion
         delete task.baseline
       }
@@ -351,6 +351,7 @@ export function createTaskLifecycle({ stageLimits, controller, workspaceRegistry
         if (!agent || sessionId !== task.sessionId || !ownsWorker(tree, task, agent.session) ||
             occupied(await stateOf(sessionId))) throw new Error('Suspended worker not available for exclusive resume')
         if (stopped()) return
+        checkResume(tree,task)
         delete task.suspension
       }
       if (!task.sessionId && task.goalId) await continueSession(tree, task, stopped)
@@ -395,6 +396,7 @@ export function createTaskLifecycle({ stageLimits, controller, workspaceRegistry
         if (prompted) await cancelTask(tree, task, true)
         return
       }
+      if (failure && !uncertain && task.space) delete task.granted
       task.status = uncertain ? 'starting' : failure === null ? 'running' : 'failed'
       if (task.goalId && failure === null) task.startedAt ??= Date.now()
       if (failure !== null) task.error = failure

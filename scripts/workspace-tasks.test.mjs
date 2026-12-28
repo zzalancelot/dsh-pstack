@@ -6624,6 +6624,54 @@ test('Workspace provider binds worker grants and independent acceptance to separ
     assert.equal(await readFile(join(other, 'a'), 'utf8'), 'candidate');
     await assert.rejects(readFile(join(f.cwd, 'a')));
 });
+test('Checkpoint cold recovery and cancellation do not replay a paused write', async (t) => {
+    const f = await fullFixture(t, { team: 'lite', isolated: true });
+    privateGit(f.cwd, 'init', '-q');
+    const a = await f.started((await teamBatch(f, 'pause', [{ id: 'A', prompt: 'one', outputFile: 'a' }])).tasks[0]);
+    await f.plan(a, 'a');
+    const path = join(f.agents.get(a.sessionId).session.header.cwd, 'a');
+    await writeFile(path, 'first');
+    await f.control(a.goalId, { action: 'pause', taskId: a.id });
+    const prior = (await f.view()).goals[0].tasks[0].resumePoint;
+    assert.ok(prior.snapshot);
+    await f.unload();
+    const restored = f.make();
+    await restored.list(f.root);
+    assert.deepEqual((await restored.full.center('root')).goals[0].tasks[0].resumePoint, prior);
+    await restored.full.control('root', { goalId: a.goalId, action: 'cancel-goal' });
+    await restored.list(f.root);
+    assert.equal((await restored.get(f.root, a.id)).status, 'cancelled');
+    assert.equal(await readFile(path, 'utf8'), 'first');
+    assert.equal(f.calls.filter(([k, r]) => k === 'prompt' && r.sessionId === a.sessionId).length, 1);
+});
+for (const change of [false, true])
+    test('Checkpoint waits for a user, lends the member and revalidates the private tree ' + change, async (t) => {
+        const f = await fullFixture(t, { team: 'lite', isolated: true });
+        privateGit(f.cwd, 'init', '-q');
+        const a = await f.started((await teamBatch(f, 'question', [{ id: 'A', prompt: 'one', outputFile: 'a' }])).tasks[0]);
+        await f.plan(a, 'a');
+        const path = join(f.agents.get(a.sessionId).session.header.cwd, 'a');
+        await writeFile(path, 'pending');
+        await f.work(a, { action: 'question', question: 'Choose a product label', choices: ['one', 'two'] });
+        f.stop(a);
+        await f.sync();
+        const g = (await f.view()).goals[0];
+        assert.equal(g.tasks[0].resumePoint.session, a.sessionId);
+        assert.deepEqual(g.tasks[0].resumePoint.files, ['a']);
+        const b = await f.started((await teamBatch(f, 'new', [{ id: 'A', prompt: 'new' }])).tasks[0]);
+        assert.notEqual(b.sessionId, a.sessionId);
+        await f.control(b.goalId, { action: 'cancel-goal' });
+        if (change)
+            await writeFile(path, 'uncertain');
+        const answer = { action: 'decide', approvalId: g.approvals[0].id, answer: 'one' };
+        await f.control(a.goalId, answer, 'user');
+        await assert.rejects(f.control(a.goalId, answer, 'user'), /Stale approval/);
+        const prior = await f.started(await f.tasks.get(f.root, a.id));
+        assert.equal(prior.status, change ? 'failed' : 'running');
+        assert.equal(prior.sessionId, a.sessionId);
+        assert.equal(f.calls.filter(([k, r]) => k === 'prompt' && r.sessionId === a.sessionId).length, change ? 1 : 2);
+        await assert.rejects(readFile(join(f.cwd, 'a')));
+    });
 test('Team wait closes reasons at switch and terminal persistence', () => {
     const data = { team: { enabled: true }, goals: [{ id: 'g', approvals: [{ id: 'u', kind: 'upgrade', status: 'pending' }] }] };
     const job = { goalId: 'g', status: 'parked', approvalId: 'u' };

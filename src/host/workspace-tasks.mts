@@ -1,4 +1,4 @@
-import { taskCwd } from './team-workspace.mjs'
+import { taskCwd, checkpointTask } from './team-workspace.mjs'
 import { createBudget } from './team-budget.mjs'
 import { trackWait, configureTeam, teamOn, syncMembers, currentMember, recordDeliveries } from './persistent-team.mjs'
 import { channel } from 'node:diagnostics_channel'
@@ -231,6 +231,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
     if (data.team) for (const t of data.tasks) {
       if (t.memberId) t.permissionMode ??= settings.workerPermissions === 'ask' || settings.workerPermissions === 'strict' ? settings.workerPermissions : 'inherit'
     }
+    for (const t of data.tasks) checkpointTask(tree,t)
     syncMembers(data)
     for (const t of data.tasks) trackWait(data,t)
     recordDeliveries(data)

@@ -139,6 +139,43 @@ export const sharedProvider: WorkspaceProvider={
   checkpoint:unsupported,fork:unsupported,restore:unsupported,diff:unsupported,merge:unsupported,discard:()=>{}
 }
 
+function permissions(t:Task) {
+  return JSON.stringify([t.mode,t.permissionMode,t.parentReadOnly,t.shellApproved,t.requiredMode])
+}
+export function checkpointTask(tree:Tree,t:Task) {
+  if(!t.space || !t.memberId || !t.sessionId || !t.generation || !t.revision || t.status!=='parked' || t.granted ||
+    t.resourceLease || t.holdSlot || t.checkpoint?.hold || t.pendingReport || t.boardWait || (t.resumePoint&&!t.resumePoint.consumed))return
+  const approval=tree.data.goals?.find(g=>g.id===t.goalId)?.approvals.find(a=>a.id===t.approvalId)
+  if(!t.paused && approval?.kind!=='question')return
+  taskCwd(tree,t)
+  const files=gitProvider.diff(t.space)
+  if(files.some(p=>!t.writeScopes.some(s=>s===p||p.startsWith(s+'/'))))throw new Error('Checkpoint scope mismatch')
+  t.resumePoint={at:Date.now(),task:t.id,revision:t.revision,space:t.space.id,base:t.space.base,
+    snapshot:gitProvider.checkpoint(t.space),session:t.sessionId,member:t.memberId,generation:t.generation,
+    permission:permissions(t),approval:approval?.id??null,files,effects:(t.activity??[]).map(a=>a.callId)}
+  t.suspension??={at:Date.now(),sessionId:t.sessionId,generation:t.generation,scopes:[...t.writeScopes],checks:t.checks?.map(c=>c.id)??[]}
+  t.checks=[]
+}
+export function checkResume(tree:Tree,t:Task) {
+  const point=t.resumePoint
+  if(!point||point.consumed)return
+  const g=tree.data.goals?.find(g=>g.id===t.goalId)
+  if(!t.space||point.space!==t.space.id||t.space.base!==point.base||point.task!==t.id||point.member!==t.memberId||
+     point.session!==t.sessionId||point.revision!==g?.revision||g.status==='cancelled'||t.resourceLease||
+     point.permission!==permissions(t)||t.approvalId||t.paused||
+     (point.approval&&!g.approvals.some(a=>a.id===point.approval&&a.status==='answered'&&a.revision===g.revision))||
+     JSON.stringify(point.effects)!==JSON.stringify((t.activity??[]).map(a=>a.callId))||
+     gitProvider.checkpoint(t.space)!==point.snapshot)throw new Error('Stale checkpoint or authority')
+  for(const file of new Set([...point.files,...t.readFiles??[],...t.outputFile?[t.outputFile]:[]])) {
+    if(!publicFile(file))throw new Error('Invalid checkpoint path')
+    const base=join(rootFor(t.space),'snapshot')
+    if(lstatSync(join(base,file),{throwIfNoEntry:false})?.isDirectory())throw new Error('Directory evidence requires fresh review')
+    const expected=bytes(base,file),actual=bytes(tree.cwd,file)
+    if(expected?!actual?.equals(expected):actual)throw new Error('Checkpoint source changed')
+  }
+  point.consumed=Date.now()
+}
+
 export function provision(tree:Tree,t:Task) {
   if(t.space){taskCwd(tree,t);return}
   if(!tree.data.team?.isolated||!tree.data.goals?.some(g=>g.id===t.goalId&&g.teamId))return
