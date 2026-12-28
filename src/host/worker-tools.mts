@@ -46,6 +46,8 @@ export function registerWorkerTools({ tools, assignment, worker, clarify, select
       draftId: text, evidenceId: text, line: { type: 'integer', minimum: 1 }, pageId: text, offset: { type: 'integer', minimum: 0 },
       capability: { ...text, maxLength: 160, description: 'Short capability, category or exact skill name' }, plan: text, writeScopes: strings,
       dependencies: strings, readFiles: strings, interfaces: strings, resourcePools: resourcePoolsSchema,
+      alternatives: {type:'array',maxItems:2,items:{type:'object',additionalProperties:false,required:['choice','find','replace'],
+        properties:{choice:text,find:text,replace:{type:'string',maxLength:512}}}},
       question: text, choices: strings, verdict: { type: 'string', enum: ['PASS','ISSUES','BLOCKED','PARTIAL'] },
       stages: { type: 'array', minItems: 1, maxItems: 24, description: 'Optional. Omit for single results. All PASS or PARTIAL. Each PASS or ISSUES requires a pstack_check result id. Include blocked reasons.',
         items: { type: 'object', additionalProperties: false, required: ['name','verdict','evidence'],

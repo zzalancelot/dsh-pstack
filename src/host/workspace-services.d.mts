@@ -107,6 +107,7 @@ export interface WorkspaceSettings {
   verificationModel?: string
   verificationCli?: string
   aliases?: readonly string[]
+  teamSpeculation?: number
   teamWorkspace?: string
   teamGovernance?: boolean
   teamModels?: number
@@ -196,6 +197,7 @@ export interface Control {
   approvalId?: string
 }
 export interface WorkerInput {
+  alternatives?: import('./team-speculation.mjs').Option[]
   to?: string[]
   revision?: number
   key?: string

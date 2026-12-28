@@ -1,3 +1,4 @@
+import { reconcileOptions } from './team-speculation.mjs'
 import { taskCwd, checkpointTask } from './team-workspace.mjs'
 import { createBudget } from './team-budget.mjs'
 import { trackWait, configureTeam, teamOn, syncMembers, currentMember, recordDeliveries } from './persistent-team.mjs'
@@ -197,6 +198,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
     configureTeam(data, settings.persistentTeam)
     if (data.team) {
       data.team.isolated = settings.teamWorkspace==='git' && data.team.enabled
+      data.team.speculation=data.team.isolated?Math.min(2,settings.teamSpeculation??0):0
       if (settings.teamElastic && settings.persistentTeam === 'standard') {
         data.team.elastic = { min: settings.teamMinWorkers ?? 0, max: settings.teamMaxWorkers ?? 8, idleMs: (settings.teamIdleSeconds ?? 300) * 1000 }
         if (data.team.elastic.min && !data.team.members.length) data.team.members.push({id:'worker-1', generation:0})
@@ -231,7 +233,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
     if (data.team) for (const t of data.tasks) {
       if (t.memberId) t.permissionMode ??= settings.workerPermissions === 'ask' || settings.workerPermissions === 'strict' ? settings.workerPermissions : 'inherit'
     }
-    for (const t of data.tasks) checkpointTask(tree,t)
+    for (const t of data.tasks) { checkpointTask(tree,t); reconcileOptions(tree,t) }
     syncMembers(data)
     for (const t of data.tasks) trackWait(data,t)
     recordDeliveries(data)

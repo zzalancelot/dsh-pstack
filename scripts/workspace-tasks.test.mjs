@@ -8,6 +8,7 @@ import { mkdtemp, mkdir, readFile, writeFile, rm, readdir } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { registerSessionRuntime } from '../lib/session-runtime.mjs';
+import { planOptions, reconcileOptions } from '../lib/team-speculation.mjs';
 import { gitProvider, integrate, git as privateGit } from '../lib/team-workspace.mjs';
 import { createBudget } from '../lib/team-budget.mjs';
 import { trackWait, sleepIdle } from '../lib/persistent-team.mjs';
@@ -6754,6 +6755,40 @@ test('Team decision shares an exact product answer only for this revision and ne
     assert.deepEqual(view.decisions.map((d) => d.source), ['user', 'worker']);
     await f.control(r.goalId, { action: 'cancel-goal' });
     assert.ok((await f.view()).goals[0].decisions.every((d) => d.invalidatedAt));
+});
+test('Speculative text candidates require a fresh user answer, obey limits and leave original bytes untouched', async (t) => {
+    const f = await fullFixture(t);
+    privateGit(f.cwd, 'init', '-q');
+    const space = gitProvider.create(f.cwd);
+    await writeFile(join(space.cwd, 'label.txt'), 'pending');
+    const job = { id: 'task', memberId: 'a', revision: 1, goalId: 'g', outputFile: 'label.txt', role: 'worker', mode: 'standard',
+        space, granted: true, writeScopes: ['label.txt'], status: 'running' };
+    const goal = { id: 'g', revision: 1, approvals: [{ id: 'u', kind: 'upgrade', taskIds: ['task'], revision: 1, status: 'answered' },
+            { id: 'q', kind: 'question', taskIds: ['task'], revision: 1, status: 'pending' }] };
+    const tree = { data: { tasks: [job], goals: [goal], team: { speculation: 0 } } };
+    const choices = ['yes', 'no'], options = choices.map(choice => ({ choice, find: 'pending', replace: choice }));
+    const propose = () => planOptions(tree, job, goal, options, choices);
+    assert.throws(propose, /not authorized/);
+    tree.data.team.speculation = 1;
+    assert.throws(propose, /not authorized/);
+    tree.data.team.speculation = 2;
+    job.proposal = { ...propose(), approval: 'q' };
+    job.status = 'parked';
+    job.granted = false;
+    Object.assign(job, { resumePoint: {} });
+    reconcileOptions(tree, job);
+    const branches = job.proposal.branches;
+    assert.equal(branches.length, 2);
+    assert.equal(job.proposal.selected, undefined);
+    assert.equal(await readFile(join(branches[0].space.cwd, 'label.txt'), 'utf8'), 'yes');
+    goal.approvals[1].status = 'answered';
+    job.answer = { question: 'label', actor: 'user', answer: 'no' };
+    reconcileOptions(tree, job);
+    assert.equal(job.proposal.status, 'confirmed');
+    assert.equal(job.proposal.selected?.choice, 'no');
+    for (const b of branches)
+        await assert.rejects(readFile(join(b.space.cwd, 'label.txt')));
+    assert.equal(await readFile(join(space.cwd, 'label.txt'), 'utf8'), 'pending');
 });
 test('Team wait closes reasons at switch and terminal persistence', () => {
     const data = { team: { enabled: true }, goals: [{ id: 'g', approvals: [{ id: 'u', kind: 'upgrade', status: 'pending' }] }] };
