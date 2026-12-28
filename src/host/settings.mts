@@ -107,6 +107,8 @@ export function normalizeConfig(config: unknown) {
     autoAuthorizeModels: merged.autoAuthorizeModels !== false,
     stageLimits: normalizeLimits(merged.stageLimits),
     workerPermissions: workerPermissions === 'strict' || workerPermissions === 'ask' ? workerPermissions : 'inherit',
+    teamDeliveryMode: merged.teamDeliveryMode==='owner'&&merged.persistentTeam==='standard'&&merged.teamWorkspace==='git'&&
+      merged.teamBusiness===true&&merged.teamATDD===true?'owner' as const:'legacy' as const,
     teamATDD: merged.teamATDD===true && merged.teamBusiness===true,
     teamBusiness: merged.teamBusiness===true,
     teamSpeculation: integer(merged.teamSpeculation,0,2,0),

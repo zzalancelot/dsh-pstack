@@ -107,6 +107,7 @@ export interface WorkspaceSettings {
   verificationModel?: string
   verificationCli?: string
   aliases?: readonly string[]
+  teamDeliveryMode?:'legacy'|'owner'
   teamATDD?:boolean
   teamBusiness?: boolean
   teamSpeculation?: number

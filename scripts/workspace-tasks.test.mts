@@ -22,7 +22,7 @@ import { normalizeConfig } from '../lib/settings.mjs'
 
 interface QuestionReply { answers: { id: string; selected: string[] }[] }
 interface WorkerTask extends Fixture { sessionId: string; id: string }
-interface FixtureOptions { atdd?:boolean; business?:boolean; isolated?:boolean; elastic?: boolean; maxWorkers?: number; team?: string; fail?: string; concurrency?: number; deferServices?: string[] }
+interface FixtureOptions { owner?:boolean; atdd?:boolean; business?:boolean; isolated?:boolean; elastic?: boolean; maxWorkers?: number; team?: string; fail?: string; concurrency?: number; deferServices?: string[] }
 type BaseFixture = Awaited<ReturnType<typeof fixture>>
 type WorkspaceFixture = Omit<BaseFixture, 'start'>
 type FullFixture = Awaited<ReturnType<typeof fullFixture>>
@@ -79,7 +79,7 @@ async function fixture(t: TestContext, options: FixtureOptions = {}) {
   const hooks = new Map()
   const ctx: Fixture = { get: (name: string) => services[name], effect(setup: () => Cleanup) { disposers.push(setup()) }, on: (key: string, fn: Hook) => hooks.set(key, fn), hooks }
   const runtime: Fixture = { enabled: true, isActive: (session: Fixture) => session.active, execution: () => ({ participants: [] }) }
-  const settings = normalizeConfig({ teamATDD:options.atdd,teamBusiness:options.business, teamWorkspace:options.isolated?'git':'shared', teamElastic:options.elastic, teamMaxWorkers:options.maxWorkers, persistentTeam: options.team, taskConcurrency: options.concurrency ?? 2 })
+  const settings = normalizeConfig({ teamDeliveryMode:options.owner?'owner':'legacy',teamATDD:options.atdd,teamBusiness:options.business, teamWorkspace:options.isolated?'git':'shared', teamElastic:options.elastic, teamMaxWorkers:options.maxWorkers, persistentTeam: options.team, taskConcurrency: options.concurrency ?? 2 })
   const make = () => registerWorkspaceTasks(ctx, settings, runtime)
   const tasks = make()
   // Most scenarios need the worker after startup. Only poll starting tasks,
@@ -6673,6 +6673,25 @@ async function teamBatch(f: FullFixture, callId: string, tasks: Fixture[],busine
     content: [{ type: 'text', text: callId }] } })
   return f.definitions.get('pstack_task_parallel').definition.execute({ tasks,business }, { agent: f.root, callId })
 }
+
+test('Business gates owner keeps three criteria in one Standard assignment across replay',async t=>{
+  assert.equal(normalizeConfig({teamDeliveryMode:'owner',persistentTeam:'lite'}).teamDeliveryMode,'legacy')
+  const f=await fullFixture(t,{team:'standard',isolated:true,business:true,atdd:true,owner:true})
+  privateGit(f.cwd,'init','-q')
+  const send=()=>teamBatch(f,'one result',[{id:'A',prompt:'one result',outputFile:'api.mjs'}],
+    ['zero','positive','negative'].map(id=>({id,owner:'A',criterion:id})))
+  await send();await send();await f.sync()
+  const {goals}=await f.view()
+  assert.equal(goals.length,1)
+  const [g]=goals
+  assert.equal(g.deliveryPolicy.mode,'owner')
+  assert.equal(g.tasks.length,1)
+  assert.equal(g.business.items.length,3)
+  assert.ok(g.business.items.every((x:Fixture)=>x.author===g.tasks[0].id&&!x.reviewer))
+  assert.equal(g.approvals[0].kind,'upgrade')
+  await f.control(g.id,{action:'decide',approvalId:g.approvals[0].id,answer:'approve'},'user')
+  assert.equal((await f.started((await f.view()).goals[0].tasks[0])).mode,'standard')
+})
 
 // Only the model, controller and Bash transport are fixtures. Execute real Node
 // assertions in each assigned directory and never trust a fabricated exit code.

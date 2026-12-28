@@ -40,6 +40,10 @@ export function declareBusiness(cwd:string,goal:Goal,tasks:Task[],input:unknown,
     if(row.manual===true){item.state='manual';continue}
     if(generate&&row.file===undefined&&!owner.parentReadOnly){
       item.generated=true
+      if(goal.deliveryPolicy?.mode==='owner'){
+        item.author=owner.id
+        item.file='acceptance-'+goal.id+'-r'+goal.revision+'-'+item.id+'.case.mjs'
+      }
       item.state='draft'
       continue
     }

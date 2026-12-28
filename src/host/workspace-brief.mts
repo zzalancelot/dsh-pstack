@@ -200,6 +200,10 @@ export function goalBrief(tree: Tree, task: Task, environment?: {protocol?: stri
     taskType: task.taskType, updatedDependency: task.updatedDependency, previousPlanForReference: task.resumeFrom, replanRequired: task.replan, criteria: task.criteria,
     peers: current(tree, goal).filter(t => t.id !== task.id).map(t => [t.id, t.title]),
     mandatorySuites: task.mandatorySuites, decision: task.answer, plan: task.plan, scopes: task.writeScopes, resources: task.resourcePools }
+  if(goal.deliveryPolicy?.mode==='owner')info.ownership={
+    original:goal.original,changes:goal.changes,revision:goal.revision,
+    conditions:goal.business?.items.filter(c=>c.task===(task.repairOf??task.id)),
+    rule:'Own design, implementation, tests and local fixes. Delegate internally via pstack_collaboration only when needed and authorized. Register each new .case.mjs and implementation path. Write named node:test cases with node:assert/strict against public behavior. Run them explicitly. Preserve existing tests. Report evidence and remaining risks. Ask Human for product ambiguity or permission. Final review is independent.'}
   if(task.contractTask){
     const qa=task.contractTask
     info.contract={...qa,human:goal.original,changes:goal.changes,

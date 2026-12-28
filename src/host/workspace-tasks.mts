@@ -939,7 +939,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
           if (source?.kind !== 'skill-invocation' || source.form !== 'instructions' ||
               !source.name || !['pstack', ...(settings.aliases ?? [])].includes(source.name)) return m
           // Preserve the invocation identity for mode activation and replay.
-          return { ...m, content: [{ type: 'text', text: 'Full pstack coordinator. Follow the current phase instructions. Forward every new request unchanged. Never classify or solve it yourself.' }] }
+          return { ...m, content: [{ type: 'text', text: settings.teamDeliveryMode==='owner'?'Full coordinator. Preserve the original request. Assign independently deliverable outcomes and observable criteria only. Never implement, poll or prescribe internal steps.':'Full pstack coordinator. Follow the current phase instructions. Forward every new request unchanged. Never classify or solve it yourself.' }] }
         })
         return { ...decision, messages }
       }
