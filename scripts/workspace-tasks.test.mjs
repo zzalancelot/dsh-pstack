@@ -6617,6 +6617,7 @@ test('Workspace provider binds worker grants and independent acceptance to separ
     assert.ok(f.tasks.writeDenial(agent.session, f.cwd, { path: 'a' }));
     assert.equal(f.tasks.writeDenial(agent.session, cwd, { path: 'a' }), undefined);
     await writeFile(join(cwd, 'a'), 'candidate');
+    f.settings.teamWorkspace = 'shared'; // rollback only affects new intake
     await f.finish(a);
     const review = await f.started((await f.view()).goals[0].tasks.at(-1));
     const other = f.agents.get(review.sessionId).session.header.cwd;

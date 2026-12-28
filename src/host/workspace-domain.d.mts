@@ -246,6 +246,7 @@ export interface Goal {
   decisions?: TeamDecision[]
   requestId?: string
   teamId?: string
+  isolated?: boolean
   board?: import('../shared/board.mjs').BoardPost[]
   repairBlock?: { review: string, owner: string, route: string, reason: string }
   analysis?: { mode: 'single' | 'parallel', requiredCapabilities: string[] }

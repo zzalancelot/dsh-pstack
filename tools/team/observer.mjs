@@ -57,6 +57,8 @@ export function apply(ctx) {
         wait:t.waits?.at(-1)?.end===undefined?t.waits?.at(-1)?.reason:undefined,
         approvalKind:goal?.approvals.find(a=>a.id===t.approvalId)?.kind,
         phase:t.phase,approval:t.approvalId,paused:t.paused,blockers:t.blockers,granted:t.granted,claimed:t.pool?.claimedAt,
+        integrated:t.integrated?.at,repair:t.repairOf,resumed:t.resumePoint?.consumed,speculation:t.proposal?.status,
+        failure:t.status==='failed'?(/conflict/i.test(t.error)?'conflict':/closeout/i.test(t.error)?'closeout':'other'):undefined,
         space:t.space?.id,member:t.memberId,generation:t.generation,priority:t.priority,mode:t.mode,status:t.status,role:t.role,start:t.startedAt,output:t.outputVersion,
         report:t.report?.verdict,checks:t.checks?.map(c=>[c.id,c.passed]),state:goal?.status,
         approvals:goal?.approvals.filter(a=>a.taskIds.includes(t.id)).map(a=>[a.kind,a.at,a.resolvedAt,a.status])}

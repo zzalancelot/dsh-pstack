@@ -146,6 +146,7 @@ export function parallelIntake(tree: Tree, input: unknown, request: string | und
   if (result.data.team?.enabled) {
     result.data.team = structuredClone(result.data.team)
     result.goal.teamId = result.data.team.id
+    result.goal.isolated = !!result.data.team.isolated
   }
   const ids = new Map<string, string>()
   const holders = new Set(plan.map(r => r.afterCheckpoint))
@@ -442,7 +443,7 @@ function blockedBy(tree: Tree, task: Task, cwdPeers: Task[] = []) {
 }
 function reserveAcceptance(tree: Tree, task: GoalTask, cwdPeers: Task[]) {
   task.blockers = blockedBy(tree, task, cwdPeers)
-  if(tree.data.team?.isolated){
+  if(tree.data.goals?.find(g=>g.id===task.goalId)?.isolated){
     const earlier=tree.data.tasks.slice(0,tree.data.tasks.indexOf(task)).find(p=>p.role==='acceptance'&&unfinished(p)&&!p.paused&&!p.approvalId)
     task.blockers=earlier?[earlier.id]:[]
     if(earlier)task.waitCause='resource'

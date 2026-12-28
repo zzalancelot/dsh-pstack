@@ -233,7 +233,17 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
     if (data.team) for (const t of data.tasks) {
       if (t.memberId) t.permissionMode ??= settings.workerPermissions === 'ask' || settings.workerPermissions === 'strict' ? settings.workerPermissions : 'inherit'
     }
-    for (const t of data.tasks) { checkpointTask(tree,t); reconcileOptions(tree,t) }
+    for (const t of data.tasks) {
+      try { checkpointTask(tree,t) }
+      catch {
+        t.error='Private checkpoint failed. Inspect the retained worktree before retrying.'
+        t.status='failed'
+        t.granted=false
+        t.paused=false
+        t.updatedAt=Date.now()
+      }
+      reconcileOptions(tree,t)
+    }
     syncMembers(data)
     for (const t of data.tasks) trackWait(data,t)
     recordDeliveries(data)
