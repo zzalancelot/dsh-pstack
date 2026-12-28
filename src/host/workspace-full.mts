@@ -202,7 +202,9 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
       const request = command && isCommand(command) ? original?.trimStart().slice(command.length).trimStart() : original
       if (!args && (!request?.trim() || request.startsWith(summaryPrefix))) throw new Error('Missing user request')
       const { data, goal, tasks } = parallel ? parallelIntake(tree, parallel.tasks, request, taskId, callId, available) : intake(tree, args, request, taskId, callId, available)
-      if(goal.teamId)goal.deliveryPolicy={version:1,tiered:!!settings.teamRiskReview,mode:settings.teamDeliveryMode??'legacy',atdd:!!settings.teamATDD,standard:settings.persistentTeam==='standard'}
+      if(goal.teamId)goal.deliveryPolicy={version:settings.teamDeliveryMode==='owner'?2:1,tiered:!!settings.teamRiskReview,mode:settings.teamDeliveryMode??'legacy',atdd:!!settings.teamATDD,standard:settings.persistentTeam==='standard'}
+      if(goal.deliveryPolicy?.version===2&&tasks.some(t=>t.afterCheckpoint&&tasks.find(o=>o.id===t.afterCheckpoint)?.delivery!=='hold'))
+        throw Error('Owner delivery needs complete outcomes. Use dependencies for completed inputs, not temporary checkpoint barriers.')
       if(goal.teamId&&settings.teamBusiness&&tasks.some(t=>!t.parentReadOnly))goal.business=declareBusiness(tree.cwd,goal,tasks,parallel?.business,settings.teamATDD)
       const rpcId = raw?.data.source?.rpcId
       if (goal.teamId && rpcId) {

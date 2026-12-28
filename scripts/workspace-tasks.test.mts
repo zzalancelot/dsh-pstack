@@ -6874,13 +6874,14 @@ test('Business gates owner locks a failing example, rejects wrong behavior and a
   const agent=f.agents.get(owner.sessionId)
   const file=goal.business.items[0].file
   const write=(path:string,body:string)=>writeFile(join(agent.session.header.cwd,path),body)
-  await f.plan(owner,file,{writeScopes:[file,'api.mjs']})
+  await f.plan(owner,'api.mjs')
   const body='import test from "node:test";import assert from "node:assert/strict";test("six",async()=>assert.equal((await import("./api.mjs")).n,6))'
   assert.match(f.tasks.writeDenial(agent.session,agent.session.header.cwd,{path:'api.mjs'})??'',/Before implementation/)
   assert.equal(f.tasks.writeDenial(agent.session,agent.session.header.cwd,{path:file}),undefined)
   await write(file,body)
-  await f.definitions.get('pstack_check').definition.execute({suite:'custom',script:'node --version'},
-    {agent,signal:new AbortController().signal})
+  const prepare=()=>f.definitions.get('pstack_check').definition.execute({suite:'prepare'},{agent,signal:new AbortController().signal})
+  await prepare()
+  await prepare()
   assert.match(f.tasks.writeDenial(agent.session,agent.session.header.cwd,{path:file})??'',/Locked example/)
   assert.equal(f.tasks.writeDenial(agent.session,agent.session.header.cwd,{path:'api.mjs'}),undefined)
   await write('api.mjs','export const n=5')
@@ -6890,8 +6891,7 @@ test('Business gates owner locks a failing example, rejects wrong behavior and a
   await write(file,body)
   await write('api.mjs','export const n=6')
   await f.check(owner)
-  await f.definitions.get('pstack_check').definition.execute({suite:'custom',script:'node --version'},
-    {agent,signal:new AbortController().signal})
+  await prepare()
   await f.work(owner,{action:'report',verdict:'PASS',evidence:'local green'})
   finishChild(f,owner);f.stop(owner);await f.sync()
   const review=await f.started((await g()).tasks.at(-1))

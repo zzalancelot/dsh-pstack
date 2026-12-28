@@ -254,7 +254,7 @@ export interface TeamDecision {
   kind:'question'|'localOrder', question:string, choices:string[], answer:string, invalidatedAt?:number
 }
 export interface Goal {
-  deliveryPolicy?:{version:1,mode:'owner'|'legacy',atdd:boolean,standard:boolean,tiered?:boolean}
+  deliveryPolicy?:{version:1|2,mode:'owner'|'legacy',atdd:boolean,standard:boolean,tiered?:boolean}
   releasedBusiness?: import('./team-business.mjs').Contract
   business?: import('./team-business.mjs').Contract
   decisions?: TeamDecision[]

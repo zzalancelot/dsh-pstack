@@ -540,7 +540,8 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
       if(task&&examples?.length){
         const test=examples.some(c=>c.file===target)
         if(test&&task.selfTests)return 'Locked example. Request revision instead of editing acceptance evidence.'
-        if(!test&&!task.selfTests)return 'Before implementation write all named node:test examples with node:assert, then call pstack_check suite=custom script="node --version" to lock the failing baseline: '+examples.map(c=>c.file).join(', ')
+        if(!test&&!task.selfTests&&tree?.data.goals?.find(g=>g.id===task.goalId)?.deliveryPolicy?.version===1)return 'Before implementation run pstack_check suite=custom script="node --version" with all assigned examples'
+        if(!test&&!task.selfTests)return 'Before implementation write all named node:test examples with node:assert, then call pstack_check suite=prepare without script to lock the failing baseline: '+examples.map(c=>c.file).join(', ')
       }
       if(tree&&task&&tree.data.goals?.some(g=>g.business?.items.some(c=>c.file===target&&c.author!==task.id&&g.status!=='cancelled'&&g.business?.status!=='invalidated')))return 'Protected business test'
       if (!target || target === '..' || target.startsWith('../') || isAbsolute(target) ||

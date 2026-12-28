@@ -47,6 +47,7 @@ export function createWorkerChecks({ ctx, tools, pool, assignment, locked, save,
   // under lock, release it during execution, then match the attempt before saving.
   async function check(args: WorkerInput, exec: TaskExecution, job: Assignment, active: (tree: Tree) => GoalTask) {
     const id = job.coordinatorSessionId
+    if(args.suite==='prepare'&&args.script==='node --version')delete args.script
     const suite = args.suite
     if (!suite) throw new Error('Unknown suite')
     const listing = args.suite === 'inventory'
@@ -69,7 +70,7 @@ export function createWorkerChecks({ ctx, tools, pool, assignment, locked, save,
         return { discoveryOnly: true, counts: JSON.parse(listing.output),
           next: 'Use glob/read for files. This listing is not test evidence. Use pstack_check for actual tests or runtime HTTP checks.' }
       }
-    } else checkScript(suite, args.script)
+    } else if(suite!=='prepare')checkScript(suite, args.script)
     const tree = await open(id)
     if (!listing) {
       const candidate = active(tree)
@@ -83,6 +84,45 @@ export function createWorkerChecks({ ctx, tools, pool, assignment, locked, save,
         await locked(id, () => save(tree))
         throw new Error('Sandbox unavailable. Use inventory and scoped reads, or report BLOCKED for missing proof.')
       }
+    }
+    const owner=active(tree),contract=lookup(tree,owner.goalId)
+    if(suite==='prepare'){
+      const examples=contract.business?.items.filter(c=>c.self&&!c.carried&&c.author===owner.id&&c.task===owner.id)??[]
+      const space=owner.space
+      if(contract.deliveryPolicy?.version!==2||!examples.length||!space||!owner.granted||owner.paused||owner.approvalId||
+        owner.revision!==contract.revision||args.script!==undefined)throw Error('Use prepare without script after owner registration')
+      const revision=contract.revision
+      const manifest=()=>examples.map(c=>{
+        const file=c.file!,body=bytes(job.cwd,file)
+        if(!body||!body.toString().includes('node:test')||!body.toString().includes('node:assert')||!owner.writeScopes.includes(file))
+          throw Error('Write the assigned example first: '+file)
+        return {file,hash:digest(body),revision,base:space.base}
+      })
+      const files=manifest()
+      if(owner.selfTests){
+        if(owner.selfTests.length!==files.length||files.some(f=>!owner.selfTests?.some(s=>s.file===f.file&&s.hash===f.hash&&s.base===f.base&&s.revision===revision)))
+          throw Error('Stale baseline example')
+        return {prepared:true,reused:true}
+      }
+      const clean=()=>!gitProvider.diff(space).some(p=>!files.some(f=>f.file===p))
+      if(!clean())throw Error('Prepare examples before implementation')
+      const captured=[]
+      for(const file of files){
+        if(active(tree)!==owner||shellGate(owner,job))throw Error('Stale authority')
+        const check=randomUUID()
+        const r=await runCheck(tools(),{...exec,callId:check,agent:exec.agent,signal:exec.signal},job.cwd,owner,'node',undefined,ctx.get('sandbox'),file.file)
+        if(!r.terminal||r.exitCode!==1||!r.outputHash||!/^# fail [1-9]\d*$/m.test(r.output)||
+          !['skipped','cancelled','todo'].every(k=>r.output.includes('# '+k+' 0')))throw Error('Expected failing named case. Confirm already satisfied behavior with Human.')
+        captured.push({...file,outputHash:r.outputHash,check})
+      }
+      const evidence=captured
+      return locked(id,async()=>{
+        if(active(tree)!==owner||contract.revision!==revision||owner.paused||owner.approvalId||!owner.granted||owner.selfTests||
+          !clean()||JSON.stringify(files)!==JSON.stringify(manifest()))throw Error('Stale preparation')
+        owner.selfTests=evidence
+        await save(tree)
+        return {prepared:true,next:'Implement and run suite=node'}
+      })
     }
     // Recheck the prerequisite on every attempt so a new manifest unblocks immediately.
     if (['npm','check','integration','e2e'].includes(suite) && !existsSync(resolve(job.cwd, 'package.json')))
@@ -156,7 +196,7 @@ export function createWorkerChecks({ ctx, tools, pool, assignment, locked, save,
           dataProof={version:r.fingerprint,check:attempt.id,root:task.businessBase,hash:trusted.hash!,output:r.outputHash}
       }
       const examples=goal.business?.items.filter(c=>c.self&&!c.carried&&c.author===task.id)??[]
-      if(examples.length&&task.space&&result.terminal&&(suite==='node'||(suite==='custom'&&result.passed&&!task.selfTests))){
+      if(examples.length&&task.space&&result.terminal&&(suite==='node'||(goal.deliveryPolicy?.version!==2&&suite==='custom'&&result.passed&&!task.selfTests))){
         const baseline=suite==='custom'
         if(baseline&&gitProvider.diff(task.space).some(p=>!examples.some(c=>c.file===p)))throw Error('Capture examples before implementation')
         const captured=[]
@@ -166,7 +206,7 @@ export function createWorkerChecks({ ctx, tools, pool, assignment, locked, save,
           if(!body||!body.toString().includes('node:test')||!body.toString().includes('node:assert')||
             !task.writeScopes.includes(file)||active(tree)!==task||task.paused||shellGate(task,job))throw Error('Missing authorized owner case')
           const hash=digest(body)
-          if(!baseline&&!task.selfTests?.some(x=>x.hash===hash&&x.file===file))throw Error('Missing or changed baseline example')
+          if(!baseline&&!task.selfTests?.some(x=>x.hash===hash&&x.file===file))throw Error('Missing or changed baseline example. Run suite=prepare before implementation')
           const r=await runCheck(tools(),{...exec,callId:randomUUID(),agent:exec.agent,signal:exec.signal},
             job.cwd,task,'node',undefined,ctx.get('sandbox'),file)
           if(!r.terminal||r.fingerprint!==result.fingerprint||!r.outputHash||

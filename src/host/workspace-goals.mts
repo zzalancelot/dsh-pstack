@@ -1,4 +1,5 @@
 import { baseVersion,dataRequest,lockTests, routeFailures, assertBusiness, validateBusiness, requirements } from './team-business.mjs'
+import {bytes,git} from './team-workspace.mjs'
 import { gitProvider, integrate, taskCwd } from './team-workspace.mjs'
 import { confirmedDecision, enroll, memberReady, inputState } from './persistent-team.mjs'
 import { waitingForPost, reviewPost } from './workspace-board.mjs'
@@ -495,8 +496,20 @@ export async function registerPlan(tree: Tree, task: Task, args: Plan, scopes: (
   const dependencies = list([...(task.plannedDependencies ?? []), ...(args.dependencies ?? task.dependencies ?? [])])
   validateDependencies(tree, task, dependencies)
   const pools = resourcePools(args.resourcePools ?? task.resourcePools)
-  const writeScopes = scopes([ ...task.writeScopes, ...(args.writeScopes ?? []) ])
   const businessGoal=lookup(tree,task.goalId)
+  const auto:string[]=[]
+  if(businessGoal.deliveryPolicy?.version===2&&task.mode==='standard'&&task.space&&task.role==='worker'&&
+     !task.approvalId&&!task.parentReadOnly&&task.revision===businessGoal.revision&&args.writeScopes?.length){
+    for(const c of businessGoal.business?.items??[]){
+      if(!c.self||c.carried||c.author!==task.id||c.task!==task.id)continue
+      const file='acceptance-'+businessGoal.id+'-r'+task.revision+'-'+c.id+'.case.mjs'
+      if(file!==c.file||bytes(tree.cwd,file)||git(tree.cwd,'ls-files','--cached','--',file)||
+        git(tree.cwd,'diff','--cached','--name-only','--',file)||(!task.writeScopes.includes(file)&&bytes(task.space.cwd,file)))
+        throw Error('Protected owner example collision')
+      auto.push(file)
+    }
+  }
+  const writeScopes = scopes([...new Set([...task.writeScopes,...(args.writeScopes??[]),...auto])])
   if(task.contractTask&&writeScopes.some(p=>task.contractTask!.kind!=='author'||p!==task.contractTask!.file))
     throw Error('Test writer restricted to assigned check')
   if(businessGoal.business&&requirements(tree,businessGoal).some(c=>c.author!==task.id&&c.file&&
