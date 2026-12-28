@@ -5,11 +5,22 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {telemetry} from './telemetry.mjs'
 import {throughput,flow} from './metrics.mjs'
+import {archivedPaths} from './ledger.mjs'
 import {analyze} from './report.mjs'
 import {apply,outsideProject} from './observer.mjs'
+test('archive review resolves relative to the assigned worktree and requires explicit tool results',()=>{
+  const call=(path,callId)=>({type:'tool/call',data:{callId,name:'write',arguments:JSON.stringify({path})}})
+  const error={type:'tool/result',data:{message:{toolCallId:'b',isError:true}}}
+  assert.deepEqual(archivedPaths('/project/.pstack/work',[call('file','a'),call('../file','b'),
+    call('/project/file','c'),call(undefined,'d'),error]),{
+    native:4,unresolved:1,outsideFailed:1,outsideSucceeded:0,outsideUnknown:1})
+})
 test('experiment reader cannot inspect a parent, private state or an escaping glob',()=>{
   for(const path of ['..','../private/inputs','../started','/etc','.pstack/log'])assert.equal(outsideProject('read',{path},process.cwd()),true)
   assert.equal(outsideProject('glob',{pattern:'../**'},process.cwd()),true)
+  for(const pattern of ['.pstack/**','./.git/**','**/.pstack/*','{.git,src}/**','[.]pstack/**'])
+    assert.equal(outsideProject('glob',{pattern},process.cwd()),true)
+  assert.equal(outsideProject('glob',{pattern:'src/**/*.mjs'},process.cwd()),false)
   assert.equal(outsideProject('grep',{path:'.'},process.cwd()),false)
   assert.equal(outsideProject('read',{path:'package.json'},process.cwd()),false)
 })

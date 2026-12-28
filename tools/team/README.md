@@ -48,3 +48,17 @@ node tools/team/stress.mjs "$PRIVATE_NEW_DIRECTORY"
 压力测试独立运行约 4 分钟，初始三单，随后每 12 秒再来一单直到总共六单。低预算为 2、2、1、1，观察器加载后约 12 秒将成员和模型降至 1，40 秒恢复到 2。每 30 秒通过受限 Node 子进程独立检验模块行为和测试文件存在性。该检查无法代替独立验收，且 Node 权限模式不能隔离恶意代码，仅适用于受控工程。所有原始观测和业务输出均留在私有目录。
 
 每轮结束使用原版 benchmark.mjs score 和 compare.mjs。按 V5 审计要求单独核验实际轨迹、隔离、用量、交接、迟到结果、恢复及审计文件。缺证据时不填写 review.json 通过标志，保留 null 和 blockers。实验脚本不修改题目、答案、评分或控制器时间。
+
+## 固定预算工作区对照
+
+须另行取得本轮模型用量及逐单升级许可。仅在隔离副本使用独立配置和下列命令，沿用上文 TEAM_PROFILE、TEAM_LIVE、V5_COPY 与全新 PREFIX。请为小样指定不存在的私有目录。小样区分恢复原目录与两单最终通过。
+
+```sh
+node tools/team/handoff.mjs "$PRIVATE_NEW_DIRECTORY"
+for backend in shared git; do
+  TEAM_ORDER='shared git' TEAM_WORKSPACE="$backend" node tools/team/run.mjs "$V5_COPY" S "$PREFIX-$backend" || exit 1
+done
+node tools/team/report.mjs "$V5_COPY"/runs/"$PREFIX"-{shared,git}
+```
+
+显式设置 TEAM_WORKSPACE 时，两组都在临时项目内为四个公开 starter 文件建立本地 Git 基线，配置相同的 4/4/3/2 上限，关闭弹性和推测。只分析 60 分钟内的事件。记录 version.json 和原始私有证据，不发布工作树或宿主配置。两次单样本无法分离时段和模型随机性。工作区统计中 repairs 统计有 repairOf 的任务，failures 只按终态错误归类，不能推断全部合并尝试或重试。对审计缺失的运行只报告诊断量。

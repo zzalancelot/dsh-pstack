@@ -10,8 +10,11 @@ export const inject = ['sessionController','subagents']
 export function outsideProject(name,args,cwd) {
   if(!['read','glob','grep','write','edit'].includes(name))return false
   const paths=[args?.path,args?.file_path,args?.cwd].filter(p=>p!==undefined)
-  if(name==='glob'&&typeof args?.pattern==='string'&&
-    (args.pattern.startsWith('/')||args.pattern.split('/').includes('..')))return true
+  if(name==='glob'){
+    const pattern=args?.pattern
+    if(typeof pattern!=='string'||!pattern||pattern.startsWith('/')||pattern.startsWith('~')||
+      /[\\{}[\]()!]/.test(pattern)||pattern.split('/').some(s=>s.startsWith('.')&&s!=='.'))return true
+  }
   return paths.some(p=>{
     if(typeof p!=='string'||p.startsWith('~')||p.includes('\0'))return true
     const rel=relative(cwd,resolve(cwd,p))
@@ -105,8 +108,9 @@ export function apply(ctx) {
         const args=JSON.parse(data.arguments)
         const paths=[args.file_path,args.path,args.cwd].filter(v=>typeof v==='string')
         if(paths.length)outside=paths.some(p=>{
-          const rel=relative(process.cwd(),resolve(p))
-          return rel==='..'||rel.startsWith('..'+sep)
+          const cwd=session.header?.cwd??process.cwd()
+          const rel=relative(cwd,resolve(cwd,p))
+          return rel==='..'||rel.startsWith('..'+sep)||/^\.(?:pstack|git)(?:\/|$)/i.test(rel)
         })
       } catch { /* Unparsed arguments have unknown scope. */ }
       log('tool',{...meta,name:data.name,outside})
