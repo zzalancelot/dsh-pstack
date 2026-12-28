@@ -11,6 +11,7 @@ export interface Condition {
   hash?:string
   generated?:boolean
   carried?:boolean
+  self?:boolean
   author?:string
   reviewer?:string
   state:'draft'|'ready'|'manual'|'missing'|'unavailable'
@@ -41,6 +42,7 @@ export function declareBusiness(cwd:string,goal:Goal,tasks:Task[],input:unknown,
     if(generate&&row.file===undefined&&!owner.parentReadOnly){
       item.generated=true
       if(goal.deliveryPolicy?.mode==='owner'){
+        item.self=true
         item.author=owner.id
         item.file='acceptance-'+goal.id+'-r'+goal.revision+'-'+item.id+'.case.mjs'
       }
@@ -87,6 +89,16 @@ export function lockTests(goal:Goal,group:GoalTask[]){
   for(const item of goal.business?.items??[]){
     if(!item.generated||item.carried)continue
     const author=group.find(t=>t.id===item.author)
+    if(item.self){
+      const proof=author?.selfTests?.find(r=>r.file===item.file)
+      const body=item.file&&author?.space&&bytes(author.space.cwd,item.file)
+      if(!proof||!body||!author?.space||proof.base!==author.space.base||proof.revision!==goal.revision||
+        author.id!==item.task||!author.localProof?.keys.includes(item.id)||!proof.outputHash||
+        digest(body)!==proof.hash||(item.hash&&item.hash!==proof.hash))throw Error('Missing or changed owner example')
+      item.hash=proof.hash
+      item.state='ready'
+      continue
+    }
     const reviewer=group.find(t=>t.id===item.reviewer)
     const red=reviewer?.redTest
     if(!author?.space||!reviewer?.space||!item.file||!red||author.status!=='completed'||reviewer.status!=='completed'||
@@ -160,6 +172,25 @@ export interface BusinessEvidence {
   reason?:string
 }
 
+// Exact public data requests only. Any extra instruction requires model review.
+export function dataRequest(tree:Tree,goal:Goal,t:Task){
+  if(!goal.deliveryPolicy?.tiered||goal.deliveryPolicy.mode!=='owner'||goal.revision!==1||
+    t.role!=='worker'||t.mode!=='standard'||!t.space||t.inputs?.length||t.plannedDependencies?.length||
+    t.writeScopes.length!==1||goal.constraints.length||goal.business?.items.length!==1||
+    requirements(tree,goal).length!==1||t.mandatorySuites?.some(s=>s!=='node'))return
+  const c=goal.business.items[0]!
+  const m=/^pstack-data (data\/[a-z0-9_-]+\.json) = (true|false|null|[0-9]{1,9}) via ([\w.-]+\.test\.mjs)$/.exec(goal.original)
+  if(!m||c.task!==t.id||c.file!==m[3]||c.generated||c.state!=='ready'||!c.hash||c.criterion!==goal.original||
+    t.outputFile!==m[1]||t.writeScopes[0]!==m[1]||bytes(t.space.cwd,t.outputFile!)?.toString().trim()!==m[2])return
+  for(const dir of [tree.cwd,t.space.cwd]){
+    const body=bytes(dir,c.file!)
+    if(!body||digest(body)!==c.hash)return
+  }
+  const diff=gitProvider.diff(t.space)
+  if(diff.length===1&&diff[0]===t.outputFile)return c
+  return undefined
+}
+
 export function baseVersion(cwd:string){
   return digest(Buffer.from(git(cwd,'rev-parse','--verify','HEAD')+projectFingerprintSync(cwd,'')))
 }
@@ -208,6 +239,8 @@ export function validateBusiness(tree:Tree,goal:Goal,t:Task){
   const p=t.businessProof
   if(!p||p.status==='blocked')throw Error(p?.reason??'Missing business evidence')
   const plan=policy(tree,goal,t)
+  if(goal.deliveryPolicy?.mode==='owner'&&(!t.sessionId||tree.data.tasks.some(a=>a.goalId===goal.id&&a.revision===goal.revision&&
+    a.role!=='acceptance'&&(a.sessionId===t.sessionId||a.space?.id===t.space?.id))))throw Error('Independent acceptance required')
   if(!t.space||p.space!==t.space.id||p.revision!==goal.revision||p.policy!==plan.key||
     p.root!==t.businessBase||p.candidate!==t.baseline?.fingerprint||
     projectFingerprintSync(t.space.cwd,t.auditLog??'')!==p.candidate||

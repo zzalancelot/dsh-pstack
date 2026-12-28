@@ -22,7 +22,7 @@ import { normalizeConfig } from '../lib/settings.mjs'
 
 interface QuestionReply { answers: { id: string; selected: string[] }[] }
 interface WorkerTask extends Fixture { sessionId: string; id: string }
-interface FixtureOptions { owner?:boolean; atdd?:boolean; business?:boolean; isolated?:boolean; elastic?: boolean; maxWorkers?: number; team?: string; fail?: string; concurrency?: number; deferServices?: string[] }
+interface FixtureOptions { tiered?:boolean;owner?:boolean; atdd?:boolean; business?:boolean; isolated?:boolean; elastic?: boolean; maxWorkers?: number; team?: string; fail?: string; concurrency?: number; deferServices?: string[] }
 type BaseFixture = Awaited<ReturnType<typeof fixture>>
 type WorkspaceFixture = Omit<BaseFixture, 'start'>
 type FullFixture = Awaited<ReturnType<typeof fullFixture>>
@@ -79,7 +79,7 @@ async function fixture(t: TestContext, options: FixtureOptions = {}) {
   const hooks = new Map()
   const ctx: Fixture = { get: (name: string) => services[name], effect(setup: () => Cleanup) { disposers.push(setup()) }, on: (key: string, fn: Hook) => hooks.set(key, fn), hooks }
   const runtime: Fixture = { enabled: true, isActive: (session: Fixture) => session.active, execution: () => ({ participants: [] }) }
-  const settings = normalizeConfig({ teamDeliveryMode:options.owner?'owner':'legacy',teamATDD:options.atdd,teamBusiness:options.business, teamWorkspace:options.isolated?'git':'shared', teamElastic:options.elastic, teamMaxWorkers:options.maxWorkers, persistentTeam: options.team, taskConcurrency: options.concurrency ?? 2 })
+  const settings = normalizeConfig({ teamRiskReview:options.tiered,teamDeliveryMode:options.owner?'owner':'legacy',teamATDD:options.atdd,teamBusiness:options.business, teamWorkspace:options.isolated?'git':'shared', teamElastic:options.elastic, teamMaxWorkers:options.maxWorkers, persistentTeam: options.team, taskConcurrency: options.concurrency ?? 2 })
   const make = () => registerWorkspaceTasks(ctx, settings, runtime)
   const tasks = make()
   // Most scenarios need the worker after startup. Only poll starting tasks,
@@ -6819,6 +6819,86 @@ for(const order of ['budget','Standard BA','Standard AB'])test('Business gates r
   assert.equal(metrics.failedReviews,4)
   assert.equal(metrics.verified,1)
   assert.ok(runs.includes('api-local.test.mjs=0')&&runs.includes('value-local.test.mjs=0')&&runs.includes('wiring.test.mjs=1'))
+})
+
+test('Business gates owner tiered literal data requires an exact Human instruction and tracked test',async t=>{
+  const f=await fullFixture(t,{team:'standard',isolated:true,business:true,atdd:true,owner:true,tiered:true})
+  privateGit(f.cwd,'init','-q')
+  const name='value.test.mjs',path='data/value.json'
+  await writeFile(join(f.cwd,name),'import test from "node:test";import assert from "node:assert";import fs from "node:fs";test("value",()=>assert.equal(fs.readFileSync("data/value.json","utf8"),"6"))')
+  privateGit(f.cwd,'add',name);privateGit(f.cwd,'commit','-qm','trusted')
+  const input='pstack-data '+path+' = 6 via '+name
+  await teamBatch(f,input,[{id:'A',prompt:input,outputFile:path}],[{id:'value',owner:'A',criterion:input,file:name}])
+  const g=async()=>(await f.view()).goals[0]
+  await f.control((await g()).id,{action:'decide',approvalId:(await g()).approvals[0].id,answer:'approve'},'user')
+  const owner=await f.started((await g()).tasks[0])
+  await f.plan(owner,path)
+  const cwd=f.agents.get(owner.sessionId).session.header.cwd
+  await mkdir(join(cwd,'data'));await writeFile(join(cwd,path),'6')
+  const {spawnSync}=await import('node:child_process')
+  f.services.tools.execute=async(request:Fixture)=>{
+    const cmd=JSON.parse(request.calls[0].arguments).command
+    const r=spawnSync(process.execPath,['--test','--test-reporter=tap',...cmd.includes(name)?[name]:[]],{cwd,encoding:'utf8',env:{PATH:process.env.PATH}})
+    return {results:[{result:{isError:r.status!==0,value:{exitCode:r.status,stdout:{text:r.stdout},stderr:{text:r.stderr}}}}]}
+  }
+  await f.check(owner)
+  await f.work(owner,{action:'report',verdict:'PASS',evidence:'literal'})
+  finishChild(f,owner);f.stop(owner);await f.sync()
+  assert.equal((await g()).status,'verified')
+  assert.equal((await g()).acceptanceLevel,'L1')
+  assert.equal(await readFile(join(f.cwd,path),'utf8'),'6')
+})
+
+test('Business gates owner locks a failing example, rejects wrong behavior and accepts an independent rerun',async t=>{
+  const {spawnSync}=await import('node:child_process')
+  const f=await fullFixture(t,{team:'standard',isolated:true,business:true,atdd:true,owner:true})
+  privateGit(f.cwd,'init','-q')
+  privateGit(f.cwd,'commit','--allow-empty','-qm','empty')
+  const g=async()=>(await f.view()).goals[0]
+  const results:number[]=[]
+  f.services.tools.execute=async(request:Fixture)=>{
+    const cmd=JSON.parse(request.calls[0].arguments).command
+    const file=cmd.match(/node --test --test-reporter=tap \.\/([\w.-]+\.mjs)$/)?.[1]
+    const dir=request.agent.session.header.cwd
+    assert.notEqual(dir,f.cwd)
+    const r=spawnSync(process.execPath,cmd.includes('node --version')?['--version']:['--test','--test-reporter=tap',...file?[file]:[]],
+      {cwd:dir,timeout:15000,encoding:'utf8',env:{PATH:process.env.PATH}})
+    assert.notEqual(r.status,null)
+    if(file)results.push(r.status!)
+    return {results:[{result:{isError:r.status!==0,value:{exitCode:r.status,stdout:{text:r.stdout},stderr:{text:r.stderr}}}}]}
+  }
+  await teamBatch(f,'return six',[{id:'A',prompt:'return six',outputFile:'api.mjs'}],[{id:'six',owner:'A',criterion:'n is six'}])
+  const goal=await g()
+  await f.control(goal.id,{action:'decide',approvalId:goal.approvals[0].id,answer:'approve'},'user')
+  const owner=await f.started((await g()).tasks[0])
+  const agent=f.agents.get(owner.sessionId)
+  const file=goal.business.items[0].file
+  const write=(path:string,body:string)=>writeFile(join(agent.session.header.cwd,path),body)
+  await f.plan(owner,file,{writeScopes:[file,'api.mjs']})
+  const body='import test from "node:test";import assert from "node:assert/strict";test("six",async()=>assert.equal((await import("./api.mjs")).n,6))'
+  await write(file,body)
+  await f.definitions.get('pstack_check').definition.execute({suite:'custom',script:'node --version'},
+    {agent,signal:new AbortController().signal})
+  await write('api.mjs','export const n=5')
+  await assert.rejects(f.check(owner),/Local example failed/)
+  await write(file,body.replace('n,6','n,5'))
+  await assert.rejects(f.check(owner),/changed baseline/)
+  await write(file,body)
+  await write('api.mjs','export const n=6')
+  await f.check(owner)
+  await f.definitions.get('pstack_check').definition.execute({suite:'custom',script:'node --version'},
+    {agent,signal:new AbortController().signal})
+  await f.work(owner,{action:'report',verdict:'PASS',evidence:'local green'})
+  finishChild(f,owner);f.stop(owner);await f.sync()
+  const review=await f.started((await g()).tasks.at(-1))
+  assert.equal(review.role,'acceptance')
+  assert.notEqual(review.sessionId,owner.sessionId)
+  await f.check(review)
+  await f.work(review,{action:'report',verdict:'PASS',evidence:'reviewed',coverage:['verified']})
+  finishChild(f,review);f.stop(review);await f.sync()
+  assert.equal((await g()).status,'verified')
+  assert.deepEqual(results,[1,1,0,0])
+  assert.equal(await readFile(join(f.cwd,'api.mjs'),'utf8'),'export const n=6')
 })
 
 test('Business gates ATDD starts empty, locks independent red test and repairs real behavior',async t=>{

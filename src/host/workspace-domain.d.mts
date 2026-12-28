@@ -78,6 +78,9 @@ export interface Task extends ResourceAssignment {
   resumePoint?: { at:number, task:string, revision:number, space:string, base:string, snapshot:string, session:string,
     member:string, generation:number, permission:string, approval:string|null, effects:string[], files:string[], consumed?:number }
   contractTask?:{kind:'author'|'reviewer',file:string,criterion:string}
+  selfTests?:{file:string,hash:string,revision:number,base:string,outputHash:string,check:string}[]
+  dataProof?:{version:string,root:string,check:string,hash:string,output:string}
+  localProof?:{check:string,version:string,keys:string[]}
   redTest?:{hash:string,check:string,version:string,outputHash:string}
   businessReview?:string
   businessBase?:string
@@ -251,7 +254,7 @@ export interface TeamDecision {
   kind:'question'|'localOrder', question:string, choices:string[], answer:string, invalidatedAt?:number
 }
 export interface Goal {
-  deliveryPolicy?:{version:1,mode:'owner'|'legacy',atdd:boolean,standard:boolean}
+  deliveryPolicy?:{version:1,mode:'owner'|'legacy',atdd:boolean,standard:boolean,tiered?:boolean}
   releasedBusiness?: import('./team-business.mjs').Contract
   business?: import('./team-business.mjs').Contract
   decisions?: TeamDecision[]

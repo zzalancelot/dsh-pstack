@@ -1,4 +1,4 @@
-import { lockTests, routeFailures, assertBusiness, validateBusiness, requirements } from './team-business.mjs'
+import { baseVersion,dataRequest,lockTests, routeFailures, assertBusiness, validateBusiness, requirements } from './team-business.mjs'
 import { gitProvider, integrate, taskCwd } from './team-workspace.mjs'
 import { confirmedDecision, enroll, memberReady, inputState } from './persistent-team.mjs'
 import { waitingForPost, reviewPost } from './workspace-board.mjs'
@@ -45,7 +45,7 @@ interface Plan {
 import { missingCitations } from './workspace-evidence.mjs'
 import { inventory } from './worker-results.mjs'
 import { randomUUID } from 'node:crypto'
-import { projectFingerprint } from './project-checks.mjs'
+import { projectFingerprint,projectFingerprintSync } from './project-checks.mjs'
 import { LIVE, unfinished } from './workspace-state.mjs'
 import { hasScopeBarrier, scopedConflict } from './workspace-scheduler.mjs'
 import { find } from './workspace-batches.mjs'
@@ -935,7 +935,27 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
       }
     }
     // Existing saved workflows retain their original model review.
-    if (goal.business) goal.acceptanceLevel = goal.requestedLevel==='L3'?'L3':'L2'
+    if(goal.business&&group.length===1&&first.dataProof&&!acceptanceFloor(goal,group)&&first.status==='completed'&&first.verdict==='VERIFIED'&&
+      !goal.approvals.some(a=>a.status!=='answered'||a.kind!=='upgrade')){
+      const proof=first.dataProof
+      const gate=()=>!!first.space&&dataRequest(tree,goal,first)?.hash===proof.hash&&!!proof.output&&
+        proof.root===baseVersion(tree.cwd)&&first.checks?.findLast(c=>c.suite==='node')?.id===proof.check&&
+        projectFingerprintSync(first.space.cwd,first.auditLog??'',first.writeScopes)===proof.version
+      if(gate()){
+        const at=Date.now()
+        try{integrate(tree,first,at,gate)}
+        catch(error){goal.business.reason=errorMessage(error);goal.business.status='blocked';stage(goal,'failed');continue}
+        goal.acceptanceLevel='L1'
+        goal.business.status='passed'
+        goal.business.publishedAt=at
+        goal.releasedBusiness=structuredClone(goal.business)
+        goal.productVerdict='PASS'
+        record(goal,'data-verified',proof)
+        stage(goal,'verified')
+        continue
+      }
+    }
+    if (goal.business) goal.acceptanceLevel = acceptanceFloor(goal,group)==='L3'?'L3':'L2'
     else if (goal.requestedLevel || goal.acceptanceLevel === 'L0') {
       goal.acceptanceLevel = selectLevel(goal, group)
       if (goal.acceptanceLevel === 'L1') {

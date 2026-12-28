@@ -202,7 +202,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
       const request = command && isCommand(command) ? original?.trimStart().slice(command.length).trimStart() : original
       if (!args && (!request?.trim() || request.startsWith(summaryPrefix))) throw new Error('Missing user request')
       const { data, goal, tasks } = parallel ? parallelIntake(tree, parallel.tasks, request, taskId, callId, available) : intake(tree, args, request, taskId, callId, available)
-      if(goal.teamId)goal.deliveryPolicy={version:1,mode:settings.teamDeliveryMode??'legacy',atdd:!!settings.teamATDD,standard:settings.persistentTeam==='standard'}
+      if(goal.teamId)goal.deliveryPolicy={version:1,tiered:!!settings.teamRiskReview,mode:settings.teamDeliveryMode??'legacy',atdd:!!settings.teamATDD,standard:settings.persistentTeam==='standard'}
       if(goal.teamId&&settings.teamBusiness&&tasks.some(t=>!t.parentReadOnly))goal.business=declareBusiness(tree.cwd,goal,tasks,parallel?.business,settings.teamATDD)
       const rpcId = raw?.data.source?.rpcId
       if (goal.teamId && rpcId) {
@@ -670,6 +670,9 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
               const message = 'Current passing pstack_check evidence required' + (missing.length ? ' for: ' + missing.join(', ') : '')
               throw Object.assign(new Error(message), { code: 'PSTACK_CHECK_REQUIRED' })
             }
+            if(goal.deliveryPolicy?.mode==='owner'&&task.role==='worker'&&goal.business?.items.some(c=>c.author===task.id&&!c.carried)&&
+              (!task.localProof||task.localProof.version!==hash||task.localProof.check!==task.checks?.findLast(c=>c.suite==='node')?.id))
+              throw Error('Owner needs green suite=node against locked examples')
             if (args.stages) validateStages(task, args.stages, hash)
             if (task.role === 'acceptance') {
               if (hash !== task.baseline?.fingerprint) throw new Error('Integration inputs changed. Report BLOCKED for fresh acceptance.')

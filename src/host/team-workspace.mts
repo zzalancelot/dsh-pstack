@@ -195,7 +195,7 @@ function retiring(tree:Tree,t:Task){
     if(!c.generated||!path||g.business!.items.some(n=>n.file===path))return []
     const body=bytes(tree.cwd,path)
     if(!body||!c.hash||digest(body)!==c.hash||tree.data.team?.managed?.[path]!==c.hash||
-      !tree.data.tasks.some(a=>a.goalId===g.id&&a.id===c.author&&a.contractTask?.kind==='author'&&a.outputFile===path)||
+      !tree.data.tasks.some(a=>a.goalId===g.id&&a.id===c.author&&((a.contractTask?.kind==='author'&&a.outputFile===path)||(c.self&&a.selfTests?.some(r=>r.file===path&&r.hash===c.hash))))||
       git(tree.cwd,'ls-files','--cached','--',path)||git(tree.cwd,'diff','--cached','--name-only','--',path))
       throw Error('Protected retired test: '+path)
     return [{path,body}]
@@ -204,8 +204,8 @@ function retiring(tree:Tree,t:Task){
 
 // Caller holds the directory lock. Validate the entire write set before changing
 // any path. The private snapshot remains available for inspection after failure.
-export function integrate(tree:Tree,t:Task, at=Date.now()) {
-  if(!t.space || t.role!=='acceptance'||t.verdict!=='VERIFIED'||t.report?.verdict!=='PASS'||!tree.data.team)
+export function integrate(tree:Tree,t:Task, at=Date.now(),dataGate?:()=>boolean) {
+  if(!t.space || (t.role!=='acceptance'?!dataGate?.():t.verdict!=='VERIFIED')||t.report?.verdict!=='PASS'||!tree.data.team)
     throw new Error('Independent review required')
   if(t.integrated)return t.integrated.paths
   const team=tree.data.team,w=t.space,root=tree.cwd,dir=rootFor(w)
