@@ -49,6 +49,10 @@ node tools/team/stress.mjs "$PRIVATE_NEW_DIRECTORY"
 
 每轮结束使用原版 benchmark.mjs score 和 compare.mjs。按 V5 审计要求单独核验实际轨迹、隔离、用量、交接、迟到结果、恢复及审计文件。缺证据时不填写 review.json 通过标志，保留 null 和 blockers。实验脚本不修改题目、答案、评分或控制器时间。
 
+## 离线交付追踪
+
+用 `node tools/team/lineage.mjs "$GIT_RUN" "$SHARED_RUN"` 读取本机可信运行目录。仅分析已保存的八轮评分、快照、交付事件与任务状态，不执行候选工程。按 session、task、revision 连接 PASS 与交付，重复或缺失则报错。主文件摘要包含文件模式，快照重写模式可能产生不匹配。交付时点和目标终态不同，表中未发布、后续覆盖和调研结果均应单列。输出含项目路径等信息，请保存在私有目录。
+
 ## 固定预算工作区对照
 
 须另行取得本轮模型用量及逐单升级许可。仅在隔离副本使用独立配置和下列命令，沿用上文 TEAM_PROFILE、TEAM_LIVE、V5_COPY 与全新 PREFIX。请为小样指定不存在的私有目录。小样区分恢复原目录与两单最终通过。
