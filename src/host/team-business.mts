@@ -25,7 +25,7 @@ export function declareBusiness(cwd:string,goal:Goal,tasks:Task[],input:unknown)
   const items:Condition[]=[]
   for(const row of input??[]){
     const owner=tasks.find(t=>t.parallelId===row?.owner&&t.goalId===goal.id&&t.revision===goal.revision)
-    if(!owner||typeof row.id!=='string'||!/^[a-zA-Z0-9_-]{1,64}$/.test(row.id)||items.some(c=>c.id===row.id)||
+    if(!row||typeof row.owner!=='string'||!owner||typeof row.id!=='string'||!/^[a-zA-Z0-9_-]{1,64}$/.test(row.id)||items.some(c=>c.id===row.id)||
       typeof row.criterion!=='string'||!row.criterion.trim()||row.criterion.length>512)throw Error('Invalid business condition or owner')
     const item:Condition={id:row.id,criterion:row.criterion.trim(),task:owner.id,state:'missing',
       dependencies:[...owner.plannedDependencies??[],...owner.inputs?.map(i=>i.taskId)??[]]}
@@ -62,6 +62,21 @@ export function requirements(tree:Tree,goal:Goal){
     .flatMap(g=>g.business!.items.map(c=>({...c,goal:g.id,revision:g.revision})))
 }
 
+export function businessMetrics(tree:Tree){
+  const goals=tree.data.goals?.filter(g=>g.business)??[]
+  const reviews=tree.data.tasks.filter(t=>t.businessProof)
+  const verified=goals.filter(g=>g.business?.status==='passed'&&g.business.revision===g.revision&&
+    g.status==='verified'&&g.productVerdict==='PASS')
+  return {contracts:goals.length,verified:verified.length,
+    verifiedCriteria:verified.reduce((n,g)=>n+g.business!.items.length,0),
+    blocked:goals.filter(g=>g.business?.status==='blocked').length,
+    invalidated:goals.filter(g=>g.business?.status==='invalidated').length,
+    failedReviews:reviews.filter(t=>t.businessProof?.status==='failed').length,
+    checks:reviews.reduce((n,t)=>n+t.businessProof!.checks.length,0),
+    repairs:tree.data.tasks.filter(t=>t.businessReview).length,
+    recovered:verified.filter(g=>g.repairs>0).length}
+}
+
 export interface BusinessEvidence {
   space:string
   revision:number
@@ -85,6 +100,8 @@ function policy(tree:Tree,goal:Goal,t:Task){
   const items=requirements(tree,goal)
   if(!items.length||!items.some(c=>c.goal===goal.id))throw Error('Missing current contract')
   for(const c of items){
+    if(c.goal===goal.id&&!tree.data.tasks.some(job=>job.id===c.task&&job.goalId===goal.id&&job.revision===goal.revision&&
+      job.status==='completed'&&!job.retriedBy&&job.report?.verdict==='PASS'))throw Error('Missing business owner delivery')
     if(c.state!=='ready'||!c.file||!c.hash)throw Error('Business condition '+c.state)
     for(const cwd of [tree.cwd,t.space.cwd]){
       const body=bytes(cwd,c.file)

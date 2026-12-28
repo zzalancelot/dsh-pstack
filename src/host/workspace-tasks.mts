@@ -785,6 +785,8 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
   }
   if (typeof tools()?.register === 'function') {
     const string = { type: 'string', minLength: 1 }
+    const businessSchema=settings.teamBusiness?{business:{type:'array',maxItems:16,items:{type:'object',additionalProperties:false,
+      required:['id','owner','criterion'],properties:{id:string,owner:string,criterion:string,file:string,manual:{type:'boolean'}}}}}:{}
     const register = (suffix: string, description: string, properties: object, required: string[], execute: (agent: Agent, args: TaskInput, callId: string) => Promise<unknown>, options: LoadOptions = {}) => registerPublicTool(tools(), {
       name: `pstack_task_${suffix}`, description,
       parameters: { type: 'object', properties, required, additionalProperties: false },
@@ -798,8 +800,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
         return value },
     }, agent => isAgent(agent) && visible(agent, true, full.preview(agent.session)) && full.phaseAllows(agent.session, suffix))
     register('parallel', 'One batch in submission order. Use id and the exact user clause for each job. Host supplies original context. Do not invent directories or extra requirements. Omit title and criteria unless needed. Host handles clocks, queues and evidence. Never delegate host bookkeeping.', {
-      ...(settings.teamBusiness?{business:{type:'array',maxItems:16,items:{type:'object',additionalProperties:false,
-        required:['id','owner','criterion'],properties:{id:string,owner:string,criterion:string,file:string,manual:{type:'boolean'}}}}}:{}),
+      ...businessSchema,
       tasks: { type: 'array', minItems: 1, items: { type: 'object', additionalProperties: false,
         properties: { id: string, title: string, prompt: string, criteria: { type: 'array', minItems: 1, items: string },
           outputFile: { ...string, description: 'Primary relative file this job must produce or modify, including documents.' },
@@ -822,6 +823,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
     }, [], (agent, args, id) => full.dispatch(agent, undefined, id, args.followUpOf))
     register('control', 'Use taskId for individual controls. Paused jobs need resume. Blocked jobs start automatically, never revise to wake them. Only for changed requirements use revise with goalId, taskIds and replacement prompt, or amend to replan. Decide approvalId with answer.', {
       priority: { type: 'integer', minimum: -10, maximum: 10 },
+      ...businessSchema,
       freshWorker: { type: 'boolean', description: 'Only for retry when a new independent worker is required. Never reuse the failed session.' },
       afterTaskId: { ...string, description: 'For ordered resume only. Wait for this already resumed same-goal task to complete successfully.' },
       finish: { type: 'boolean', description: 'End the turn after the final control when no new dispatch is needed. Host notifies on completion.' },

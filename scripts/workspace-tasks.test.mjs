@@ -6462,6 +6462,107 @@ async function teamBatch(f, callId, tasks, business) {
             content: [{ type: 'text', text: callId }] } });
     return f.definitions.get('pstack_task_parallel').definition.execute({ tasks, business }, { agent: f.root, callId });
 }
+// Only the model, controller and Bash transport are fixtures. Execute real Node
+// assertions in each assigned directory and never trust a fabricated exit code.
+test('Business gates real API wiring, automatic repair, retained regressions and exhaustion', async (t) => {
+    const { spawnSync } = await import('node:child_process');
+    const f = await fullFixture(t, { team: 'lite', isolated: true, business: true });
+    privateGit(f.cwd, 'init', '-q');
+    const code = (n) => 'export const n=' + n + '\n';
+    const api = (delta, extra = false) => 'import { n } from "./value.mjs"\nexport const result=n+' + delta + '\n' + (extra ? 'export const extra=true\n' : '');
+    const testFile = (expr) => 'import test from "node:test"\nimport assert from "node:assert/strict"\ntest("contract",async()=>{assert.ok(' + expr + ')})\n';
+    const files = {
+        'value.mjs': code(0), 'api.mjs': api(0),
+        'value-local.test.mjs': testFile('(await import("./value.mjs")).n===7'),
+        'api-local.test.mjs': testFile('typeof (await import("./api.mjs")).result==="number"'),
+        'wiring.test.mjs': testFile('(await import("./api.mjs")).result===8'),
+        'extra.test.mjs': testFile('(await import("./api.mjs")).extra===true')
+    };
+    for (const [name, body] of Object.entries(files))
+        if (name !== 'extra.test.mjs')
+            await writeFile(join(f.cwd, name), body);
+    privateGit(f.cwd, 'add', '--', ...Object.keys(files).filter(n => n !== 'extra.test.mjs'));
+    privateGit(f.cwd, 'commit', '-qm', 'starter');
+    const cwd = (job) => f.agents.get(job.sessionId).session.header.cwd;
+    const runs = [];
+    f.services.tools.execute = async (request) => {
+        const cmd = JSON.parse(request.calls[0].arguments).command;
+        const file = cmd.match(/node --test --test-reporter=tap \.\/([\w.-]+\.test\.mjs)$/)?.[1] ??
+            cmd.match(/node --test ([\w-]+-local\.test\.mjs)/)?.[1];
+        const dir = request.agent.session.header.cwd;
+        assert.notEqual(dir, f.cwd);
+        assert.ok(!file || Object.hasOwn(files, file));
+        const args = file ? [file] : [];
+        const run = spawnSync(process.execPath, ['--test', '--test-reporter=tap', ...args], { cwd: dir, encoding: 'utf8', timeout: 15000, env: { PATH: process.env.PATH } });
+        assert.equal(typeof run.status, 'number');
+        runs.push((file ?? 'suite') + '=' + run.status);
+        return { results: [{ result: { isError: run.status !== 0, value: { exitCode: run.status, stdout: { text: run.stdout }, stderr: { text: run.stderr } } } }] };
+    };
+    const latest = async () => f.started((await f.view()).goals.at(-1).tasks.at(-1));
+    async function local(job, file, text) {
+        assert.equal(job.status, 'running');
+        await f.plan(job, file);
+        await writeFile(join(cwd(job), file), text);
+        const script = 'node --test ' + file.split('.')[0] + '-local.test.mjs';
+        await f.definitions.get('pstack_check').definition.execute({ suite: 'custom', script }, { agent: f.agents.get(job.sessionId), signal: new AbortController().signal });
+        await f.work(job, { action: 'report', verdict: 'PASS', evidence: 'module assertion passed' });
+        f.stop(job);
+        await f.sync();
+    }
+    async function review(pass) {
+        const reviewer = await latest();
+        assert.equal(reviewer.role, 'acceptance');
+        assert.equal(reviewer.status, 'running');
+        await f.check(reviewer);
+        const proof = (await f.view()).goals.at(-1).tasks.at(-1).businessProof;
+        assert.equal(proof.status, pass ? 'passed' : 'failed', JSON.stringify({ runs, proof }));
+        if (pass) {
+            await f.work(reviewer, { action: 'report', verdict: 'PASS', evidence: 'integration', coverage: ['verified'] });
+            finishChild(f, reviewer);
+        }
+        else
+            await f.work(reviewer, { action: 'report', verdict: 'BLOCKED', evidence: 'business assertion failed' });
+        f.stop(reviewer);
+        await f.sync();
+        await f.sync();
+        return proof;
+    }
+    const first = await teamBatch(f, 'wiring', [{ id: 'A', prompt: 'wire api', outputFile: 'api.mjs' }, { id: 'B', prompt: 'value', outputFile: 'value.mjs' }], [{ id: 'wire', criterion: 'correct public result', owner: 'A', file: 'wiring.test.mjs' }]);
+    await local(await f.started(first.tasks[0]), 'api.mjs', api(2));
+    await local(await f.started(first.tasks[1]), 'value.mjs', code(7));
+    await review(false);
+    assert.equal(await readFile(join(f.cwd, 'value.mjs'), 'utf8'), code(0));
+    const fix = await latest();
+    assert.equal(fix.role, 'repair');
+    assert.equal(await readFile(join(cwd(fix), 'value.mjs'), 'utf8'), code(7));
+    await local(fix, 'api.mjs', api(1));
+    await review(true);
+    assert.equal((await f.view()).goals[0].status, 'verified');
+    assert.equal(await readFile(join(f.cwd, 'api.mjs'), 'utf8'), api(1));
+    assert.equal(await readFile(join(f.cwd, 'value.mjs'), 'utf8'), code(7));
+    await writeFile(join(f.cwd, 'extra.test.mjs'), files['extra.test.mjs']);
+    privateGit(f.cwd, 'add', 'extra.test.mjs');
+    privateGit(f.cwd, 'commit', '-qm', 'extension check');
+    const second = await teamBatch(f, 'extend', [{ id: 'A', prompt: 'new feature', outputFile: 'api.mjs' }], [{ id: 'extension', criterion: 'extra flag', owner: 'A', file: 'extra.test.mjs' }]);
+    for (let i = 0; i < 3; i++) {
+        const job = i === 0 ? await f.started(second.tasks[0]) : await latest();
+        assert.equal(job.role, i ? 'repair' : 'worker');
+        await local(job, 'api.mjs', api(3 + i, true));
+        const proof = await review(false);
+        assert.deepEqual(proof.checks.map((c) => c.passed), [false, true]);
+        assert.equal(await readFile(join(f.cwd, 'api.mjs'), 'utf8'), api(1));
+    }
+    const final = (await f.view()).goals.at(-1);
+    assert.equal(final.status, 'failed');
+    assert.equal(final.repairs, 2);
+    assert.equal(final.business.reason, 'Repair budget exhausted');
+    const metrics = (await f.view()).businessMetrics;
+    assert.equal(metrics.recovered, 1);
+    assert.equal(metrics.repairs, 3);
+    assert.equal(metrics.failedReviews, 4);
+    assert.equal(metrics.verified, 1);
+    assert.ok(runs.includes('api-local.test.mjs=0') && runs.includes('value-local.test.mjs=0') && runs.includes('wiring.test.mjs=1'));
+});
 test('Business gates enqueue once on terminal regression, scope the repair and recover without replay', async (t) => {
     const f = await fullFixture(t, { team: 'lite', isolated: true, business: true });
     privateGit(f.cwd, 'init', '-q');
@@ -6514,7 +6615,10 @@ test('Business gates block missing evidence and baseline movement before publica
     await f.check(review);
     const proof = async () => (await f.view()).goals[0].tasks.at(-1).businessProof;
     assert.equal((await proof()).status, 'blocked');
-    f.services.tools.execute = async () => ({ results: [{ result: { isError: false, value: { exitCode: 0, stdout: { text: '# tests 1\n# pass 1\n# fail 0\n# skipped 0\n# todo 0\n# cancelled 0' } } } }] });
+    f.services.tools.execute = async () => ({ results: [{ result: { isError: false, value: { exitCode: 0, stdout: { text: 'ok 1 - api.test.mjs\n# tests 1\n# pass 1\n# fail 0\n# skipped 0\n# todo 0\n# cancelled 0' } } } }] });
+    await f.check(review);
+    assert.equal((await proof()).status, 'blocked');
+    f.services.tools.execute = async () => ({ results: [{ result: { isError: false, value: { exitCode: 0, stdout: { text: 'ok 1 - real case\n# tests 1\n# pass 1\n# fail 0\n# skipped 0\n# todo 0\n# cancelled 0' } } } }] });
     await f.check(review);
     assert.equal((await proof()).status, 'passed');
     await writeFile(join(f.cwd, 'user.txt'), 'change');
@@ -6541,6 +6645,14 @@ test('Business gates pin tracked checks and fail closed on missing, manual, dirt
     assert.equal(g.business.items[0].task, g.tasks[0].id);
     assert.equal(g.business.items[0].hash.length, 64);
     assert.equal(g.business.status, 'pending');
+    await f.started(g.tasks[0]);
+    await f.control(g.id, { action: 'revise', taskIds: [g.tasks[0].id], prompt: 'updated', business: [{ ...row, id: 'replacement' }] }, 'user');
+    const changed = (await f.view()).goals[0];
+    assert.equal(changed.business.revision, 2);
+    assert.equal(changed.business.items[0].id, 'replacement');
+    assert.notEqual(changed.business.items[0].task, g.tasks[0].id);
+    assert.equal(changed.business.status, 'pending');
+    await f.started(changed.tasks.at(-1));
     await f.control(g.id, { action: 'cancel-goal' });
     assert.equal((await f.view()).goals[0].business.status, 'invalidated');
     assert.equal((await push('missing')).business.reason, 'missing');

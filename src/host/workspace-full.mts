@@ -13,7 +13,7 @@ import { createCoordinatorPhases } from './coordinator-phases.mjs'
 import { capabilities, requireAvailable } from './worker-discovery.mjs'
 import { registerWorkerTools } from './worker-tools.mjs'
 import { safePath } from './workspace-scopes.mjs'
-import { declareBusiness } from './team-business.mjs'
+import { businessMetrics, declareBusiness } from './team-business.mjs'
 import { parallelPlan, parallelEvidence, stageKey, writeHistory } from './parallel-work.mjs'
 import { analystContext } from './analyst-context.mjs'
 import { planContinuation, refersToLast, selectFollowUp, continueWorker } from './worker-continuity.mjs'
@@ -1033,6 +1033,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
           requireAvailable({ ...t, ...plan, capabilities: available })
           plans.set(t.id, plan)
         }
+        const nextContract=goal.business?declareBusiness(tree.cwd,goal,group,args.business):undefined
         for (const t of targets) if (unfinished(t)) await cancelTask(tree, t)
         // A pending approval that only references unaffected tasks stays valid
         // across the revision. Any approval touching an affected task (or one
@@ -1126,6 +1127,14 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
           })
           replacement.status = 'parked'
         }
+        if(nextContract){
+          nextContract.revision=goal.revision
+          for(const item of nextContract.items){
+            item.task=replacements.get(item.task)?.id??item.task
+            item.dependencies=item.dependencies.map(id=>replacements.get(id)?.id??id)
+          }
+          goal.business=nextContract
+        }
         stage(goal, 'dispatched')
         record(goal, 'revision', changes)
       } else if (args.action === 'delegate' || args.action === 'decide') {
@@ -1207,6 +1216,13 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
           next.retryOf = t.id
           next.retryCount = (t.retryCount ?? 0) + 1
           t.retriedBy = next.id
+          if(goal.business?.revision===goal.revision){
+            for(const item of goal.business.items){
+              if(item.task===t.id)item.task=next.id
+              item.dependencies=item.dependencies.map(id=>id===t.id?next.id:id)
+            }
+            goal.business.status='pending'
+          }
         } else if (args.action === 'cancel' && unfinished(t)) {
           // Capture a quiescent holder before releasing its lease to the next writer.
           if (t.parallelId && t.paused && t.granted && t.outputFile && t.writeScopes.includes(t.outputFile) && safePath(taskCwd(tree,t), t.outputFile)) {
@@ -1307,7 +1323,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
     const tree = await open(id)
     const tokens = await taskUsage(tree)
     const queue = orderTasks(tree.data).filter(t => t.memberId && t.status === 'queued' && !t.paused)
-    const view = clone({ team: tree.data.team, goals: (tree.data.goals ?? []).map(goal => ({ ...goal,
+    const view = clone({ team: tree.data.team, businessMetrics:tree.data.goals?.some(g=>g.business)?businessMetrics(tree):undefined, goals: (tree.data.goals ?? []).map(goal => ({ ...goal,
       routes: goal.parallel ? memberRoutes({ctx,settings}).map(nativeKey) : undefined,
       monitor: goal.parallel ? progress(current(tree, goal)) : undefined,
       answered: current(tree, goal).some(t => t.routing === 'answered' && t.status === 'completed'),

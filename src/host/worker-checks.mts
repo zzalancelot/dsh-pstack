@@ -146,7 +146,7 @@ export function createWorkerChecks({ ctx, tools, pool, assignment, locked, save,
         proof=await regress(tree,goal,task,attempt.id,async file=>{
           exec.signal.throwIfAborted()
           if(active(tree)!==task||shellGate(task,job)||task.paused||task.approvalId)throw Error('Stale business execution')
-          return {...await runCheck(tools(),exec,job.cwd,task,'node',undefined,ctx.get('sandbox'),file),id:attempt.id}
+          return {...await runCheck(tools(),{...exec,callId:randomUUID(),agent:exec.agent,signal:exec.signal},job.cwd,task,'node',undefined,ctx.get('sandbox'),file),id:attempt.id}
         })
       }
     } catch (error) { failure = error }
@@ -179,6 +179,7 @@ export function createWorkerChecks({ ctx, tools, pool, assignment, locked, save,
         throw new Error(errorMessage(failure) + ' Use pstack_check suite=inventory and targeted reads instead.')
       if (failure) throw failure
       const receipt = proof ? {...result,business:proof} : remote ? { ...result, remote } : result
+      if(proof&&proof.status!=='passed')return {...receipt,next:'Report BLOCKED with the business evidence. Do not edit checks, repeat attempts or claim product delivery.'}
       if (!t.delivery && result?.terminal && result.fingerprint) {
         const { latest, missing } = checkStatus(t.checks, result.fingerprint)
         // Other calls from this step can still be in flight.

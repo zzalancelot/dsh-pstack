@@ -299,7 +299,13 @@ export async function runCheck(tools: Registry, exec: Execution, cwd: string, ta
     const empty = /\b(?:tests 0|0 tests)\b/i.test(full)
     const cargoPassed = suite === 'cargo' && /^test\s+.+?\.\.\.\s+ok$/im.test(full)
     const digest = (text: string) => createHash('sha256').update(text).digest('hex')
-    return { suite, terminal: !value.aborted && !value.timedOut && before === after &&
+    // Node can report the file itself as a passing subtest when it contains
+    // no assertions. Require a named case in addition to complete TAP counts.
+    const namedCase=!pinnedFile||full.split('\n').some(line=>{
+      const name=line.match(/^(?:not )?ok \d+ - (.+)$/)?.[1]?.trim()
+      return name&&!name.endsWith(pinnedFile)
+    })
+    return { suite, terminal: namedCase && !value.aborted && !value.timedOut && before === after &&
       (!result.isError || value.exitCode !== 0), at: Date.now(), durationMs: Date.now() - started, commandHash: digest(body),
       outputHash: digest(full), output, failures, exitCode, shellExitCode: value.exitCode, fingerprint: before,
       passed: (!script || !!full.trim()) && before === after && !result.isError && exitCode === 0 && !value.timedOut && !value.aborted && !(empty && !cargoPassed) }

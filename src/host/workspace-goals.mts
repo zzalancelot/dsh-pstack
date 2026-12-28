@@ -702,6 +702,7 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
     // A disjoint write can invalidate the global review fingerprint. Never
     // re-use that review, or silently retry denials or substantive findings.
     const review = group.at(-1)
+    if(goal.business&&goal.status==='failed'&&goal.business.status==='blocked'&&!group.some(unfinished))continue
     if(goal.business&&review?.role==='acceptance'&&['failed','completed'].includes(review.status)&&!review.integrated&&
         goal.status!=='failed'&&!group.some(t=>t!==review&&t.status!=='completed')){
       if(review.businessProof?.status==='failed'){

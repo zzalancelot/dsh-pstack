@@ -87,6 +87,34 @@ teamSpeculation: 0
 - 可选 `teamSpeculation` 取 1 或 2 限制同时存在的文本候选数。仅已授权 Standard 在已登记的单个 Markdown 或 txt 文件上提出与选项对应的唯一字面替换。等待 Human 确认后丢弃分支，Worker 仍需按正常权限应用建议并重验。设为 0 关闭。Linux ContextFS 探测独立于运行时配置。
 - 在任务详情中查看 waits、resumePoint、speculation 和 integrated。任务累计等待可超过实际耗时。墙钟按区间求并集，各原因的墙钟可能彼此重叠。旧的混合阻塞保持未知，不能据此推算并行收益。
 
+## 团队级业务回归与修复（可选）
+
+在上面的 Git 配置中增加 `teamBusiness: true`，重载宿主。默认 false。只对新接入的常驻团队并行派单生效，适用于可信的 Node.js 工程。使用前由项目维护者提供并提交独立验收文件。建议先在隔离副本验证。测试在宿主允许的只读检查环境执行，该环境不能阻止恶意测试读取所有本地数据。禁止把凭据或需要外部服务的检查放入实验。
+
+Primary 在 `pstack_task_parallel` 的 tasks 同级声明 business，每条标准绑定当前批内负责人和需求修订。示例为本地工程的派单参数。
+
+```json
+{
+  "tasks": [
+    {"id":"api","prompt":"接通配送查询接口","outputFile":"src/api.mjs"},
+    {"id":"rate","prompt":"实现配送费用计算","outputFile":"src/rate.mjs"}
+  ],
+  "business": [
+    {"id":"quote","owner":"api","criterion":"公开接口返回约定费用","file":"checks/quote.test.mjs"}
+  ]
+}
+```
+
+每批最多 16 条。使用相对路径，文件名以 .test.js、.test.cjs 或 .test.mjs 结尾，目录只含英文字母、数字、下划线、短横线。文件必须受跟踪、干净且非空。缺少条件或测试标记 missing，无法使用标记 unavailable，需要人工判断填 manual=true。上述情况均不会放行。测试设计能否覆盖需求仍由 Human 审核。
+
+验收者在独立合并候选执行 `pstack_check suite=node`。宿主在同一检查配额内串行运行当前及同一父会话已发布的全部有效验收文件，按 Node TAP 汇总核验。没有执行、跳过、取消、待办、超时、摘要不匹配或独立验收未通过均不得发布。检查绑定候选、测试摘要、工程 HEAD、源文件与索引。工程推进后需重新构建候选再验收。不要并发手改正在发布的工作目录。工作树快照限制和多文件崩溃风险仍适用。
+
+技术失败回原成员队列，旧功能失败优先由本次声明的负责人处理。按原范围重新申请写入，Standard 需逐单申请，仍需 Human 处理产品和权限问题。未变化的候选和失败集合不重复派修。每个 Goal 修订最多两次自动修复，预算耗尽、无合适负责人或缺证据时查看停止原因，人工处理后再提出修订。修订用 control 的 revise 重新提交完整 business 数组，不能继承旧验收凭据。取消或版本改变使旧规则失效。已有旧模式任务不会自动补建验收条件。
+
+任务中心数据的 businessMetrics 区分当前已验证目标及其标准数、阻塞、失效、历史失败验收、检查、修复和修复后通过。历史检查按每个验收任务最后一次业务证明统计。goal.business 记录规则和停止原因，验收任务 businessProof 记录指纹、时间、退出码及输出摘要，修复任务 businessReview 指向失败验收。统计范围限本父会话，不可替代外部业务评分。
+
+离线复跑使用 `npm run build` 和 `node --test --test-name-pattern="Business gates" scripts/workspace-tasks.test.mjs`。真实 API 用例用独立 Git 目录和 Node 子进程执行模块及接口断言。模型、会话控制器、宿主 Bash 传输及审批由测试夹具替代，未实测付费模型或生产沙箱。回退时先停止新单，处理或取消在途任务，设置 `teamBusiness: false` 后重载。新的普通任务不执行历史业务门禁。已纳入门禁的目标不会随配置变更绕过验收。
+
 ## 回退
 
 若只回退工作区，先停止接单，保留原工作树完成在途验收，再设置 `teamSpeculation: 0` 和 `teamWorkspace: shared`，重载插件。新 Goal 使用共享目录，现有 Goal 保留接单时的模式。原有文件和索引不会随开关自动恢复。确认所有关联会话结束且无需恢复或审计后，才可手动清理对应的私有副本。
