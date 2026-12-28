@@ -6673,6 +6673,34 @@ async function teamBatch(f: FullFixture, callId: string, tasks: Fixture[],busine
   return f.definitions.get('pstack_task_parallel').definition.execute({ tasks,business }, { agent: f.root, callId })
 }
 
+test('Business gates block missing evidence and baseline movement before publication',async t=>{
+  const f=await fullFixture(t,{team:'lite',isolated:true,business:true})
+  privateGit(f.cwd,'init','-q')
+  await writeFile(join(f.cwd,'api.test.mjs'),'import "node:test"')
+  privateGit(f.cwd,'add','api.test.mjs')
+  privateGit(f.cwd,'commit','-qm','seed')
+  const r=await teamBatch(f,'api',[{id:'A',prompt:'build api',outputFile:'api.mjs'}],
+    [{id:'api',owner:'A',criterion:'business',file:'api.test.mjs'}])
+  const a=await f.started(r.tasks[0])
+  await f.plan(a,'api.mjs')
+  await writeFile(join(f.agents.get(a.sessionId).session.header.cwd,'api.mjs'),'export const ok=true')
+  await f.finish(a)
+  const review=await f.started((await f.view()).goals[0].tasks.at(-1))
+  f.services.tools.execute=async()=>({results:[{result:{isError:false,value:{exitCode:0,stdout:{text:'tests 1 passed'}}}}]})
+  await f.check(review)
+  const proof=async()=>(await f.view()).goals[0].tasks.at(-1).businessProof
+  assert.equal((await proof()).status,'blocked')
+  f.services.tools.execute=async()=>({results:[{result:{isError:false,value:{exitCode:0,stdout:{text:'# tests 1\n# pass 1\n# fail 0\n# skipped 0\n# todo 0\n# cancelled 0'}}}}]})
+  await f.check(review)
+  assert.equal((await proof()).status,'passed')
+  await writeFile(join(f.cwd,'user.txt'),'change')
+  await f.work(review,{action:'report',verdict:'PASS',evidence:'review',coverage:['verified']})
+  finishChild(f,review);f.stop(review);await f.sync()
+  assert.equal((await f.view()).goals[0].status,'failed')
+  await assert.rejects(readFile(join(f.cwd,'api.mjs')))
+  assert.equal(await readFile(join(f.cwd,'user.txt'),'utf8'),'change')
+})
+
 test('Business gates pin tracked checks and fail closed on missing, manual, dirty or retired declarations',async t=>{
   const f=await fullFixture(t,{team:'lite',isolated:true,business:true})
   privateGit(f.cwd,'init','-q')

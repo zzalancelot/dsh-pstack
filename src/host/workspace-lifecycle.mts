@@ -1,3 +1,4 @@
+import { baseVersion } from './team-business.mjs'
 import { provision, taskCwd, checkResume } from './team-workspace.mjs'
 import { interrupted, recoveryChecks } from './worker-delivery.mjs'
 import { discussing } from './requirements.mjs'
@@ -344,6 +345,8 @@ export function createTaskLifecycle({ stageLimits, controller, workspaceRegistry
         if (stopped()) return
         if (stale) throw new Error(stale)
       }
+      if(task.role==='acceptance'&&tree.data.goals?.some(g=>g.id===task.goalId&&g.business)&&!task.space)
+        task.businessBase=baseVersion(tree.cwd)
       provision(tree,task)
       if (task.suspension) {
         const { sessionId } = task.suspension

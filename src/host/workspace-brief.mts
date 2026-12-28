@@ -102,6 +102,7 @@ function reviewBrief(tree: Tree, goal: Goal, task: Task, prefix: string) {
   const payload = acceptanceContext(task.prompt)
   const data: Record<string, unknown> = { conversation: conversation(goal), acceptanceLevel: task.acceptanceLevel, id: task.id, goalId: goal.id, revision: task.revision, constraints: goal.constraints,
     criteria: numbered(task.criteria ?? []), mandatorySuites: task.mandatorySuites, decision: task.answer }
+  if(goal.business)data.business={items:goal.business.items,rule:'Run pstack_check suite=node for pinned business regressions. Report BLOCKED on missing evidence or failures. Never modify the tests.'}
   if (task.deliveryRecovery) data.recovery = task.deliveryRecovery
   if (goal.parallel) {
     const jobs = tree.data.tasks.filter(t => t.goalId === goal.id && t.revision === goal.revision && t.parallelId)

@@ -1,3 +1,4 @@
+import { regress, type BusinessEvidence } from './team-business.mjs'
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -116,6 +117,7 @@ export function createWorkerChecks({ ctx, tools, pool, assignment, locked, save,
       if (!listing && args.reuse && !t.writeScopes?.length && t.role !== 'acceptance' && !args.script && last.at(-1)?.passed &&
           last.at(-1)?.fingerprint === await projectFingerprint(job.cwd, t.auditLog, t.writeScopes))
         return { cached: JSON.parse(JSON.stringify(last.at(-1))) as Check }
+      if(t.role==='acceptance'&&suite==='node')delete t.businessProof
       t.checks.push(attempt)
       await save(tree)
       return t
@@ -128,6 +130,7 @@ export function createWorkerChecks({ ctx, tools, pool, assignment, locked, save,
       discoveries.set(key, discoverArtifacts(tools(), exec, task, lookup(tree, task.goalId)))
     }
     const remote = listing ? undefined : task.remoteDiscovery ?? await discoveries.get(key)
+    let proof:BusinessEvidence|undefined
     let result: (Check & {listing?: unknown}) | undefined, failure: unknown
     try {
       if (remote && !task.remoteDiscovery) await locked(id, async () => {
@@ -138,6 +141,14 @@ export function createWorkerChecks({ ctx, tools, pool, assignment, locked, save,
       })
       const record = listing ? await inventory(job.cwd, task, exec.signal) : await runCheck(tools(), exec, job.cwd, task, suite, args.script, ctx.get('sandbox'))
       result = { ...record, id: attempt.id }
+      const goal=lookup(tree,task.goalId)
+      if(goal.business&&task.role==='acceptance'&&suite==='node'){
+        proof=await regress(tree,goal,task,attempt.id,async file=>{
+          exec.signal.throwIfAborted()
+          if(active(tree)!==task||shellGate(task,job)||task.paused||task.approvalId)throw Error('Stale business execution')
+          return {...await runCheck(tools(),exec,job.cwd,task,'node',undefined,ctx.get('sandbox'),file),id:attempt.id}
+        })
+      }
     } catch (error) { failure = error }
     finally { if (!listing) discoveries.delete(key) }
     return locked(id, async () => {
@@ -146,6 +157,7 @@ export function createWorkerChecks({ ctx, tools, pool, assignment, locked, save,
       if (!record) throw new Error('Task plan changed during test')
       if (!listing && (result?.terminal || /no sandbox backend|sandbox.*unavailable|no supported read-only test sandbox/i.test(errorMessage(failure))))
         t.capabilities = { ...t.capabilities, isolatedShell: !!result?.terminal, sandboxProbedAt: Date.now() }
+      if(proof&&t.checks?.findLast(c=>c.suite==='node')===record)t.businessProof=proof
       if (failure) record.output = errorMessage(failure).slice(0, 600)
       else if (result) {
         const { listing: transient, ...evidence } = result
@@ -166,7 +178,7 @@ export function createWorkerChecks({ ctx, tools, pool, assignment, locked, save,
       if (failure && !listing && allowsInventory(t) && pool.canRead(exec.agent) && /no sandbox backend|sandbox.*unavailable/i.test(errorMessage(failure)))
         throw new Error(errorMessage(failure) + ' Use pstack_check suite=inventory and targeted reads instead.')
       if (failure) throw failure
-      const receipt = remote ? { ...result, remote } : result
+      const receipt = proof ? {...result,business:proof} : remote ? { ...result, remote } : result
       if (!t.delivery && result?.terminal && result.fingerprint) {
         const { latest, missing } = checkStatus(t.checks, result.fingerprint)
         // Other calls from this step can still be in flight.

@@ -1,3 +1,4 @@
+import { assertBusiness } from './team-business.mjs'
 import { gitProvider, integrate, taskCwd } from './team-workspace.mjs'
 import { confirmedDecision, enroll, memberReady, inputState } from './persistent-team.mjs'
 import { waitingForPost, reviewPost } from './workspace-board.mjs'
@@ -720,6 +721,7 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
         stage(goal, 'failed')
         continue
       }
+      if(goal.business&&!last.space){last.status='failed';last.error='Missing isolated review';stage(goal,'failed');continue}
       if (last.verdict === 'VERIFIED' && last.space && !last.integrated) {
         try {
           if(group.some(t=>t.role!=='acceptance' && t.status==='completed' && t.report?.verdict!=='PASS'))throw new Error('Incomplete local delivery')
@@ -727,8 +729,10 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
             throw new Error('Integration evidence changed')
           const approved=group.filter(t=>t.role!=='acceptance'&&t.status==='completed').flatMap(t=>t.writeScopes)
           if(gitProvider.diff(last.space).some(p=>!approved.some(s=>s===p||p.startsWith(s+'/'))))throw new Error('Unapproved integration path')
-          if(goal.business)throw Error('Business gate: '+(goal.business.reason??'missing verification'))
-          const paths=integrate(tree,last)
+          if(goal.business)assertBusiness(tree,goal,last)
+          const publishedAt=Date.now()
+          const paths=integrate(tree,last,publishedAt)
+          if(goal.business){goal.business.status='passed';goal.business.publishedAt=publishedAt;delete goal.business.reason}
           const files:[string,string][]=[]
           if(paths.length)await projectFingerprint(tree.cwd,undefined,paths,files)
           for(const source of group)if(source.outputVersion&&paths.includes(source.outputVersion.file)){
@@ -740,6 +744,7 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
         }catch(error){
           last.status='failed'
           last.error=errorMessage(error)
+          if(goal.business){goal.business.status='blocked';goal.business.reason=last.error}
           record(goal,'integration-blocked',last.error)
           stage(goal,'failed')
           continue

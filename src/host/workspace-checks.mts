@@ -249,8 +249,9 @@ export function checkNotice(value: unknown) {
   return receipt
 }
 
-export async function runCheck(tools: Registry, exec: Execution, cwd: string, task: Task, suite: string, script?: string, provider?: SeatbeltProvider) {
-  const source = checkScript(suite, script)
+export async function runCheck(tools: Registry, exec: Execution, cwd: string, task: Task, suite: string, script?: string, provider?: SeatbeltProvider, pinnedFile?:string) {
+  if(pinnedFile!==undefined&&(suite!=='node'||!/^([a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_.-]+\.test\.[cm]?js$/.test(pinnedFile)))throw Error('Unsafe check file')
+  const source = pinnedFile?'node --test --test-reporter=tap ./'+pinnedFile:checkScript(suite, script)
   const body = suite === 'build' ? buildCommand(source) : source
   const loopback = suite === 'runtime' || suite === 'build'
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'pstack-check-')))

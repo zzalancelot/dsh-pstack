@@ -77,6 +77,8 @@ export interface Task extends ResourceAssignment {
   proposal?: import('./team-speculation.mjs').Proposal
   resumePoint?: { at:number, task:string, revision:number, space:string, base:string, snapshot:string, session:string,
     member:string, generation:number, permission:string, approval:string|null, effects:string[], files:string[], consumed?:number }
+  businessBase?:string
+  businessProof?:import('./team-business.mjs').BusinessEvidence
   integrated?: { at:number, paths:string[] }
   space?: import('./team-workspace.mjs').Space
   waitCause?: 'dependency' | 'file' | 'resource' | undefined

@@ -1,5 +1,6 @@
 import { bytes, digest, git, publicFile } from './team-workspace.mjs'
-import type { Goal,Task,Tree } from './workspace-domain.mjs'
+import { projectFingerprintSync } from './project-checks.mjs'
+import type { Check,Goal,Task,Tree } from './workspace-domain.mjs'
 
 export interface Condition {
   id:string
@@ -59,4 +60,73 @@ export function requirements(tree:Tree,goal:Goal){
   return (tree.data.goals??[]).filter(g=>g.teamId===goal.teamId&&g.status!=='cancelled'&&g.business&&
     g.business.revision===g.revision&&g.business.status!=='invalidated'&&(g.id===goal.id||g.business.publishedAt))
     .flatMap(g=>g.business!.items.map(c=>({...c,goal:g.id,revision:g.revision})))
+}
+
+export interface BusinessEvidence {
+  space:string
+  revision:number
+  policy:string
+  candidate:string
+  root:string
+  attempt:string
+  checks:{key:string,file:string,hash:string,outputHash:string,commandHash:string,passed:boolean,exit:number,at:number}[]
+  status:'passed'|'failed'|'blocked'
+  reason?:string
+}
+
+export function baseVersion(cwd:string){
+  return digest(Buffer.from(git(cwd,'rev-parse','--verify','HEAD')+projectFingerprintSync(cwd,'')))
+}
+function policy(tree:Tree,goal:Goal,t:Task){
+  const b=goal.business
+  if(!b||b.revision!==goal.revision||t.revision!==goal.revision||t.goalId!==goal.id||!t.space||
+    goal.status==='cancelled'||b.status==='invalidated'||!b.items.length||!t.businessBase||
+    t.businessBase!==baseVersion(tree.cwd))throw Error('Stale business baseline or missing criteria')
+  const items=requirements(tree,goal)
+  if(!items.length||!items.some(c=>c.goal===goal.id))throw Error('Missing current contract')
+  for(const c of items){
+    if(c.state!=='ready'||!c.file||!c.hash)throw Error('Business condition '+c.state)
+    for(const cwd of [tree.cwd,t.space.cwd]){
+      const body=bytes(cwd,c.file)
+      if(!body||digest(body)!==c.hash)throw Error('Business check changed')
+    }
+  }
+  return {items,key:digest(Buffer.from(JSON.stringify(items)))}
+}
+
+export async function regress(tree:Tree,goal:Goal,t:Task,attempt:string,run:(file:string)=>Promise<Check>):Promise<BusinessEvidence>{
+  const proof:BusinessEvidence={space:t.space?.id??'',revision:goal.revision,policy:'',candidate:t.baseline?.fingerprint??'',
+    root:t.businessBase??'',attempt,checks:[],status:'blocked'}
+  try {
+    const plan=policy(tree,goal,t)
+    proof.policy=plan.key
+    for(const c of plan.items){
+      const result=await run(c.file!)
+      if(!result.terminal||!result.outputHash||!result.commandHash||result.fingerprint!==proof.candidate||
+        result.exitCode===undefined||!result.at||!result.output.trim())throw Error('Missing terminal business evidence')
+      const count=(key:string)=>Number(result.output.match(new RegExp('^# '+key+' ([0-9]+)$','m'))?.[1])
+      const total=count('tests'),pass=count('pass'),fail=count('fail')
+      if(!total||pass+fail!==total||count('skipped')!==0||count('todo')!==0||count('cancelled')!==0||
+        (fail===0?(!result.passed||result.exitCode!==0):(result.passed||result.exitCode!==1)))throw Error('Incomplete or unavailable Node test')
+      proof.checks.push({key:[c.goal,c.revision,c.id].join('/'),file:c.file!,hash:c.hash!,outputHash:result.outputHash,
+        commandHash:result.commandHash,passed:result.passed,exit:result.exitCode,at:result.at})
+    }
+    proof.status=proof.checks.every(x=>x.passed)?'passed':'failed'
+  } catch(error){proof.reason=error instanceof Error?error.message.slice(0,160):'Unavailable check'}
+  return proof
+}
+
+export function assertBusiness(tree:Tree,goal:Goal,t:Task){
+  const p=t.businessProof
+  if(!p||p.status==='blocked')throw Error(p?.reason??'Missing business evidence')
+  const plan=policy(tree,goal,t)
+  if(!t.space||p.space!==t.space.id||p.revision!==goal.revision||p.policy!==plan.key||
+    p.root!==t.businessBase||p.candidate!==t.baseline?.fingerprint||
+    projectFingerprintSync(t.space.cwd,t.auditLog??'')!==p.candidate||
+    t.checks?.findLast(c=>c.suite==='node')?.id!==p.attempt||
+    p.checks.length!==plan.items.length||plan.items.some((c,i)=>{
+      const r=p.checks[i]
+      return !r||r.key!==[c.goal,c.revision,c.id].join('/')||c.hash!==r.hash||r.file!==c.file||!r.outputHash||!r.commandHash
+    }))throw Error('Stale or incomplete business evidence')
+  if(p.status!=='passed'||p.checks.some(r=>!r.passed||r.exit!==0))throw Error('Business regression failed')
 }
