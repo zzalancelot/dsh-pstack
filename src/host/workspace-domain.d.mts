@@ -255,6 +255,7 @@ export interface TeamDecision {
 }
 export interface Goal {
   deliveryPolicy?:{version:1|2,mode:'owner'|'legacy',atdd:boolean,standard:boolean,tiered?:boolean}
+  verification?:import('./verification-map.mjs').Verification|undefined
   releasedBusiness?: import('./team-business.mjs').Contract
   business?: import('./team-business.mjs').Contract
   decisions?: TeamDecision[]

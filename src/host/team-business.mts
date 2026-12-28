@@ -1,3 +1,4 @@
+import {mapped} from './verification-map.mjs'
 import { gitProvider, bytes, digest, git, publicFile } from './team-workspace.mjs'
 import { projectFingerprintSync } from './project-checks.mjs'
 import type { GoalTask,Check,Goal,Task,Tree } from './workspace-domain.mjs'
@@ -163,6 +164,7 @@ export function businessMetrics(tree:Tree){
 export interface BusinessEvidence {
   space:string
   revision:number
+  selection?:string[]
   policy:string
   candidate:string
   root:string
@@ -174,7 +176,7 @@ export interface BusinessEvidence {
 
 // Exact public data requests only. Any extra instruction requires model review.
 export function dataRequest(tree:Tree,goal:Goal,t:Task){
-  if(!goal.deliveryPolicy?.tiered||goal.deliveryPolicy.mode!=='owner'||goal.revision!==1||
+  if(goal.verification||!goal.deliveryPolicy?.tiered||goal.deliveryPolicy.mode!=='owner'||goal.revision!==1||
     t.role!=='worker'||t.mode!=='standard'||!t.space||t.inputs?.length||t.plannedDependencies?.length||
     t.writeScopes.length!==1||goal.constraints.length||goal.business?.items.length!==1||
     requirements(tree,goal).length!==1||t.mandatorySuites?.some(s=>s!=='node'))return
@@ -200,6 +202,13 @@ function policy(tree:Tree,goal:Goal,t:Task){
     goal.status==='cancelled'||b.status==='invalidated'||!b.items.length||!t.businessBase||
     t.businessBase!==baseVersion(tree.cwd))throw Error('Stale business baseline or missing criteria')
   const items=requirements(tree,goal)
+  if(goal.verification){
+    const owner=items.find(c=>c.goal===goal.id)
+    if(!owner)throw Error('Missing map owner')
+    for(const r of mapped(tree.cwd,t,goal.verification))
+      items.push({id:'map:'+r.id,goal:goal.id,revision:goal.revision,task:owner.task,dependencies:[],
+        criterion:r.criterion+' ['+r.reason+']',file:r.file,hash:r.hash,state:'ready'})
+  }
   if(!items.length||!items.some(c=>c.goal===goal.id))throw Error('Missing current contract')
   for(const c of items){
     if(c.goal===goal.id&&!tree.data.tasks.some(job=>job.id===c.task&&job.goalId===goal.id&&job.revision===goal.revision&&
@@ -219,6 +228,7 @@ export async function regress(tree:Tree,goal:Goal,t:Task,attempt:string,run:(fil
   try {
     const plan=policy(tree,goal,t)
     proof.policy=plan.key
+    proof.selection=plan.items.filter(c=>c.id.startsWith('map:')).map(c=>c.criterion)
     for(const c of plan.items){
       const result=await run(c.file!)
       if(!result.terminal||!result.outputHash||!result.commandHash||result.fingerprint!==proof.candidate||

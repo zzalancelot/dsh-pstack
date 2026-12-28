@@ -1,3 +1,4 @@
+import {pinMap} from './verification-map.mjs'
 import { planOptions } from './team-speculation.mjs'
 import { taskCwd } from './team-workspace.mjs'
 import { enroll, teamOn, orderTasks, currentMember } from './persistent-team.mjs'
@@ -206,6 +207,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
       if(goal.deliveryPolicy?.version===2&&tasks.some(t=>t.afterCheckpoint&&tasks.find(o=>o.id===t.afterCheckpoint)?.delivery!=='hold'))
         throw Error('Owner delivery needs complete outcomes. Use dependencies for completed inputs, not temporary checkpoint barriers.')
       if(goal.teamId&&settings.teamBusiness&&tasks.some(t=>!t.parentReadOnly))goal.business=declareBusiness(tree.cwd,goal,tasks,parallel?.business,settings.teamATDD)
+      if(goal.business&&goal.deliveryPolicy?.version===2)goal.verification=pinMap(tree.cwd)
       const rpcId = raw?.data.source?.rpcId
       if (goal.teamId && rpcId) {
         const replay = tree.data.goals?.find(g => g.requestId === rpcId)

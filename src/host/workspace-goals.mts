@@ -510,6 +510,8 @@ export async function registerPlan(tree: Tree, task: Task, args: Plan, scopes: (
     }
   }
   const writeScopes = scopes([...new Set([...task.writeScopes,...(args.writeScopes??[]),...auto])])
+  if(businessGoal.deliveryPolicy?.version===2&&writeScopes.some(p=>['pstack.verify.json',...businessGoal.verification?.rules.map(r=>r.file)??[]].some(f=>f===p||f.startsWith(p+'/'))))
+    throw Error('Protected verification map or test')
   if(task.contractTask&&writeScopes.some(p=>task.contractTask!.kind!=='author'||p!==task.contractTask!.file))
     throw Error('Test writer restricted to assigned check')
   if(businessGoal.business&&requirements(tree,businessGoal).some(c=>c.author!==task.id&&c.file&&

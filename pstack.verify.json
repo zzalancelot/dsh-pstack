@@ -1,0 +1,60 @@
+{
+  "version": 1,
+  "rules": [
+    {
+      "id": "scheduler",
+      "paths": [
+        "src/host/workspace-scheduler.mts",
+        "src/host/workspace-goals.mts"
+      ],
+      "depends": [
+        "permissions"
+      ],
+      "file": "scripts/workspace-tasks.test.mjs",
+      "criterion": "派单与队列保持幂等"
+    },
+    {
+      "id": "permissions",
+      "paths": [
+        "src/host/workspace-tasks.mts",
+        "src/host/worker-tools.mts"
+      ],
+      "depends": [],
+      "file": "scripts/host-authorization.test.mjs",
+      "criterion": "宿主执行遵守许可"
+    },
+    {
+      "id": "workspace",
+      "paths": [
+        "src/host/team-workspace.mts"
+      ],
+      "depends": [
+        "scheduler"
+      ],
+      "file": "scripts/workspace-tasks.test.mjs",
+      "criterion": "发布保护用户内容"
+    },
+    {
+      "id": "client",
+      "paths": [
+        "src/client/"
+      ],
+      "depends": [],
+      "file": "tests/contracts.test.mjs",
+      "criterion": "客户端契约一致"
+    },
+    {
+      "id": "build",
+      "paths": [
+        "build-tools.mjs",
+        "package.json",
+        "scripts/"
+      ],
+      "depends": [
+        "client"
+      ],
+      "file": "tests/ci.test.mjs",
+      "criterion": "持续集成配置有效"
+    }
+  ]
+}
