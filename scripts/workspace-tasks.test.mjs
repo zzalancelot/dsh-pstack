@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { registerSessionRuntime } from '../lib/session-runtime.mjs';
 import { planOptions, reconcileOptions } from '../lib/team-speculation.mjs';
-import { gitProvider, integrate, git as privateGit } from '../lib/team-workspace.mjs';
+import { checkResume, checkpointTask, gitProvider, integrate, git as privateGit } from '../lib/team-workspace.mjs';
 import { createBudget } from '../lib/team-budget.mjs';
 import { trackWait, sleepIdle } from '../lib/persistent-team.mjs';
 import { projectFingerprint } from '../lib/project-checks.mjs';
@@ -6682,6 +6682,54 @@ for (const change of [false, true])
         assert.equal(f.calls.filter(([k, r]) => k === 'prompt' && r.sessionId === a.sessionId).length, change ? 1 : 2);
         await assert.rejects(readFile(join(f.cwd, 'a')));
     });
+for (const staged of [false, true])
+    test('Integration queue preserves prior deletion and index ' + staged, async (t) => {
+        const f = await fullFixture(t);
+        privateGit(f.cwd, 'init', '-q');
+        const file = join(f.cwd, 'gone');
+        await writeFile(file, 'original');
+        privateGit(f.cwd, 'add', 'gone');
+        privateGit(f.cwd, 'commit', '-qm', 'seed');
+        await rm(file);
+        if (staged)
+            privateGit(f.cwd, 'add', '-u');
+        const before = privateGit(f.cwd, 'ls-files', '-s');
+        const space = gitProvider.create(f.cwd);
+        await writeFile(join(space.cwd, 'gone'), 'replacement');
+        const tree = { cwd: f.cwd, data: { team: {} } };
+        const task = { role: 'acceptance', space, verdict: 'VERIFIED', report: { verdict: 'PASS' } };
+        assert.throws(() => integrate(tree, task), /Protected/);
+        await assert.rejects(readFile(file), { code: 'ENOENT' });
+        assert.equal(privateGit(f.cwd, 'ls-files', '-s'), before);
+        assert.equal(privateGit(f.cwd, 'status', '--porcelain', '--', 'gone').slice(0, 2), staged ? 'D ' : ' D');
+    });
+test('Checkpoint partial rollback rebuilds private index and refuses stale resume', async (t) => {
+    const f = await fullFixture(t);
+    privateGit(f.cwd, 'init', '-q');
+    for (const name of ['a', 'b'])
+        await writeFile(join(f.cwd, name), 'orig');
+    privateGit(f.cwd, 'add', 'a', 'b');
+    const space = gitProvider.create(f.cwd);
+    for (const name of ['a', 'b'])
+        await writeFile(join(space.cwd, name), 'mod');
+    const tree = { cwd: f.cwd, data: { goals: [{ id: 'g', revision: 1, approvals: [] }] } };
+    const task = { space, id: 't', goalId: 'g', memberId: 'A', revision: 1, generation: 1, sessionId: 's', status: 'parked', paused: true, writeScopes: ['a', 'b'] };
+    checkpointTask(tree, task);
+    const first = task.resumePoint.snapshot;
+    await writeFile(join(space.cwd, 'a'), 'orig');
+    task.paused = false;
+    assert.throws(() => checkResume(tree, task), /Stale checkpoint/);
+    assert.equal(task.resumePoint.consumed, undefined);
+    const next = gitProvider.checkpoint(space);
+    assert.notEqual(next, first);
+    assert.equal(privateGit(space.cwd, 'show', next + ':a'), 'orig');
+    assert.equal(privateGit(space.cwd, 'show', next + ':b'), 'mod');
+    assert.equal(privateGit(space.cwd, 'show', first + ':a'), 'mod');
+    assert.equal(gitProvider.checkpoint(space), next);
+    await writeFile(join(space.cwd, 'b'), 'orig');
+    assert.equal(gitProvider.checkpoint(space), space.base);
+    assert.equal(privateGit(space.cwd, 'show', ':b'), 'orig');
+});
 test('Integration queue combines disjoint edits, rejects conflicts and protects dirty targets', async (t) => {
     const f = await fullFixture(t);
     privateGit(f.cwd, 'init', '-q');

@@ -90,6 +90,8 @@ export const gitProvider: WorkspaceProvider = {
   },
   checkpoint(w) {
     rootFor(w)
+    // Rebuild only the detached worktree index. A reverted path drops out of diff.
+    git(w.cwd,'read-tree',w.base)
     const names=this.diff(w)
     if(!names.length)return w.base
     git(w.cwd,'add','-f','--',...names)
@@ -196,10 +198,10 @@ export function integrate(tree:Tree,t:Task, at=Date.now()) {
     const original=bytes(join(dir,'snapshot'),path)
     const actual=bytes(root,path), proposed=bytes(w.cwd,path)!
     if(original?!actual?.equals(original):actual)throw new Error('Integration base advanced: '+path)
-    if(actual && (!Object.hasOwn(managed,path)||managed[path]!==digest(actual)) &&
+    if((!actual||!Object.hasOwn(managed,path)||managed[path]!==digest(actual)) &&
       git(root,'status','--porcelain=v1','--untracked-files=all','--ignored','--',path).length)
       throw new Error('Protected user changes: '+path)
-    if(actual && git(root,'diff','--cached','--name-only','--',path).trim())throw new Error('Protected index: '+path)
+    if(git(root,'diff','--cached','--name-only','-z','--',path).length)throw new Error('Protected index: '+path)
     const target=join(root,path)
     const mode=actual?lstatSync(target).mode&0o777:0o644
     return {path,original,proposed,target,mode,backup:join(dir,'before-'+i),stage:join(dir,'next-'+i)}
