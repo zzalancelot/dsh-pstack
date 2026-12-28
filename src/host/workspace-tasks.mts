@@ -536,6 +536,12 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
       if (tree && task && !currentMember(tree.data, task)) return 'Stale member'
       if (job.goalId && (job.context?.policy.readOnly || cwd !== job.cwd || !task?.granted || task.checkpoint || task.park || !task.writeScopes.length || task.role === 'acceptance')) return 'No active file grant'
       if (target === job.auditLog) return
+      const examples=tree?.data.goals?.find(g=>g.id===task?.goalId)?.business?.items.filter(c=>c.self&&!c.carried&&c.author===task?.id)
+      if(task&&examples?.length){
+        const test=examples.some(c=>c.file===target)
+        if(test&&task.selfTests)return 'Locked example. Request revision instead of editing acceptance evidence.'
+        if(!test&&!task.selfTests)return 'Before implementation write all named node:test examples with node:assert, then call pstack_check suite=custom script="node --version" to lock the failing baseline: '+examples.map(c=>c.file).join(', ')
+      }
       if(tree&&task&&tree.data.goals?.some(g=>g.business?.items.some(c=>c.file===target&&c.author!==task.id&&g.status!=='cancelled'&&g.business?.status!=='invalidated')))return 'Protected business test'
       if (!target || target === '..' || target.startsWith('../') || isAbsolute(target) ||
         /^(?:\.git|\.pstack)(?:\/|$)/.test(target) ||

@@ -25,8 +25,8 @@ const limits={low:[2,2,1,1],equal:[4,4,3,2],high:[8,8,6,4]}[budget]
 if(budget && !Array.isArray(limits))throw Error('Invalid test budget')
 const backend=process.env.TEAM_WORKSPACE==='git'?'git':'shared'
 const trial=process.env.TEAM_TRIAL
-const ci=trial==='CI'
-const flags=trial?'\n    teamBusiness: '+ci+'\n    teamATDD: '+ci+'\n    teamSpeculation: 0':''
+const ci=['CI','A','B','C'].includes(trial)
+const flags=trial?'\n    teamBusiness: '+ci+'\n    teamATDD: '+ci+'\n    teamDeliveryMode: '+(['B','C'].includes(trial)?'owner':'legacy')+'\n    teamRiskReview: '+(trial==='C')+'\n    teamSpeculation: 0':''
 const capacity=limits?'\n    teamGovernance: true\n    '+['teamMaxWorkers','teamModels','teamWriters','teamChecks'].map((key,i)=>key+': '+limits[i]).join('\n    '):''
 fs.writeFileSync(join(target,'cordis.patch.yml'),patch.replace('defaultTaskMode: full','defaultTaskMode: full\n    persistentTeam: '+mode+'\n    teamElastic: '+process.env.TEAM_ARM.startsWith('E')+'\n    teamWorkspace: '+backend+flags+capacity))
 fs.symlinkSync(fileURLToPath(new URL('../../',import.meta.url)),join(target,'node_modules/ds-harness-pstack'))

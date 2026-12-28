@@ -61,7 +61,7 @@ export function telemetry(inputs, origin, emit) {
       // This is the host-visible dispatch receipt, never an invented assistant reply.
       emit({type:'decision',ref,actor:'Primary',evidence,text:[e.goal,...e.tasks].join(' '),verified:true})
     }
-    if(e.kind==='assistant'){
+    if(e.kind==='assistant'||e.kind==='attemptUsage'){
       if(e.primary && active && e.text?.trim())emit({type:'decision',ref:active,actor:'Primary',text:e.text.slice(0,2500),verified:true,evidence})
       if(latest && Number.isSafeInteger(e.tokens) && e.tokens>0){
         tokens+=e.tokens

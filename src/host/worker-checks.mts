@@ -176,7 +176,7 @@ export function createWorkerChecks({ ctx, tools, pool, assignment, locked, save,
           captured.push({file,hash,revision:goal.revision,base:task.space.base,outputHash:r.outputHash,check:attempt.id})
         }
         if(baseline)selfTests=captured
-        else if(result.exitCode===0&&result.fingerprint&&(result.passed||/^# tests 0$/m.test(result.output))){
+        else if(result.exitCode===0&&result.fingerprint&&(result.passed||/^(?:#|ℹ) tests 0$/m.test(result.output))){
           result.passed=true
           localProof={check:attempt.id,version:result.fingerprint,keys:examples.map(c=>c.id)}
         }
@@ -202,7 +202,7 @@ export function createWorkerChecks({ ctx, tools, pool, assignment, locked, save,
         // An empty auto-discovery suite alone is never a pass. A complete,
         // explicit manifest can supply its cases on a green, stable run.
         if(proof.status==='passed'&&proof.checks.length&&result.terminal&&result.exitCode===0&&
-          /^# tests 0$/m.test(result.output)&&result.fingerprint===proof.candidate)result.passed=true
+          /^(?:#|ℹ) tests 0$/m.test(result.output)&&result.fingerprint===proof.candidate)result.passed=true
       }
     } catch (error) { failure = error }
     finally { if (!listing) discoveries.delete(key) }

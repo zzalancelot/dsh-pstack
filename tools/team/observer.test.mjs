@@ -7,7 +7,17 @@ import {admissions,delayWork,telemetry} from './telemetry.mjs'
 import {throughput,flow} from './metrics.mjs'
 import {archivedPaths} from './ledger.mjs'
 import {analyze,productStats} from './report.mjs'
-import {apply,outsideProject} from './observer.mjs'
+import {apply,metering,outsideProject} from './observer.mjs'
+test('model metering reports a retry once and does not count completed steps twice',()=>{
+  const meter=metering()
+  const data={turn:1,step:1,usage:{inputTokens:9,outputTokens:2}}
+  const report=type=>meter('a',{type,data})
+  assert.equal(report('assistant/message'),11)
+  assert.equal(report('step/end'),0)
+  assert.equal(report('llm/retry-started'),0)
+  assert.equal(report('assistant/message'),11)
+  assert.equal(report('turn/end'),0)
+})
 test('trial dispatch delays work observations without changing their time or delaying replies',()=>{
   let now=0
   const rows=[],q=delayWork(r=>rows.push(r),()=>now,()=>-2000)

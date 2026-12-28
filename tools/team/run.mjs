@@ -13,7 +13,7 @@ process.umask(0o077)
 const host=fileURLToPath(new URL('./host.mjs',import.meta.url))
 const node=(...args)=>execFileSync(process.execPath,args,{cwd:root,encoding:'utf8'})
 const trial=process.env.TEAM_TRIAL
-if(trial&&(!['S','G','CI'].includes(trial)||arm!=='S'||process.platform!=='darwin'))throw Error('Expected a macOS Standard trial')
+if(trial&&(!['S','G','CI','A','B','C'].includes(trial)||arm!=='S'||process.platform!=='darwin'))throw Error('Expected a macOS Standard trial')
 const workspace=trial?(trial==='S'?'shared':'git'):process.env.TEAM_WORKSPACE??'shared'
 if(!['git','shared'].includes(workspace))throw Error('Unknown workspace')
 node('benchmark.mjs','init',name)
@@ -33,9 +33,9 @@ const digest=p=>createHash('sha256').update(readFileSync(p)).digest('hex')
 const hashFiles=(base,files)=>Object.fromEntries(files.map(p=>[p,digest(join(base,p))]))
 const repo=fileURLToPath(new URL('../../',import.meta.url))
 const git=(...args)=>execFileSync('git',args,{cwd:repo,encoding:'utf8'}).trim()
-const source=hashFiles(repo,['tools/team/run.mjs','tools/team/host.mjs','tools/team/observer.mjs','tools/team/telemetry.mjs','lib/team-business.mjs','lib/check-seatbelt.mjs','lib/worker-checks.mjs','lib/workspace-checks.mjs','lib/team-workspace.mjs','lib/workspace-goals.mjs','lib/team-speculation.mjs','lib/team-budget.mjs','lib/workspace-tasks.mjs','lib/workspace-scheduler.mjs'])
+const source=hashFiles(repo,['tools/team/run.mjs','tools/team/host.mjs','tools/team/observer.mjs','tools/team/telemetry.mjs','lib/workspace-brief.mjs','lib/workspace-full.mjs','lib/settings.mjs','lib/workspace-lifecycle.mjs','lib/team-business.mjs','lib/check-seatbelt.mjs','lib/worker-checks.mjs','lib/workspace-checks.mjs','lib/team-workspace.mjs','lib/workspace-goals.mjs','lib/team-speculation.mjs','lib/team-budget.mjs','lib/workspace-tasks.mjs','lib/workspace-scheduler.mjs'])
 const evaluator=hashFiles(root,['benchmark.mjs','relay.mjs','compare.mjs','cases.json','control/score.mjs','control/scenario.mjs','control/probe.mjs','control/clock.mjs'])
-writeFileSync(join(run,'version.json'),JSON.stringify({arm,budget,trial,business:trial==='CI',atdd:trial==='CI',workspace,seeded,elastic:arm.startsWith('E'),speculation:0,model:'deepseek-v4.1-flash-1017',node:process.version,
+writeFileSync(join(run,'version.json'),JSON.stringify({arm,budget,trial,business:['CI','A','B','C'].includes(trial),atdd:['CI','A','B','C'].includes(trial),owner:['B','C'].includes(trial),tiered:trial==='C',workspace,seeded,elastic:arm.startsWith('E'),speculation:0,model:'deepseek-v4.1-flash-1017',node:process.version,
   commit:git('rev-parse','HEAD'),source,evaluator,cli:digest(process.env.DSH_CLI||'/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'),
   mode:'workspace-write',separateHome:true,automatic:'task upgrade only',order:process.env.TEAM_ORDER},null,2),{flag:'wx'})
 const env={...process.env,TEAM_WORKSPACE:workspace,TEAM_RESIZE:'',TEAM_BUDGET:budget,TEAM_ARM:arm,TEAM_HOME:join(run,'private'),TEAM_APPROVE_STANDARD:'1'}

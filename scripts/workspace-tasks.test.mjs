@@ -6659,7 +6659,7 @@ test('Business gates owner locks a failing example, rejects wrong behavior and a
         const file = cmd.match(/node --test --test-reporter=tap \.\/([\w.-]+\.mjs)$/)?.[1];
         const dir = request.agent.session.header.cwd;
         assert.notEqual(dir, f.cwd);
-        const r = spawnSync(process.execPath, cmd.includes('node --version') ? ['--version'] : ['--test', '--test-reporter=tap', ...file ? [file] : []], { cwd: dir, timeout: 15000, encoding: 'utf8', env: { PATH: process.env.PATH } });
+        const r = spawnSync(process.execPath, cmd.includes('node --version') ? ['--version'] : file ? ['--test', '--test-reporter=tap', file] : ['--test'], { cwd: dir, timeout: 15000, encoding: 'utf8', env: { PATH: process.env.PATH } });
         assert.notEqual(r.status, null);
         if (file)
             results.push(r.status);
@@ -6674,8 +6674,12 @@ test('Business gates owner locks a failing example, rejects wrong behavior and a
     const write = (path, body) => writeFile(join(agent.session.header.cwd, path), body);
     await f.plan(owner, file, { writeScopes: [file, 'api.mjs'] });
     const body = 'import test from "node:test";import assert from "node:assert/strict";test("six",async()=>assert.equal((await import("./api.mjs")).n,6))';
+    assert.match(f.tasks.writeDenial(agent.session, agent.session.header.cwd, { path: 'api.mjs' }) ?? '', /Before implementation/);
+    assert.equal(f.tasks.writeDenial(agent.session, agent.session.header.cwd, { path: file }), undefined);
     await write(file, body);
     await f.definitions.get('pstack_check').definition.execute({ suite: 'custom', script: 'node --version' }, { agent, signal: new AbortController().signal });
+    assert.match(f.tasks.writeDenial(agent.session, agent.session.header.cwd, { path: file }) ?? '', /Locked example/);
+    assert.equal(f.tasks.writeDenial(agent.session, agent.session.header.cwd, { path: 'api.mjs' }), undefined);
     await write('api.mjs', 'export const n=5');
     await assert.rejects(f.check(owner), /Local example failed/);
     await write(file, body.replace('n,6', 'n,5'));

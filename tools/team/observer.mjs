@@ -2,7 +2,7 @@
 import { channel } from 'node:diagnostics_channel'
 import { appendFileSync, readFileSync, existsSync } from 'node:fs'
 import { safePath } from '../../lib/workspace-scopes.mjs'
-import { usageOfEvent, totalsOfBuckets } from '../../lib/usage-fold.mjs'
+import { createUsageAccumulator,applyUsageEvent,totalsOfBuckets } from '../../lib/usage-fold.mjs'
 import { join, relative, resolve, sep } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 export const name = 'pstack-intake-observer'
@@ -21,12 +21,27 @@ export function outsideProject(name,args,cwd) {
     return rel!=='' && (!safePath(cwd,p)||/^\.(?:pstack|git)(?:\/|$)/i.test(rel))
   })
 }
+export function metering(){
+  const sessions=new Map()
+  return (id,event)=>{
+    if(!sessions.has(id))sessions.set(id,{state:createUsageAccumulator(),reported:0})
+    const meter=sessions.get(id)
+    applyUsageEvent(meter.state,event)
+    if(!['assistant/message','llm/retry-started','turn/end','step/end'].includes(event.type))return
+    const total=[...meter.state.byRoute.values()].reduce((n,b)=>n+totalsOfBuckets(b).totalTokens,0)
+    const delta=total-meter.reported
+    if(delta<0)return
+    meter.reported=total
+    return delta
+  }
+}
 export function apply(ctx) {
   const dir = process.env.DSH_HOME
   if (!dir || !existsSync(join(dir,'experiment'))) throw Error('Missing isolated experiment')
   const log = (kind, fields) => appendFileSync(join(dir,'events'), JSON.stringify({kind,at:Date.now(),...fields})+'\n')
   const controller = ctx.get('sessionController'), agents = ctx.get('subagents')
   const original = agents.waitForTreeWork
+  const measure=metering()
   const seen = new Map(), work = new Set()
   // Test authorization is scoped to the native task upgrade card only.
   const questions=ctx.get('userQuestions'), ask=questions?.ask
@@ -121,10 +136,11 @@ export function apply(ctx) {
       log('tool',{...meta,name:data.name,outside})
     }
     if (type==='request/context') log('request',{...meta,model:data.model})
+    const tokens=measure(session.id,{type,data,seq})
+    if(tokens&&type!=='assistant/message')log('attemptUsage',{...meta,tokens})
     if (type==='assistant/message') {
       const parts=data.message?.content??[]
-      const usage=usageOfEvent({type,data})
-      log('assistant',{...meta,tokens:usage?totalsOfBuckets(usage).totalTokens:data.usage?.totalTokens,tools:parts.filter(p=>p.type==='tool-call').map(p=>p.name),
+      log('assistant',{...meta,tokens,tools:parts.filter(p=>p.type==='tool-call').map(p=>p.name),
         text:meta.primary?parts.filter(p=>p.type==='text').map(p=>p.text).join(''):undefined})
     }
   })
