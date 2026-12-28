@@ -38,6 +38,14 @@ test('business gates deduplicate, retract and recover without counting unknown u
   assert.equal(final.tokenCost,50)
   assert.equal(throughput([{at:0,checks:{a:false}}],1,100).tokenCost,null)
 })
+test('overlap counts wall time once and distinguishes explicit blockers from independent work',()=>{
+  const x=flow([{task:'a',status:'parked',wait:'question',at:0},{task:'b',status:'parked',wait:'pause',at:2},
+    {task:'c',status:'parked',blockers:['b'],at:3},{task:'d',status:'running',at:4},
+    {task:'a',status:'completed',at:5}],0,8)
+  assert.equal(x.humanWallMs,8)
+  assert.equal(x.overlapMs,3)
+  assert.deepEqual(x.explicitlyBlocked,['c'])
+})
 test('backlog time separates approval and queue and accounts for unfinished tasks',()=>{
   const data=flow([{task:1,status:'parked',approval:'yes',approvalKind:'upgrade',at:1},{task:1,status:'queued',at:5},
     {task:2,status:'queued',at:6},{task:1,status:'running',at:8}],0,10)

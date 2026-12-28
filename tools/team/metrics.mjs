@@ -58,5 +58,10 @@ export function flow(saved,origin,end) {
     return total
   }
   const wallByReason=Object.fromEntries(Object.keys(durations).map(k=>[k,union(intervals.filter(i=>i.reason===k))]))
-  return {intervals,wallByReason,wallMs:union(intervals),peak,remaining:curve.at(-1)?.depth??0,curve,blockedTaskMs:durations}
+  const human=intervals.filter(i=>i.reason==='pause'||i.reason==='question')
+  const humanWallMs=union(human)
+  const overlapMs=(wallByReason.pause??0)+(wallByReason.question??0)-humanWallMs
+  const explicitlyBlocked=new Set(saved.filter(row=>row.blockers?.some(id=>human.some(i=>
+    i.task===id&&i.start<=row.at&&row.at<i.stop&&row.task!==id))).map(row=>row.task))
+  return {humanWallMs,overlapMs,explicitlyBlocked:[...explicitlyBlocked],intervals,wallByReason,wallMs:union(intervals),peak,remaining:curve.at(-1)?.depth??0,curve,blockedTaskMs:durations}
 }

@@ -1,6 +1,14 @@
 import { randomUUID } from 'node:crypto'
 import { LIVE, unfinished } from './workspace-state.mjs'
-import type { Task, Workspace } from './workspace-domain.mjs'
+import type { Goal, Task, TeamDecision, Workspace } from './workspace-domain.mjs'
+
+export function confirmedDecision(goal:Goal,d:TeamDecision) {
+  return !!goal.teamId && d.kind==='question' && d.source==='user' && !d.invalidatedAt &&
+    d.scope===goal.id && d.revision===goal.revision && goal.approvals.some(a=>
+      a.id===d.sourceId && a.kind==='question' && !a.interview && a.revision===d.revision &&
+      a.authority==='user' && a.actor==='user' && a.status==='answered' && a.answer===d.answer &&
+      a.question===d.question && JSON.stringify(a.choices)===JSON.stringify(d.choices))
+}
 
 export function orderTasks(data: Workspace, now = Date.now()) {
   if (!data.team?.enabled) return data.tasks

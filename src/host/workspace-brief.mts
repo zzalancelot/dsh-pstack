@@ -1,3 +1,4 @@
+import { confirmedDecision } from './persistent-team.mjs'
 import { boardBrief } from './workspace-board.mjs'
 import { parallelEvidence } from './parallel-work.mjs'
 import { discussing, nextDecision, requirementsProtocol, productProtocol } from './requirements.mjs'
@@ -205,7 +206,11 @@ export function goalBrief(tree: Tree, task: Task, environment?: {protocol?: stri
       info.optionalAlternatives='For a user question only, alternatives may propose literal {choice,find,replace} on your existing authorized text output. No external actions.'
     if(task.proposal?.status==='confirmed'&&task.resumePoint?.consumed)info.confirmedText={path:task.proposal.path,...task.proposal.selected,rule:'Re-read input and use the normal authorized edit and test flow. A suggestion gives no permission.'}
     info.decisionPolicy='Reversible local order only: optional register key tests-first or implementation-first. Product, irreversible or privileged decisions require Human. No inherited authority.'
-    info.sharedDecisions=goal.decisions?.filter(d=>!d.invalidatedAt&&d.revision===goal.revision&&(d.scope===goal.id||d.scope===task.id))
+    const confirmed=goal.decisions?.filter(d=>!d.invalidatedAt&&d.revision===goal.revision&&
+      ((d.scope===task.id&&d.kind==='localOrder')||confirmedDecision(goal,d)))
+    info.sharedDecisions=confirmed?.map(({question,choices,answer,version})=>({question,choices,answer,version}))
+    if(confirmed?.length||goal.approvals.some(a=>a.kind==='question'&&a.status==='pending'))
+      info.questionPolicy='Use confirmed answers only for the identical decision and choices. Continue independent work first. Ask Human for unresolved product choices. A pending question is not an answer or a grant.'
     if (task.resumePoint?.consumed) Object.assign(info,{ resumedFiles:task.resumePoint.files, resumeRule:'Re-read prior edits, never repeat side effects, run fresh checks.' })
     if (task.inputs) info.verifiedInputs = task.inputs
     info.owner = { id: task.memberId, generation: task.generation,

@@ -226,6 +226,9 @@ export interface GoalTask extends Task {
 export type Actor = 'user' | 'parent'
 export type Capabilities = {isolatedShell: boolean, remoteInventory?: boolean, sandboxProbedAt: number | null, manifests?: string[]}
 export interface Approval {
+  actor?: Actor
+  answer?: string
+  resolvedAt?: number
   interview?: ReturnType<typeof import('./requirements.mjs').interview>
   id: string
   revision: number

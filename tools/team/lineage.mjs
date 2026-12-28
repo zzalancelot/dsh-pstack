@@ -58,17 +58,15 @@ export function analyzeRun(dir){
   })
   const keys=[...new Set(marks.flatMap(m=>Object.keys(m.checks)))]
   const checks=keys.map(k=>[k,marks.map(m=>m.checks[k]===undefined?'·':m.checks[k]?'✓':'×').join('')])
-  const {intervals,wallByReason:w}=flow(saved,origin,end)
+  const {intervals,wallByReason:w,humanWallMs:total,overlapMs,explicitlyBlocked}=flow(saved,origin,end)
   const waits=intervals.filter(i=>['pause','question'].includes(i.reason)).sort((a,b)=>a.start-b.start)
-  let until=origin,total=0
-  for(const i of waits){total+=Math.max(0,i.stop-Math.max(until,i.start));until=Math.max(until,i.stop)}
   const parked=new Set(waits.map(i=>i.task))
   const during=detail.filter(row=>!parked.has(row[2])&&waits.some(i=>i.start<=origin+row[0]*1000&&i.stop>origin+row[0]*1000)).length
   const questions=goals.flatMap(g=>g.approvals.filter(a=>a.kind==='question').map(a=>JSON.stringify([g.id,a.revision,a.question,a.choices])))
   const seconds=n=>((n??0)/1000).toFixed(2)
   return [`## ${dir.split('/').at(-1)}`,
     `交付 ${detail.length} 条，涉及 ${new Set(detail.map(x=>x[3])).size} 个 Goal，最终已验证 ${verified.length} 个。业务问题 ${questions.length} 个，同版本同选项精确重复 ${questions.length-new Set(questions).size} 个。`,
-    `暂停 ${seconds(w.pause)} 秒，提问 ${seconds(w.question)} 秒，交集 ${seconds((w.pause??0)+(w.question??0)-total)} 秒，并集 ${seconds(total)} 秒。并集期间其他任务记录交付 ${during} 条。`,
+    `暂停 ${seconds(w.pause)} 秒，提问 ${seconds(w.question)} 秒，交集 ${seconds(overlapMs)} 秒，并集 ${seconds(total)} 秒。保存事件中显式列出等待任务为阻塞者的其他任务 ${explicitlyBlocked.length} 个。并集期间其他任务记录交付 ${during} 条。`,
     table(['秒','输入','任务','目标','角色','主产物','g1–g8','集成','目标终态','组内证据'],detail),
     table(['已验证','交付任务','集成路径','末轮吻合/有版本'],groupRows),
     table(['业务项','g1–g8'],checks)].join('\n\n')

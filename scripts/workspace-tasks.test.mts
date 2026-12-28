@@ -7051,13 +7051,40 @@ test('Integration queue rolls back the first file when staging the next fails',a
   assert.equal(review.integrated,undefined)
 })
 
+test('Team decision keeps independent work live and does not guess a changed choice set',async t=>{
+  const f=await fullFixture(t,{team:'lite',isolated:true,concurrency:1})
+  privateGit(f.cwd,'init','-q')
+  const batch=await teamBatch(f,'product',['a','b','c'].map(id=>({id,memberId:'A',prompt:id})))
+  const a=await f.started(batch.tasks[0])
+  const ask={action:'question',question:'Choose label\r\nfor display',choices:['blue','green']}
+  await f.work(a,ask)
+  f.stop(a)
+  await f.sync()
+  const b=await f.started(await f.tasks.get(f.root,batch.tasks[1].id))
+  assert.equal(b.status,'running')
+  assert.notEqual(b.sessionId,a.sessionId)
+  await f.work(b,{...ask,question:'Choose label\nfor display',choices:['green','blue']})
+  f.stop(b)
+  await f.sync()
+  const c=await f.started(await f.tasks.get(f.root,batch.tasks[2].id))
+  assert.equal(c.status,'running')
+  await f.plan(c,'independent')
+  await writeFile(join(f.agents.get(c.sessionId).session.header.cwd,'independent'),'ready')
+  await f.finish(c)
+  const goal=(await f.view()).goals[0]
+  assert.equal(goal.tasks[2].status,'completed')
+  assert.equal(goal.approvals.length,2)
+  assert.ok(goal.approvals.every((x:Fixture)=>x.status==='pending'&&x.authority==='user'))
+  await f.control(batch.goalId,{action:'cancel-goal'})
+})
+
 test('Team decision shares an exact product answer only for this revision and never upgrades permission',async t=>{
   const f=await fullFixture(t,{team:'lite'})
   const r=await teamBatch(f,'decisions',['a','b','c'].map(id=>({id,prompt:id})))
   const [a,b,c]=await Promise.all(r.tasks.map((j:WorkerTask)=>f.started(j)))
-  const question={action:'question',question:'Which product label?',choices:['blue','green']}
+  const question={action:'question',question:'Which product\r\nlabel?',choices:['blue','green']}
   await f.work(a,question)
-  await f.work(b,question)
+  await f.work(b,{...question,question:'Which product\nlabel?'})
   f.stop(a);f.stop(b)
   await f.sync()
   const goal=(await f.view()).goals[0]
@@ -7066,7 +7093,7 @@ test('Team decision shares an exact product answer only for this revision and ne
   await assert.rejects(f.control(r.goalId,decide,'parent'),/User approval/)
   await f.control(r.goalId,decide,'user')
   await f.plan(c,'src',{key:'tests-first'})
-  const reuse=await f.work(c,question)
+  const reuse=await f.work(c,{...question,question:'Which product\nlabel?'})
   assert.equal(reuse.decision.answer,'green')
   await f.work(c,{action:'upgrade',question:question.question,choices:question.choices})
   const view=(await f.view()).goals[0]

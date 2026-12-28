@@ -1,5 +1,5 @@
 import { gitProvider, integrate, taskCwd } from './team-workspace.mjs'
-import { enroll, memberReady, inputState } from './persistent-team.mjs'
+import { confirmedDecision, enroll, memberReady, inputState } from './persistent-team.mjs'
 import { waitingForPost, reviewPost } from './workspace-board.mjs'
 import { repairDecision } from './workspace-repair.mjs'
 import { parallelPlan } from "./parallel-work.mjs"
@@ -288,9 +288,11 @@ export function requestDecision(goal: Goal, task: Task, args: DecisionRequest) {
     throw new Error('Upgrade unavailable or already declined')
   }
   const choices = list(args.choices)
+  // Normalize transport line endings only. Preserve literals, option order and scope.
+  const sameQuestion=(text:string)=>goal.teamId?text.replace(/\r\n/g,'\n')===question.replace(/\r\n/g,'\n'):text===question
   if(goal.teamId && kind==='question' && !args.interview) {
-    const prior=goal.decisions?.findLast(d=>d.scope===goal.id&&d.revision===goal.revision&&!d.invalidatedAt&&d.kind==='question'&&
-      d.source==='user'&&d.question===question&&JSON.stringify(d.choices)===JSON.stringify(choices))
+    const prior=goal.decisions?.findLast(d=>confirmedDecision(goal,d)&&
+      sameQuestion(d.question)&&JSON.stringify(d.choices)===JSON.stringify(choices))
     if(prior) {
       task.answer={question,answer:prior.answer,actor:'user'}
       record(goal,'decision-reused',{task:task.id,version:prior.version})
@@ -298,7 +300,7 @@ export function requestDecision(goal: Goal, task: Task, args: DecisionRequest) {
     }
   }
   const prior = !args.interview && kind === 'question' && goal.approvals.find(a => !a.interview && a.revision === goal.revision && a.status === 'pending' &&
-    a.kind === kind && a.question === question && JSON.stringify(a.choices) === JSON.stringify(choices))
+    a.kind === kind && sameQuestion(a.question) && JSON.stringify(a.choices) === JSON.stringify(choices))
   const approval: Approval = prior || { id: randomUUID(), revision: goal.revision, kind, question, choices, taskIds: [],
     status: 'pending', at: Date.now(), authority: kind === 'conflict' || (kind === 'question' && goal.delegate && !goal.teamId) ? 'parent' : 'user' }
   if (args.interview) {
