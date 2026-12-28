@@ -116,7 +116,7 @@ export async function regress(tree:Tree,goal:Goal,t:Task,attempt:string,run:(fil
   return proof
 }
 
-export function assertBusiness(tree:Tree,goal:Goal,t:Task){
+export function validateBusiness(tree:Tree,goal:Goal,t:Task){
   const p=t.businessProof
   if(!p||p.status==='blocked')throw Error(p?.reason??'Missing business evidence')
   const plan=policy(tree,goal,t)
@@ -128,5 +128,10 @@ export function assertBusiness(tree:Tree,goal:Goal,t:Task){
       const r=p.checks[i]
       return !r||r.key!==[c.goal,c.revision,c.id].join('/')||c.hash!==r.hash||r.file!==c.file||!r.outputHash||!r.commandHash
     }))throw Error('Stale or incomplete business evidence')
+  return p
+}
+
+export function assertBusiness(tree:Tree,goal:Goal,t:Task){
+  const p=validateBusiness(tree,goal,t)
   if(p.status!=='passed'||p.checks.some(r=>!r.passed||r.exit!==0))throw Error('Business regression failed')
 }

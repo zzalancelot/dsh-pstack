@@ -1,4 +1,4 @@
-import { assertBusiness } from './team-business.mjs'
+import { assertBusiness, validateBusiness, requirements } from './team-business.mjs'
 import { gitProvider, integrate, taskCwd } from './team-workspace.mjs'
 import { confirmedDecision, enroll, memberReady, inputState } from './persistent-team.mjs'
 import { waitingForPost, reviewPost } from './workspace-board.mjs'
@@ -496,6 +496,12 @@ export async function registerPlan(tree: Tree, task: Task, args: Plan, scopes: (
   validateDependencies(tree, task, dependencies)
   const pools = resourcePools(args.resourcePools ?? task.resourcePools)
   const writeScopes = scopes([ ...task.writeScopes, ...(args.writeScopes ?? []) ])
+  if(task.businessReview){
+    const owner=tree.data.tasks.find(t=>t.id===task.repairOf&&t.revision===task.revision&&t.goalId===task.goalId)
+    if(!owner||writeScopes.some(p=>!owner.writeScopes.some(s=>p===s||p.startsWith(s+'/'))||
+      requirements(tree,lookup(tree,task.goalId)).some(c=>c.file===p||c.file?.startsWith(p+'/'))))
+      throw Error('Outside original repair scope or protected check')
+  }
   if (task.inputs?.some(i => writeScopes.some(s => i.file === s || i.file.startsWith(s + '/')))) throw new Error('Upstream reference is read-only')
   const readFiles = scopes([ ...(task.readFiles ?? []), ...(args.readFiles ?? []) ])
   if (task.delivery === 'hold' && task.outputFile) {
@@ -552,6 +558,48 @@ function expandAnalysis(tree: Tree, goal: Goal, analyst: GoalTask, available: Ca
   analyst.expanded = true
   record(goal, 'analysis-complete', { analyst: analyst.id, workers: [...ids.values()] })
   stage(goal, 'developing')
+}
+
+function businessRepair(tree:Tree,goal:Goal,review:GoalTask,group:GoalTask[],available:Capabilities|undefined,limit:number){
+  const contract=goal.business!,proof=review.businessProof!
+  const stop=(reason:string)=>{
+    contract.status='blocked'
+    contract.reason=reason
+    record(goal,'business-stop',{review:review.id,reason})
+    stage(goal,'failed')
+  }
+  try { validateBusiness(tree,goal,review) }
+  catch(error){return stop(errorMessage(error))}
+  if(goal.repairs>=2)return stop('Repair budget exhausted')
+  if(review.stopReason||limit&&(review.priorRounds??0)+(review.stageUsage?.rounds??0)>=limit)
+    return stop('Review budget exhausted')
+  if(goal.approvals.some(a=>a.revision===goal.revision&&a.status==='rejected'))return stop('Approval rejected')
+  const failures=proof.checks.filter(c=>!c.passed)
+  if(!failures.length||failures.some(c=>c.exit!==1))return stop('No actionable test failure')
+  const signature=JSON.stringify([goal.id,goal.revision,proof.policy,proof.candidate,failures.map(c=>c.key)])
+  if(tree.data.tasks.some(t=>t.goalId===goal.id&&t.repairSignature===signature))return stop('Repeated regression on unchanged candidate')
+  const rows=contract.items
+  const item=rows.find(c=>failures.some(r=>r.key===[goal.id,goal.revision,c.id].join('/')))??rows[0]
+  const owner=group.find(t=>t.id===item?.task&&t.role==='worker'&&t.status==='completed')
+  if(!owner?.memberId||!owner.writeScopes.length||owner.parentReadOnly||workerPolicy(goal,owner).readOnly||
+     owner.requiredCapabilities?.some(k=>!available||!Reflect.get(available,k)))return stop('No eligible repair owner')
+  const fix=newTask(tree.data,goal,{title:'业务回归修复 '+owner.title,taskType:'development',
+    criteria:rows.map(c=>c.criterion),requiredCapabilities:owner.requiredCapabilities,
+    prompt:JSON.stringify({original:owner.prompt,review:review.id,failures,allowed:owner.writeScopes,
+      rule:'Repair the implementation only. Reproduce with the pinned tests. Never change checks or infer product decisions. Ask Human when ambiguous.'})},'repair',available)
+  fix.repairOf=owner.id
+  fix.businessReview=review.id
+  fix.repairSignature=signature
+  fix.priority=owner.priority??0
+  fix.inputs=structuredClone(owner.inputs??[])
+  enroll(tree.data,fix,owner.memberId)
+  if(owner.requiredMode==='standard'||owner.mode==='standard')requireStandard(goal,fix)
+  review.retriedBy=fix.id
+  goal.repairs++
+  contract.status='pending'
+  delete contract.reason
+  record(goal,'business-repair',{review:review.id,task:fix.id,keys:failures.map(c=>c.key)})
+  stage(goal,'repair')
 }
 
 export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: () => Capabilities | undefined = () => undefined, roundLimit = 20) {
@@ -654,7 +702,20 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
     // A disjoint write can invalidate the global review fingerprint. Never
     // re-use that review, or silently retry denials or substantive findings.
     const review = group.at(-1)
-    if (goal.teamId && review?.role === 'acceptance' && review.status === 'failed' &&
+    if(goal.business&&review?.role==='acceptance'&&['failed','completed'].includes(review.status)&&!review.integrated&&
+        goal.status!=='failed'&&!group.some(t=>t!==review&&t.status!=='completed')){
+      if(review.businessProof?.status==='failed'){
+        businessRepair(tree,goal,review,group,detect(),roundLimit)
+        continue
+      }
+      if(review.status==='failed'||review.businessProof?.status!=='passed'){
+        goal.business.status='blocked'
+        goal.business.reason=review.businessProof?.reason??(review.businessProof?'Independent review failed':'Missing business evidence')
+        stage(goal,'failed')
+        continue
+      }
+    }
+    if (!goal.business && goal.teamId && review?.role === 'acceptance' && review.status === 'failed' &&
         !review.retryOf && !review.stopReason && review.baseline && goal.status !== 'failed' &&
         !goal.approvals.some(a => a.status === 'rejected' && a.taskIds.includes(review.id)) &&
         (review.report?.verdict === 'BLOCKED' || review.error === 'Source changed during acceptance') &&
@@ -682,7 +743,13 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
         continue
       }
     }
-    if (group.some(t => t.status === 'failed')) { stage(goal, 'failed'); continue }
+    if (group.some(t => t.status === 'failed')) {
+      if(goal.business&&goal.business.status==='pending'){
+        goal.business.status='blocked'
+        goal.business.reason=group.some(t=>t.businessReview&&t.status==='failed')?'Repair failed':'Incomplete delivery'
+      }
+      stage(goal, 'failed'); continue
+    }
     if (group.some(unfinished)) {
       stage(goal, group.some(t => t.role === 'acceptance' && unfinished(t)) ? 'acceptance' : 'developing')
       continue

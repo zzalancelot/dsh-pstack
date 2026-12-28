@@ -244,7 +244,9 @@ export function provision(tree:Tree,t:Task) {
   const w=gitProvider.create(tree.cwd,tree.data.team.published)
   try {
     if(t.role!=='acceptance'){
-      const upstream=tree.data.tasks.filter(p=>p.space && p.status==='completed' && (t.plannedDependencies?.includes(p.id)||t.repairOf===p.id))
+      const upstream=tree.data.tasks.filter(p=>p.space && p.status==='completed' && (t.businessReview?
+        p.goalId===t.goalId&&p.revision===t.revision&&!p.retriedBy&&p.role!=='acceptance':
+        t.plannedDependencies?.includes(p.id)||t.repairOf===p.id))
       if(upstream.length){
         for(const p of upstream)gitProvider.merge(w,p.space!,p.writeScopes)
         t.space=gitProvider.fork(w)
