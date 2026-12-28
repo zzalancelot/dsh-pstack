@@ -1298,7 +1298,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
       answered: current(tree, goal).some(t => t.routing === 'answered' && t.status === 'completed'),
       advisory: current(tree, goal).some(discussing), sessionId: goalSessionId(tree.data, goal), status: state(tree, goal),
       approvals: approvals(goal).map(a => ({ ...a, dismissed: native.dismissed(a.id) })),
-      tasks: tree.data.tasks.filter(t => t.goalId === goal.id).map(t => ({ ...summary(t, true), resumePoint:t.resumePoint, waits:t.waits, deliveries: t.deliveries, pool: t.pool, inputs: t.inputs, priority: t.priority,
+      tasks: tree.data.tasks.filter(t => t.goalId === goal.id).map(t => ({ ...summary(t, true), integrated:t.integrated, resumePoint:t.resumePoint, waits:t.waits, deliveries: t.deliveries, pool: t.pool, inputs: t.inputs, priority: t.priority,
         queuePosition: queue.includes(t) ? queue.filter(q => t.pool && !t.pool.claimedAt ? q.pool && !q.pool.claimedAt : q.memberId === t.memberId && (!q.pool || q.pool.claimedAt)).indexOf(t) + 1 : undefined, boardWait: t.boardWait, clarifying: discussing(t), plan: t.plan, cancellationSnapshot: t.cancellationSnapshot,
         permissionMode: t.permissionMode, shellApproved: t.shellApproved, capabilities: t.capabilities ?? capabilities(tree.cwd, tools(), { session: tree.session }),
         readFiles: t.readFiles, dependencies: t.plannedDependencies ?? t.dependencies, interfaces: t.interfaces, progress: t.progress, blockers: t.blockers, checks: t.checks,

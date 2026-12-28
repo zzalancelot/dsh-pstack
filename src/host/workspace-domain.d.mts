@@ -76,6 +76,7 @@ export interface Citation {
 export interface Task extends ResourceAssignment {
   resumePoint?: { at:number, task:string, revision:number, space:string, base:string, snapshot:string, session:string,
     member:string, generation:number, permission:string, approval:string|null, effects:string[], files:string[], consumed?:number }
+  integrated?: { at:number, paths:string[] }
   space?: import('./team-workspace.mjs').Space
   waitCause?: 'dependency' | 'file' | 'resource' | undefined
   waits?: { reason: string, start: number, end?: number }[]
@@ -290,7 +291,7 @@ export interface Member {
   lastVerified?: string
 }
 export interface Workspace {
-  team?: { isolated?: boolean, published?: string[], id: string, enabled: boolean, nextSeq: number, members: Member[], elastic?: { min: number, max: number, idleMs: number } }
+  team?: { isolated?: boolean, published?: string[], managed?: Record<string,string>, id: string, enabled: boolean, nextSeq: number, members: Member[], elastic?: { min: number, max: number, idleMs: number } }
   enabled: boolean
   version: 1
   coordinatorSessionId: string

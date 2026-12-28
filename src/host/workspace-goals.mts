@@ -1,4 +1,4 @@
-import { taskCwd } from './team-workspace.mjs'
+import { gitProvider, integrate, taskCwd } from './team-workspace.mjs'
 import { enroll, memberReady, inputState } from './persistent-team.mjs'
 import { waitingForPost, reviewPost } from './workspace-board.mjs'
 import { repairDecision } from './workspace-repair.mjs'
@@ -389,8 +389,15 @@ function precedes(a: Task, b: Task) {
 }
 // Only host-captured delivery versions pin inputs. Worker prose is never a digest receipt.
 export async function changedInput(tree: Tree, task: Task, beforeStart = false) {
-  const versions = (task.plannedDependencies ?? []).flatMap(id => dependency(tree, id).outputVersion ?? [])
-    .filter(v => beforeStart || task.outputFile !== v.file || !task.writeScopes.includes(v.file))
+  const versions: NonNullable<Task['outputVersion']>[]=[]
+  for(const id of task.plannedDependencies??[]){
+    const prior=dependency(tree,id),v=prior.outputVersion
+    if(!v || (!beforeStart&&task.outputFile===v.file&&task.writeScopes.includes(v.file)))continue
+    if(!prior.space){versions.push(v);continue}
+    const files:[string,string][]=[]
+    await projectFingerprint(taskCwd(tree,prior),prior.auditLog,[v.file],files)
+    if(new Map(files).get(v.file)!==v.digest)return 'Changed prerequisite output: '+v.file
+  }
   if (task.inputs?.length && inputState(tree.data, task, versions) !== 'ready') return 'Stale upstream revision'
   if (!versions.length) return
   const files: [string, string][] = []
@@ -413,6 +420,7 @@ function blockedBy(tree: Tree, task: Task, cwdPeers: Task[] = []) {
     // completed deliverables from being overwritten before verification.
     const barrier = task.role !== 'acceptance' && hasScopeBarrier(peer) && precedes(peer, task)
     if (!active && !barrier) continue
+    if (task.space && peer.space && task.space.id!==peer.space.id) continue
     if (scopedConflict(task, peer)) blocked.push(peer.id)
   }
   task.waitCause = unmetDependencies(tree,task).length ? 'dependency' : blocked.length ? 'file' : undefined
@@ -420,6 +428,11 @@ function blockedBy(tree: Tree, task: Task, cwdPeers: Task[] = []) {
 }
 function reserveAcceptance(tree: Tree, task: GoalTask, cwdPeers: Task[]) {
   task.blockers = blockedBy(tree, task, cwdPeers)
+  if(tree.data.team?.isolated){
+    const earlier=tree.data.tasks.slice(0,tree.data.tasks.indexOf(task)).find(p=>p.role==='acceptance'&&unfinished(p)&&!p.paused&&!p.approvalId)
+    task.blockers=earlier?[earlier.id]:[]
+    if(earlier)task.waitCause='resource'
+  }
   task.granted = !task.blockers.length
   task.phase = task.granted ? 'acceptance' : 'resources'
   task.status = task.granted ? 'queued' : 'parked'
@@ -690,10 +703,29 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
         stage(goal, 'failed')
         continue
       }
-      if (last.verdict === 'VERIFIED' && last.space) {
-        if (goal.status !== 'failed') record(goal,'candidate-reviewed',last.id)
-        stage(goal,'failed')
-        continue
+      if (last.verdict === 'VERIFIED' && last.space && !last.integrated) {
+        try {
+          if(group.some(t=>t.role!=='acceptance' && t.status==='completed' && t.report?.verdict!=='PASS'))throw new Error('Incomplete local delivery')
+          if(!last.baseline || await projectFingerprint(taskCwd(tree,last),last.auditLog)!==last.baseline.fingerprint)
+            throw new Error('Integration evidence changed')
+          const approved=group.filter(t=>t.role!=='acceptance'&&t.status==='completed').flatMap(t=>t.writeScopes)
+          if(gitProvider.diff(last.space).some(p=>!approved.some(s=>s===p||p.startsWith(s+'/'))))throw new Error('Unapproved integration path')
+          const paths=integrate(tree,last)
+          const files:[string,string][]=[]
+          if(paths.length)await projectFingerprint(tree.cwd,undefined,paths,files)
+          for(const source of group)if(source.outputVersion&&paths.includes(source.outputVersion.file)){
+            const digest=new Map(files).get(source.outputVersion.file)
+            if(!digest)throw new Error('Missing integrated version')
+            source.outputVersion={...source.outputVersion,digest,at:Date.now()}
+          }
+          record(goal,'integrated',paths)
+        }catch(error){
+          last.status='failed'
+          last.error=errorMessage(error)
+          record(goal,'integration-blocked',last.error)
+          stage(goal,'failed')
+          continue
+        }
       }
       if (last.verdict === 'VERIFIED') {
         const reports = group.filter(t => reportOnly(t) && t.status === 'completed')

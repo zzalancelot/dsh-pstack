@@ -8,7 +8,7 @@ import { mkdtemp, mkdir, readFile, writeFile, rm, readdir } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { registerSessionRuntime } from '../lib/session-runtime.mjs'
-import { gitProvider, git as privateGit } from '../lib/team-workspace.mjs'
+import { gitProvider, integrate, git as privateGit } from '../lib/team-workspace.mjs'
 import { createBudget } from '../lib/team-budget.mjs'
 import { trackWait, sleepIdle } from '../lib/persistent-team.mjs'
 import { projectFingerprint } from '../lib/project-checks.mjs'
@@ -6838,6 +6838,14 @@ test('Workspace provider binds worker grants and independent acceptance to separ
   assert.notEqual(other,f.cwd)
   assert.equal(await readFile(join(other,'a'),'utf8'),'candidate')
   await assert.rejects(readFile(join(f.cwd,'a')))
+  await f.check(review)
+  await f.work(review,{action:'report',verdict:'PASS',evidence:'integration',coverage:['verified']})
+  finishChild(f,review)
+  f.stop(review)
+  await f.sync()
+  await f.sync()
+  assert.equal((await f.view()).goals[0].status,'verified')
+  assert.equal(await readFile(join(f.cwd,'a'),'utf8'),'candidate')
 })
 
 test('Checkpoint cold recovery and cancellation do not replay a paused write',async t=>{
@@ -6886,6 +6894,58 @@ for(const change of [false,true])test('Checkpoint waits for a user, lends the me
   assert.equal(prior.sessionId,a.sessionId)
   assert.equal(f.calls.filter(([k,r])=>k==='prompt'&&r.sessionId===a.sessionId).length,change?1:2)
   await assert.rejects(readFile(join(f.cwd,'a')))
+})
+
+test('Integration queue combines disjoint edits, rejects conflicts and protects dirty targets',async t=>{
+  const f=await fullFixture(t)
+  privateGit(f.cwd,'init','-q')
+  const file=join(f.cwd,'x')
+  const original='top\n1\n2\n3\n4\n5\n6\nbottom\n'
+  await writeFile(file,original)
+  privateGit(f.cwd,'add','x')
+  privateGit(f.cwd,'commit','-qm','seed')
+  const [a,b,c]=[1,2,3].map(()=>gitProvider.create(f.cwd))
+  await writeFile(join(a.cwd,'x'),original.replace('top','A'))
+  await writeFile(join(b.cwd,'x'),original.replace('bottom','B'))
+  gitProvider.merge(c,a,['x'])
+  gitProvider.merge(c,b,['x'])
+  assert.equal(await readFile(join(c.cwd,'x'),'utf8'),original.replace('top','A').replace('bottom','B'))
+  await writeFile(join(b.cwd,'x'),original.replace('top','C'))
+  assert.throws(()=>gitProvider.merge(c,b,['x']),/conflict/)
+  const tree={cwd:f.cwd,data:{team:{}}} as unknown as Parameters<typeof integrate>[0]
+  const task={role:'acceptance',space:c,verdict:'ISSUES',report:{verdict:'PASS'}} as Parameters<typeof integrate>[1]
+  assert.throws(()=>integrate(tree,task),/review required/)
+  await writeFile(file,'user edit')
+  task.verdict='VERIFIED'
+  assert.throws(()=>integrate(tree,task),/base advanced/)
+  assert.equal(await readFile(file,'utf8'),'user edit')
+  await writeFile(file,original)
+  assert.deepEqual(integrate(tree,task),['x'])
+  assert.deepEqual(integrate(tree,task),['x'])
+  assert.equal(await readFile(file,'utf8'),original.replace('top','A').replace('bottom','B'))
+  const next=gitProvider.create(f.cwd)
+  await writeFile(join(next.cwd,'x'),'later')
+  const second={...task,space:next}
+  delete second.integrated
+  assert.throws(()=>integrate({...tree,data:{...tree.data,team:{...tree.data.team!,managed:{}}}},second),/Protected user/)
+})
+
+test('Integration queue rolls back the first file when staging the next fails',async t=>{
+  const f=await fullFixture(t)
+  privateGit(f.cwd,'init','-q')
+  await writeFile(join(f.cwd,'a'),'base')
+  privateGit(f.cwd,'add','a')
+  privateGit(f.cwd,'commit','-qm','seed')
+  const space=gitProvider.create(f.cwd)
+  await writeFile(join(space.cwd,'a'),'one')
+  await writeFile(join(space.cwd,'b'),'two')
+  await writeFile(join(space.cwd,'..','next-1'),'collision')
+  const tree={cwd:f.cwd,data:{team:{}}} as unknown as Parameters<typeof integrate>[0]
+  const review={role:'acceptance',space,verdict:'VERIFIED',report:{verdict:'PASS'}} as Parameters<typeof integrate>[1]
+  assert.throws(()=>integrate(tree,review),/EEXIST/)
+  assert.equal(await readFile(join(f.cwd,'a'),'utf8'),'base')
+  await assert.rejects(readFile(join(f.cwd,'b')))
+  assert.equal(review.integrated,undefined)
 })
 
 test('Team wait closes reasons at switch and terminal persistence',()=>{

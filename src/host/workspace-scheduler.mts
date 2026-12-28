@@ -53,6 +53,7 @@ export function hasScopeBarrier(task: Task) {
 // same preemptive file on both tasks. Directories, prefixes, unscoped tasks and
 // shared exact files not marked preemptive by both stay serialized.
 function conflicts(a: Task, b: Task) {
+  if (a.space && b.space && a.space.id !== b.space.id) return false
   // Ungranted Full tasks are read-only and cannot conflict yet.
   if ((a.goalId && !a.granted) || (b.goalId && !b.granted)) return false
   // A granted Full task serializes symmetrically by write/read scopes, so a

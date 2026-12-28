@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { randomUUID, createHash } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync, renameSync, linkSync, unlinkSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { safePath } from './workspace-scopes.mjs'
 import type { Task, Tree } from './workspace-domain.mjs'
@@ -122,8 +122,15 @@ export const gitProvider: WorkspaceProvider = {
     for(const path of this.diff(source)){
       if(!scopes.some(s=>s===path||path.startsWith(s+'/')))throw new Error('Out of scope change')
       const before=bytes(join(rootFor(source),'snapshot'),path), current=bytes(w.cwd,path)
-      if(before?!current?.equals(before):current)throw new Error('Integration conflict')
-      put(w.cwd,path,bytes(source.cwd,path)!)
+      const proposed=bytes(source.cwd,path)!
+      if(current?.equals(proposed))continue
+      if(before?!current?.equals(before):current){
+        if(!before||!current||[current,before,proposed].some(b=>b.includes(0)))throw new Error('Integration conflict: '+path)
+        let merged
+        try{merged=gitRaw(w.cwd,'merge-file','-p','--',join(w.cwd,path),join(rootFor(source),'snapshot',path),join(source.cwd,path))}
+        catch{throw new Error('Integration conflict: '+path)}
+        put(w.cwd,path,merged)
+      }else put(w.cwd,path,proposed)
     }
   },
   discard(w) {
@@ -176,6 +183,55 @@ export function checkResume(tree:Tree,t:Task) {
   point.consumed=Date.now()
 }
 
+// Caller holds the directory lock. Validate the entire write set before changing
+// any path. The private snapshot remains available for inspection after failure.
+export function integrate(tree:Tree,t:Task, at=Date.now()) {
+  if(!t.space || t.role!=='acceptance'||t.verdict!=='VERIFIED'||t.report?.verdict!=='PASS'||!tree.data.team)
+    throw new Error('Independent review required')
+  if(t.integrated)return t.integrated.paths
+  const team=tree.data.team,w=t.space,root=tree.cwd,dir=rootFor(w)
+  const names=gitProvider.diff(w)
+  const managed=team.managed??={}
+  const plans=names.map((path,i)=>{
+    const original=bytes(join(dir,'snapshot'),path)
+    const actual=bytes(root,path), proposed=bytes(w.cwd,path)!
+    if(original?!actual?.equals(original):actual)throw new Error('Integration base advanced: '+path)
+    if(actual && (!Object.hasOwn(managed,path)||managed[path]!==digest(actual)) &&
+      git(root,'status','--porcelain=v1','--untracked-files=all','--ignored','--',path).length)
+      throw new Error('Protected user changes: '+path)
+    if(actual && git(root,'diff','--cached','--name-only','--',path).trim())throw new Error('Protected index: '+path)
+    const target=join(root,path)
+    const mode=actual?lstatSync(target).mode&0o777:0o644
+    return {path,original,proposed,target,mode,backup:join(dir,'before-'+i),stage:join(dir,'next-'+i)}
+  })
+  const touched:typeof plans=[]
+  try{
+    for(const p of plans){
+      if(!safePath(root,p.path))throw new Error('Unsafe integration target')
+      mkdirSync(dirname(p.target),{recursive:true})
+      writeFileSync(p.stage,p.proposed,{flag:'wx',mode:p.mode})
+      if(p.original){
+        renameSync(p.target,p.backup)
+        touched.push(p)
+        if(!readFileSync(p.backup).equals(p.original))throw new Error('Integration target changed')
+      }else touched.push(p)
+      linkSync(p.stage,p.target)
+    }
+    for(const p of plans)unlinkSync(p.stage)
+  }catch(error){
+    for(const p of touched.reverse()){
+      const staged=lstatSync(p.stage,{throwIfNoEntry:false})
+      if(staged&&staged.ino===lstatSync(p.target,{throwIfNoEntry:false})?.ino)unlinkSync(p.target)
+      if(existsSync(p.backup)&&!existsSync(p.target))renameSync(p.backup,p.target)
+    }
+    throw error
+  }
+  for(const p of plans)Object.defineProperty(managed,p.path,{value:digest(p.proposed),enumerable:true,configurable:true})
+  team.published=Object.keys(managed)
+  t.integrated={at,paths:names}
+  return names
+}
+
 export function provision(tree:Tree,t:Task) {
   if(t.space){taskCwd(tree,t);return}
   if(!tree.data.team?.isolated||!tree.data.goals?.some(g=>g.id===t.goalId&&g.teamId))return
@@ -183,6 +239,16 @@ export function provision(tree:Tree,t:Task) {
   if(t.sessionId)throw new Error('Cannot move an existing shared session')
   const w=gitProvider.create(tree.cwd,tree.data.team.published)
   try {
+    if(t.role!=='acceptance'){
+      const upstream=tree.data.tasks.filter(p=>p.space && p.status==='completed' && (t.plannedDependencies?.includes(p.id)||t.repairOf===p.id))
+      if(upstream.length){
+        for(const p of upstream)gitProvider.merge(w,p.space!,p.writeScopes)
+        t.space=gitProvider.fork(w)
+        gitProvider.discard(w)
+        t.freshSession=true
+        return
+      }
+    }
     if(t.role==='acceptance')for(const other of tree.data.tasks) {
       if(other.goalId===t.goalId&&other.revision===t.revision&&other.status==='completed'&&!other.retriedBy&&other.space&&other.role!=='acceptance')
         gitProvider.merge(w,other.space,other.writeScopes)
