@@ -608,9 +608,18 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
           task.checkpoint = { at: Date.now(), evidence: args.evidence.trim(), hold: task.delivery === 'hold' || args.hold === true }
         } else if (args.action === 'register') {
           await withCwdLock(tree.cwd, () => registerPlan(tree, task, { ...args, plan: args.plan ?? '' }, scopes, peerTasks(tree)))
+          if(goal.teamId && task.memberId && (args.key==='tests-first'||args.key==='implementation-first')) {
+            const decisions=goal.decisions??=[]
+            const prior=decisions.findLast(d=>d.kind==='localOrder'&&d.scope===task.id&&!d.invalidatedAt)
+            if(prior?.answer!==args.key){
+              if(prior)prior.invalidatedAt=Date.now()
+              decisions.push({scope:task.id,revision:goal.revision,version:decisions.length+1,source:'worker',sourceId:task.id,
+                at:Date.now(),kind:'localOrder',question:'Local execution order',choices:['tests-first','implementation-first'],answer:args.key})
+            }
+          }
         } else if (args.action === 'question' || args.action === 'upgrade' || args.action === 'conflict' || args.action === 'permission') {
           requestDecision(goal, task, {...args, action: args.action, question: args.question ?? ''})
-          task.granted = false
+          if(task.approvalId)task.granted = false
         } else if (args.action === 'report') {
           // An acceptance blocker can describe checks that passed. It cannot
           // grant partial product acceptance or inherit a worker's proof.
@@ -786,7 +795,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
       // grant a scope. Each edit is still checked against the live assignment.
       const granted = args.action === 'register' && task.granted && task.writeScopes.length
       const files = granted ? pool.request(exec.agent, 'filesystem.write') : undefined
-      return clone({ phase: task.phase, parked: task.park, blockers: task.blockers, scopes: task.writeScopes, report: task.report,
+      return clone({ ...(args.action==='question' && !task.approvalId ? { decision:task.answer } : {}), phase: task.phase, parked: task.park, blockers: task.blockers, scopes: task.writeScopes, report: task.report,
         ...(files ? { files, next: files.status === 'granted'
           ? 'Granted. Batch reads of latest targets, then batch independent short edits.'
           : 'Check your allowed tools. Request filesystem.write if unavailable.' } : {}) })

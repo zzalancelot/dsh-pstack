@@ -6948,6 +6948,31 @@ test('Integration queue rolls back the first file when staging the next fails',a
   assert.equal(review.integrated,undefined)
 })
 
+test('Team decision shares an exact product answer only for this revision and never upgrades permission',async t=>{
+  const f=await fullFixture(t,{team:'lite'})
+  const r=await teamBatch(f,'decisions',['a','b','c'].map(id=>({id,prompt:id})))
+  const [a,b,c]=await Promise.all(r.tasks.map((j:WorkerTask)=>f.started(j)))
+  const question={action:'question',question:'Which product label?',choices:['blue','green']}
+  await f.work(a,question)
+  await f.work(b,question)
+  f.stop(a);f.stop(b)
+  await f.sync()
+  const goal=(await f.view()).goals[0]
+  assert.equal(goal.approvals.length,1)
+  const decide={action:'decide',approvalId:goal.approvals[0].id,answer:'green'}
+  await assert.rejects(f.control(r.goalId,decide,'parent'),/User approval/)
+  await f.control(r.goalId,decide,'user')
+  await f.plan(c,'src',{key:'tests-first'})
+  const reuse=await f.work(c,question)
+  assert.equal(reuse.decision.answer,'green')
+  await f.work(c,{action:'upgrade',question:question.question,choices:question.choices})
+  const view=(await f.view()).goals[0]
+  assert.equal(view.approvals.at(-1).status,'pending')
+  assert.deepEqual(view.decisions.map((d:Fixture)=>d.source),['user','worker'])
+  await f.control(r.goalId,{action:'cancel-goal'})
+  assert.ok((await f.view()).goals[0].decisions.every((d:Fixture)=>d.invalidatedAt))
+})
+
 test('Team wait closes reasons at switch and terminal persistence',()=>{
   const data={team:{enabled:true},goals:[{id:'g',approvals:[{id:'u',kind:'upgrade',status:'pending'}]}]} as unknown as Parameters<typeof trackWait>[0]
   const job={goalId:'g',status:'parked',approvalId:'u'} as Parameters<typeof trackWait>[1]

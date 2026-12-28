@@ -203,6 +203,8 @@ export function goalBrief(tree: Tree, task: Task, environment?: {protocol?: stri
   if (task.memberId) {
     const member = tree.data.team?.members.find(m => m.id === task.memberId)
     const anchor = tree.data.tasks.find(t => t.id === member?.lastVerified)
+    info.decisionPolicy='Reversible local order only: optional register key tests-first or implementation-first. Product, irreversible or privileged decisions require Human. No inherited authority.'
+    info.sharedDecisions=goal.decisions?.filter(d=>!d.invalidatedAt&&d.revision===goal.revision&&(d.scope===goal.id||d.scope===task.id))
     if (task.resumePoint?.consumed) Object.assign(info,{ resumedFiles:task.resumePoint.files, resumeRule:'Re-read prior edits, never repeat side effects, run fresh checks.' })
     if (task.inputs) info.verifiedInputs = task.inputs
     info.owner = { id: task.memberId, generation: task.generation,

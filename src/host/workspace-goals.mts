@@ -287,10 +287,19 @@ export function requestDecision(goal: Goal, task: Task, args: DecisionRequest) {
     throw new Error('Upgrade unavailable or already declined')
   }
   const choices = list(args.choices)
+  if(goal.teamId && kind==='question' && !args.interview) {
+    const prior=goal.decisions?.findLast(d=>d.scope===goal.id&&d.revision===goal.revision&&!d.invalidatedAt&&d.kind==='question'&&
+      d.source==='user'&&d.question===question&&JSON.stringify(d.choices)===JSON.stringify(choices))
+    if(prior) {
+      task.answer={question,answer:prior.answer,actor:'user'}
+      record(goal,'decision-reused',{task:task.id,version:prior.version})
+      return
+    }
+  }
   const prior = !args.interview && kind === 'question' && goal.approvals.find(a => !a.interview && a.revision === goal.revision && a.status === 'pending' &&
     a.kind === kind && a.question === question && JSON.stringify(a.choices) === JSON.stringify(choices))
   const approval: Approval = prior || { id: randomUUID(), revision: goal.revision, kind, question, choices, taskIds: [],
-    status: 'pending', at: Date.now(), authority: kind === 'conflict' || (kind === 'question' && goal.delegate) ? 'parent' : 'user' }
+    status: 'pending', at: Date.now(), authority: kind === 'conflict' || (kind === 'question' && goal.delegate && !goal.teamId) ? 'parent' : 'user' }
   if (args.interview) {
     approval.interview = args.interview
     approval.authority = 'user'
@@ -308,7 +317,7 @@ export function decide(tree: Tree, goal: Goal, args: Decision, actor: Actor) {
   if (!a || a.status !== 'pending' || a.revision !== goal.revision) throw new Error('Stale approval')
   if (actor !== 'user' && (a.authority !== 'parent' || ['upgrade','permission'].includes(a.kind))) throw new Error('User approval required')
   if (args.action === 'delegate') {
-    if (a.interview || a.kind !== 'question' || actor !== 'user') throw new Error('Not delegatable')
+    if (goal.teamId || a.interview || a.kind !== 'question' || actor !== 'user') throw new Error('Not delegatable')
     a.authority = 'parent'
     if (args.future) goal.delegate = true
     record(goal, 'delegated', a.id)
@@ -331,6 +340,11 @@ export function decide(tree: Tree, goal: Goal, args: Decision, actor: Actor) {
     t.answer = { question: a.question, answer, actor }
     delete t.approvalId
     if (t.park === 'approval' && !LIVE.has(t.status)) delete t.park
+  }
+  if(goal.teamId&&a.kind==='question'&&!a.interview&&actor==='user') {
+    const decisions=goal.decisions??=[]
+    decisions.push({scope:goal.id,revision:goal.revision,version:decisions.length+1,source:'user',sourceId:a.id,
+      at:Date.now(),kind:'question',question:a.question,choices:[...a.choices],answer})
   }
   Object.assign(a, { status: ['upgrade','permission'].includes(a.kind) && answer === 'reject' ? 'rejected' : 'answered', actor, answer, resolvedAt: Date.now() })
   record(goal, a.status, a.id)

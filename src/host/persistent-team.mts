@@ -36,6 +36,11 @@ export function trackWait(data: Workspace, t: Task, at = Date.now()) {
 
 export function recordDeliveries(data: Workspace) {
   if (!data.team) return
+  for (const g of data.goals??[]) {
+    for(const decision of g.decisions??[]) {
+      if(g.revision!==decision.revision||g.status==='cancelled'||g.status==='failed')decision.invalidatedAt??=Date.now()
+    }
+  }
   for (const t of data.tasks) {
     if (!t.memberId) continue
     const goal = data.goals?.find(g => g.id === t.goalId)

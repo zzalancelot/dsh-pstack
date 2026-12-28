@@ -237,7 +237,12 @@ export interface Approval {
   authority: Actor
   at: number
 }
+export interface TeamDecision {
+  scope:string, revision:number, version:number, source:'user'|'worker', sourceId:string, at:number,
+  kind:'question'|'localOrder', question:string, choices:string[], answer:string, invalidatedAt?:number
+}
 export interface Goal {
+  decisions?: TeamDecision[]
   requestId?: string
   teamId?: string
   board?: import('../shared/board.mjs').BoardPost[]
