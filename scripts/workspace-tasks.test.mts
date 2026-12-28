@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { registerSessionRuntime } from '../lib/session-runtime.mjs'
 import { createBudget } from '../lib/team-budget.mjs'
-import { sleepIdle } from '../lib/persistent-team.mjs'
+import { trackWait, sleepIdle } from '../lib/persistent-team.mjs'
 import { projectFingerprint } from '../lib/project-checks.mjs'
 import { registerWorkspaceTasks } from '../lib/workspace-tasks.mjs'
 import { runCheck } from '../lib/workspace-checks.mjs'
@@ -6797,6 +6797,19 @@ test('Team governance drains FIFO on resize, aborts waiters and backs off on sat
   await assert.rejects(waiting,/cancelled/)
   budget.release('checks','first')
   stop.abort()
+})
+
+test('Team wait closes reasons at switch and terminal persistence',()=>{
+  const data={team:{enabled:true},goals:[{id:'g',approvals:[{id:'u',kind:'upgrade',status:'pending'}]}]} as unknown as Parameters<typeof trackWait>[0]
+  const job={goalId:'g',status:'parked',approvalId:'u'} as Parameters<typeof trackWait>[1]
+  trackWait(data,job,10)
+  delete job.approvalId
+  job.waitCause='file'
+  trackWait(data,job,20)
+  trackWait(data,job,25)
+  job.status='failed'
+  trackWait(data,job,40)
+  assert.deepEqual(job.waits,[{reason:'upgrade',start:10,end:20},{reason:'file',start:20,end:40}])
 })
 
 test('Elastic idle timers preserve a warm floor and never sleep an active owner', () => {

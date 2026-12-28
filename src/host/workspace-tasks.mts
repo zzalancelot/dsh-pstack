@@ -1,5 +1,5 @@
 import { createBudget } from './team-budget.mjs'
-import { configureTeam, teamOn, syncMembers, currentMember, recordDeliveries } from './persistent-team.mjs'
+import { trackWait, configureTeam, teamOn, syncMembers, currentMember, recordDeliveries } from './persistent-team.mjs'
 import { channel } from 'node:diagnostics_channel'
 import { createNotice } from './coordinator-messages.mjs'
 import { unreadNotice } from './workspace-board.mjs'
@@ -230,6 +230,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
       if (t.memberId) t.permissionMode ??= settings.workerPermissions === 'ask' || settings.workerPermissions === 'strict' ? settings.workerPermissions : 'inherit'
     }
     syncMembers(data)
+    for (const t of data.tasks) trackWait(data,t)
     recordDeliveries(data)
     data.tasks.forEach(captureTransition)
     const before = seenReleased.get(canonical) ?? releasedIds(data.tasks)

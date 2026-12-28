@@ -18,6 +18,22 @@ export function currentMember(data: Workspace, task: Task) {
     !task.retriedBy && data.goals?.some(g => g.id === task.goalId && g.revision === task.revision && g.status !== 'cancelled')
 }
 
+export function trackWait(data: Workspace, t: Task, at = Date.now()) {
+  if (!data.team?.enabled && !t.waits) return
+  const approval = data.goals?.find(g=>g.id===t.goalId)?.approvals.find(a=>a.id===t.approvalId && a.status==='pending')
+  const reason = !unfinished(t) ? undefined : t.paused ? 'pause' : approval ? approval.kind :
+    t.boardWait ? 'message' : t.afterCheckpoint ? 'dependency' :
+    t.status==='queued' ? !memberReady(data,t) ? 'member' : 'queue' :
+    t.status==='waiting' ? 'resource' : t.status==='parked' ? t.waitCause ??
+      (t.blockers?.length && (t.inputs?.length || t.dependencies?.length) ? 'dependency' : 'unknown') : undefined
+  const last = t.waits?.at(-1)
+  if (last && last.end===undefined) {
+    if (last.reason===reason) return
+    last.end=Math.max(last.start,at)
+  }
+  if (reason) (t.waits??=[]).push({reason,start:at})
+}
+
 export function recordDeliveries(data: Workspace) {
   if (!data.team) return
   for (const t of data.tasks) {

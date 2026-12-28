@@ -29,13 +29,17 @@ export function throughput(marks, seconds, tokens) {
 export function flow(saved,origin,end) {
   const status=new Map(), durations={},curve=[]
   const pending=new Set(['queued','parked','waiting'])
+  const intervals=[]
   let peak=0
   function advance(task,at) {
     const old=status.get(task)
-    if(!old || !pending.has(old.status))return
-    const reason=old.paused?'pause':old.approval?'approval':old.blockers?.length?'dependencyOrResource':
-      old.status==='queued'?'queue':old.phase??'unknown'
-    durations[reason]=(durations[reason]??0)+Math.max(0,at-old.at)
+    if(!old || (!old.wait&&!pending.has(old.status)))return
+    const reason=old.wait??(old.paused?'pause':old.approval?old.approvalKind??'unknown':
+      old.status==='queued'?'queue':'unknown')
+    const start=Math.max(old.at,origin),stop=Math.min(end,at)
+    if(stop<=start)return
+    intervals.push({task,reason,start,stop})
+    durations[reason]=(durations[reason]??0)+stop-start
   }
   for(const row of saved) {
     advance(row.task,row.at)
@@ -45,5 +49,14 @@ export function flow(saved,origin,end) {
     peak=Math.max(peak,n)
   }
   for(const task of status.keys())advance(task,end)
-  return {peak,remaining:curve.at(-1)?.depth??0,curve,blockedTaskMs:durations}
+  function union(rows) {
+    let frontier=origin,total=0
+    for(const r of rows.sort((a,b)=>a.start-b.start)){
+      total+=Math.max(0,r.stop-Math.max(frontier,r.start))
+      frontier=Math.max(frontier,r.stop)
+    }
+    return total
+  }
+  const wallByReason=Object.fromEntries(Object.keys(durations).map(k=>[k,union(intervals.filter(i=>i.reason===k))]))
+  return {intervals,wallByReason,wallMs:union(intervals),peak,remaining:curve.at(-1)?.depth??0,curve,blockedTaskMs:durations}
 }

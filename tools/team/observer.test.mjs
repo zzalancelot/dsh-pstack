@@ -28,11 +28,14 @@ test('business gates deduplicate, retract and recover without counting unknown u
   assert.equal(throughput([{at:0,checks:{a:false}}],1,100).tokenCost,null)
 })
 test('backlog time separates approval and queue and accounts for unfinished tasks',()=>{
-  const data=flow([{task:1,status:'parked',approval:'yes',at:1},{task:1,status:'queued',at:5},
+  const data=flow([{task:1,status:'parked',approval:'yes',approvalKind:'upgrade',at:1},{task:1,status:'queued',at:5},
     {task:2,status:'queued',at:6},{task:1,status:'running',at:8}],0,10)
   assert.equal(data.peak,2)
   assert.equal(data.remaining,1)
-  assert.deepEqual(data.blockedTaskMs,{approval:4,queue:7})
+  assert.deepEqual(data.blockedTaskMs,{upgrade:4,queue:7})
+  assert.deepEqual(data.wallByReason,{upgrade:4,queue:5})
+  assert.equal(data.wallMs,9)
+  assert.equal(flow([{task:2,status:'parked',blockers:['x'],at:1}],0,5).blockedTaskMs.unknown,4)
 })
 test('unassigned input has no dispatch metrics and missing sessions cannot prove reuse',t=>{
   const dir=mkdtempSync(join(tmpdir(),'team-report-'))

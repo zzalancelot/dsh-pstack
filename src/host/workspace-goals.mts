@@ -414,6 +414,7 @@ function blockedBy(tree: Tree, task: Task, cwdPeers: Task[] = []) {
     if (!active && !barrier) continue
     if (scopedConflict(task, peer)) blocked.push(peer.id)
   }
+  task.waitCause = unmetDependencies(tree,task).length ? 'dependency' : blocked.length ? 'file' : undefined
   return [...new Set(blocked)]
 }
 function reserveAcceptance(tree: Tree, task: GoalTask, cwdPeers: Task[]) {
@@ -428,7 +429,10 @@ export async function grant(tree: Tree, task: Task, cwdPeers: Task[] = []) {
   task.blockers = blockedBy(tree, task, cwdPeers)
   if (tree.budget && task.writeScopes.length && !task.granted) {
     const writers = [...tree.data.tasks,...cwdPeers].filter(t => t !== task && t.granted && unfinished(t) && t.writeScopes.length)
-    if (writers.length >= tree.budget.limits.writers) task.blockers.push(...writers.map(t=>t.id))
+    if (writers.length >= tree.budget.limits.writers) {
+      task.waitCause ??= 'resource'
+      task.blockers.push(...writers.map(t=>t.id))
+    }
   }
   if (task.blockers.length) {
     // Only a task whose explicit dependencies are already satisfied may hold a
@@ -796,7 +800,7 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
   for (const t of pending) {
     if (t.inputs?.length) {
       const state = inputState(tree.data, t)
-      if (state === 'waiting') continue
+      if (state === 'waiting') { t.waitCause = 'dependency'; continue }
       if (state === 'stale') {
         t.status = 'failed'
         t.error = 'Stale upstream revision'
@@ -807,7 +811,7 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
     }
     if (t.plannedDependencies?.length) {
       t.blockers = unmetDependencies(tree, t)
-      if (t.blockers.length) continue
+      if (t.blockers.length) { t.waitCause = 'dependency'; continue }
       t.plannedDependencies = t.plannedDependencies.map(id => dependency(tree, id).id)
       t.dependencies = list(t.dependencies?.map(id => dependency(tree, id).id))
       const versions = t.plannedDependencies.flatMap(id => dependency(tree, id).outputVersion ?? [])

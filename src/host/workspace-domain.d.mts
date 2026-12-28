@@ -74,6 +74,8 @@ export interface Citation {
 }
 
 export interface Task extends ResourceAssignment {
+  waitCause?: 'dependency' | 'file' | 'resource' | undefined
+  waits?: { reason: string, start: number, end?: number }[]
   memberId?: string
   pool?: { preferred: string, claimedAt?: number, reads: string[], writes: string[] }
   generation?: number

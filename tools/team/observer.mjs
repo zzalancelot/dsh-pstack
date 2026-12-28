@@ -54,6 +54,8 @@ export function apply(ctx) {
         log('work',{...step,task:t.id,goal:t.goalId,session:t.sessionId,job:t.parallelId,member:t.memberId})
       }
       const row = {task:t.id,session:t.sessionId,goal:t.goalId,revision:t.revision,job:t.parallelId,
+        wait:t.waits?.at(-1)?.end===undefined?t.waits?.at(-1)?.reason:undefined,
+        approvalKind:goal?.approvals.find(a=>a.id===t.approvalId)?.kind,
         phase:t.phase,approval:t.approvalId,paused:t.paused,blockers:t.blockers,granted:t.granted,claimed:t.pool?.claimedAt,
         member:t.memberId,generation:t.generation,priority:t.priority,mode:t.mode,status:t.status,role:t.role,start:t.startedAt,output:t.outputVersion,
         report:t.report?.verdict,checks:t.checks?.map(c=>[c.id,c.passed]),state:goal?.status,
