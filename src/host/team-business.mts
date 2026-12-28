@@ -9,7 +9,10 @@ export interface Condition {
   dependencies:string[]
   file?:string
   hash?:string
-  state:'ready'|'manual'|'missing'|'unavailable'
+  generated?:boolean
+  author?:string
+  reviewer?:string
+  state:'draft'|'ready'|'manual'|'missing'|'unavailable'
 }
 export interface Contract {
   revision:number
@@ -20,8 +23,10 @@ export interface Contract {
   publishedAt?:number
 }
 
-export function declareBusiness(cwd:string,goal:Goal,tasks:Task[],input:unknown):Contract {
+export function declareBusiness(cwd:string,goal:Goal,tasks:Task[],input:unknown,generate=false):Contract {
   if(!goal.teamId||!goal.isolated)throw Error('Business checks require an isolated team')
+  if(generate&&input===undefined)input=tasks.filter(t=>t.parallelId&&!t.parentReadOnly&&t.role==='worker').map(t=>({
+    id:t.id,owner:t.parallelId,criterion:t.prompt.slice(0,512)}))
   if(input!==undefined&&(!Array.isArray(input)||input.length>16))throw Error('Invalid business conditions')
   const items:Condition[]=[]
   for(const row of input??[]){
@@ -32,6 +37,11 @@ export function declareBusiness(cwd:string,goal:Goal,tasks:Task[],input:unknown)
       dependencies:[...owner.plannedDependencies??[],...owner.inputs?.map(i=>i.taskId)??[]]}
     items.push(item)
     if(row.manual===true){item.state='manual';continue}
+    if(generate&&row.file===undefined&&!owner.parentReadOnly){
+      item.generated=true
+      item.state='draft'
+      continue
+    }
     if(row.file===undefined)continue
     if(typeof row.file!=='string'||!publicFile(row.file)||!/^([a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_.-]+\.test\.[cm]?js$/.test(row.file))
       throw Error('Expected relative Node test file')
@@ -44,7 +54,7 @@ export function declareBusiness(cwd:string,goal:Goal,tasks:Task[],input:unknown)
       item.state='ready'
     } catch {item.state='unavailable'}
   }
-  const reason=items.length?items.find(c=>c.state!=='ready')?.state:'missing'
+  const reason=items.length?items.find(c=>c.state!=='ready'&&c.state!=='draft')?.state:'missing'
   return {revision:goal.revision,items,status:reason?'blocked':'pending',...(reason?{reason}:{})}
 }
 
@@ -63,11 +73,35 @@ export function requirements(tree:Tree,goal:Goal){
     .flatMap(g=>g.business!.items.map(c=>({...c,goal:g.id,revision:g.revision})))
 }
 
+// Lock only after an independent reviewer observes the missing behavior.
+export function lockTests(goal:Goal,group:GoalTask[]){
+  for(const item of goal.business?.items??[]){
+    if(!item.generated)continue
+    const author=group.find(t=>t.id===item.author)
+    const reviewer=group.find(t=>t.id===item.reviewer)
+    const red=reviewer?.redTest
+    if(!author?.space||!reviewer?.space||!item.file||!red||author.status!=='completed'||reviewer.status!=='completed'||
+      author.report?.verdict!=='PASS'||reviewer.report?.verdict!=='PASS'||!reviewer.parentReadOnly||
+      !reviewer.sessionId||!author.sessionId||author.sessionId===reviewer.sessionId||author.memberId===reviewer.memberId||
+      author.space.id===reviewer.space.id||!reviewer.checks?.some(c=>c.id===red.check&&c.passed&&c.fingerprint===red.version)||
+      reviewer.revision!==goal.revision||author.revision!==goal.revision||!red.outputHash||
+      (item.hash&&item.hash!==red.hash))throw Error('Independent baseline failure and review required')
+    for(const space of [author.space,reviewer.space]){
+      const test=bytes(space.cwd,item.file)
+      if(!test||digest(test)!==red.hash)throw Error('Reviewed test changed')
+    }
+    if(gitProvider.diff(author.space).some(p=>p!==item.file)||gitProvider.diff(reviewer.space).length)
+      throw Error('Unexpected test assignment change')
+    item.hash=red.hash
+    item.state='ready'
+  }
+}
+
 // Route by versioned ownership and changed paths, never by declaration order.
 export function routeFailures(tree:Tree,goal:Goal,review:GoalTask,group:GoalTask[]){
   const failures=review.businessProof!.checks.filter(c=>!c.passed)
   const changes=new Set(gitProvider.diff(review.space!))
-  const owners=group.filter(t=>t.role==='worker'&&t.status==='completed'&&t.space&&t.memberId&&!t.retriedBy)
+  const owners=group.filter(t=>!t.contractTask&&t.role==='worker'&&t.status==='completed'&&t.space&&t.memberId&&!t.retriedBy)
     .map(t=>({task:t,paths:gitProvider.diff(t.space!).filter(path=>changes.has(path)&&
       t.writeScopes.some(scope=>path===scope||path.startsWith(scope+'/')))})).filter(o=>o.paths.length)
   const rows=requirements(tree,goal)
@@ -131,7 +165,7 @@ function policy(tree:Tree,goal:Goal,t:Task){
     if(c.goal===goal.id&&!tree.data.tasks.some(job=>job.id===c.task&&job.goalId===goal.id&&job.revision===goal.revision&&
       job.status==='completed'&&!job.retriedBy&&job.report?.verdict==='PASS'))throw Error('Missing business owner delivery')
     if(c.state!=='ready'||!c.file||!c.hash)throw Error('Business condition '+c.state)
-    for(const cwd of [tree.cwd,t.space.cwd]){
+    for(const cwd of c.generated&&c.goal===goal.id?[t.space.cwd]:[tree.cwd,t.space.cwd]){
       const body=bytes(cwd,c.file)
       if(!body||digest(body)!==c.hash)throw Error('Business check changed')
     }

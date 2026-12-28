@@ -1,3 +1,4 @@
+import { bytes,digest } from './team-workspace.mjs'
 import { regress, type BusinessEvidence } from './team-business.mjs'
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
@@ -118,6 +119,7 @@ export function createWorkerChecks({ ctx, tools, pool, assignment, locked, save,
           last.at(-1)?.fingerprint === await projectFingerprint(job.cwd, t.auditLog, t.writeScopes))
         return { cached: JSON.parse(JSON.stringify(last.at(-1))) as Check }
       if(t.role==='acceptance'&&suite==='node')delete t.businessProof
+      if(t.contractTask?.kind==='reviewer')delete t.redTest
       t.checks.push(attempt)
       await save(tree)
       return t
@@ -130,6 +132,7 @@ export function createWorkerChecks({ ctx, tools, pool, assignment, locked, save,
       discoveries.set(key, discoverArtifacts(tools(), exec, task, lookup(tree, task.goalId)))
     }
     const remote = listing ? undefined : task.remoteDiscovery ?? await discoveries.get(key)
+    let red:Task['redTest']
     let proof:BusinessEvidence|undefined
     let result: (Check & {listing?: unknown}) | undefined, failure: unknown
     try {
@@ -142,6 +145,18 @@ export function createWorkerChecks({ ctx, tools, pool, assignment, locked, save,
       const record = listing ? await inventory(job.cwd, task, exec.signal) : await runCheck(tools(), exec, job.cwd, task, suite, args.script, ctx.get('sandbox'))
       result = { ...record, id: attempt.id }
       const goal=lookup(tree,task.goalId)
+      if(task.contractTask?.kind==='reviewer'&&result.passed&&result.terminal&&!listing){
+        const file=task.contractTask.file
+        const body=bytes(job.cwd,file)
+        if(!body||!body.toString().includes('node:test')||!body.toString().includes('node:assert'))throw Error('Expected Node test assertions')
+        if(active(tree)!==task||shellGate(task,job))throw Error('Stale test assignment')
+        const attemptResult=await runCheck(tools(),{...exec,callId:randomUUID(),agent:exec.agent,signal:exec.signal},
+          job.cwd,task,'node',undefined,ctx.get('sandbox'),file)
+        if(!attemptResult.terminal||attemptResult.exitCode!==1||!/^# fail [1-9]\d*$/m.test(attemptResult.output)||
+           !attemptResult.outputHash||!result.fingerprint||attemptResult.fingerprint!==result.fingerprint)
+          throw Error('Expected a failing named baseline case. Ask Human if the requirement is already satisfied.')
+        red={check:attempt.id,hash:digest(body),outputHash:attemptResult.outputHash,version:result.fingerprint}
+      }
       if(goal.business&&task.role==='acceptance'&&suite==='node'){
         proof=await regress(tree,goal,task,attempt.id,async file=>{
           exec.signal.throwIfAborted()
@@ -157,6 +172,7 @@ export function createWorkerChecks({ ctx, tools, pool, assignment, locked, save,
       if (!record) throw new Error('Task plan changed during test')
       if (!listing && (result?.terminal || /no sandbox backend|sandbox.*unavailable|no supported read-only test sandbox/i.test(errorMessage(failure))))
         t.capabilities = { ...t.capabilities, isolatedShell: !!result?.terminal, sandboxProbedAt: Date.now() }
+      if(red)t.redTest=red
       if(proof&&t.checks?.findLast(c=>c.suite==='node')===record)t.businessProof=proof
       if (failure) record.output = errorMessage(failure).slice(0, 600)
       else if (result) {

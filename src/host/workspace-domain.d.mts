@@ -77,6 +77,8 @@ export interface Task extends ResourceAssignment {
   proposal?: import('./team-speculation.mjs').Proposal
   resumePoint?: { at:number, task:string, revision:number, space:string, base:string, snapshot:string, session:string,
     member:string, generation:number, permission:string, approval:string|null, effects:string[], files:string[], consumed?:number }
+  contractTask?:{kind:'author'|'reviewer',file:string,criterion:string}
+  redTest?:{hash:string,check:string,version:string,outputHash:string}
   businessReview?:string
   businessBase?:string
   businessProof?:import('./team-business.mjs').BusinessEvidence

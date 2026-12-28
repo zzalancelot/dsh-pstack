@@ -79,7 +79,7 @@ async function fixture(t, options = {}) {
     const hooks = new Map();
     const ctx = { get: (name) => services[name], effect(setup) { disposers.push(setup()); }, on: (key, fn) => hooks.set(key, fn), hooks };
     const runtime = { enabled: true, isActive: (session) => session.active, execution: () => ({ participants: [] }) };
-    const settings = normalizeConfig({ teamBusiness: options.business, teamWorkspace: options.isolated ? 'git' : 'shared', teamElastic: options.elastic, teamMaxWorkers: options.maxWorkers, persistentTeam: options.team, taskConcurrency: options.concurrency ?? 2 });
+    const settings = normalizeConfig({ teamATDD: options.atdd, teamBusiness: options.business, teamWorkspace: options.isolated ? 'git' : 'shared', teamElastic: options.elastic, teamMaxWorkers: options.maxWorkers, persistentTeam: options.team, taskConcurrency: options.concurrency ?? 2 });
     const make = () => registerWorkspaceTasks(ctx, settings, runtime);
     const tasks = make();
     // Most scenarios need the worker after startup. Only poll starting tasks,
@@ -6597,6 +6597,92 @@ for (const order of ['budget', 'Standard BA', 'Standard AB'])
         assert.equal(metrics.verified, 1);
         assert.ok(runs.includes('api-local.test.mjs=0') && runs.includes('value-local.test.mjs=0') && runs.includes('wiring.test.mjs=1'));
     });
+test('Business gates ATDD starts empty, locks independent red test and repairs real behavior', async (t) => {
+    const { spawnSync } = await import('node:child_process');
+    const f = await fullFixture(t, { team: 'standard', isolated: true, business: true, atdd: true });
+    privateGit(f.cwd, 'init', '-q');
+    privateGit(f.cwd, 'commit', '--allow-empty', '-qm', 'empty');
+    const g = async () => (await f.view()).goals[0];
+    const cwd = (job) => f.agents.get(job.sessionId).session.header.cwd;
+    const approve = async () => {
+        for (const a of (await g()).approvals.filter((a) => a.status === 'pending')) {
+            assert.equal(a.kind, 'upgrade');
+            await f.control((await g()).id, { action: 'decide', approvalId: a.id, answer: 'approve' }, 'user');
+        }
+    };
+    const runs = [];
+    f.services.tools.execute = async (request) => {
+        const cmd = JSON.parse(request.calls[0].arguments).command;
+        const check = cmd.match(/node --check ([\w.-]+\.mjs)/)?.[1];
+        const named = cmd.match(/node --test --test-reporter=tap \.\/([\w.-]+\.mjs)$/)?.[1];
+        const dir = request.agent.session.header.cwd;
+        assert.notEqual(dir, f.cwd);
+        const args = check ? ['--check', check] : ['--test', '--test-reporter=tap', ...named ? [named] : []];
+        const r = spawnSync(process.execPath, args, { cwd: dir, timeout: 15000, encoding: 'utf8', env: { PATH: process.env.PATH } });
+        assert.notEqual(r.status, null);
+        if (named)
+            runs.push(r.status);
+        return { results: [{ result: { isError: r.status !== 0, value: { exitCode: r.status, stdout: { text: check && r.status === 0 ? 'checked' : r.stdout }, stderr: { text: r.stderr } } } }] };
+    };
+    async function deliver(job, file, body) {
+        assert.equal(job.status, 'running');
+        if (body) {
+            await f.plan(job, file);
+            await writeFile(join(cwd(job), file), body);
+        }
+        else
+            await f.work(job, { action: 'register', plan: 'independent review', readFiles: [file], writeScopes: [] });
+        await f.definitions.get('pstack_check').definition.execute({ suite: 'custom', script: 'node --check ' + file + ' && echo checked' }, { agent: f.agents.get(job.sessionId), signal: new AbortController().signal });
+        await f.work(job, { action: 'report', verdict: 'PASS', evidence: 'independent check' });
+        if (job.mode === 'standard')
+            finishChild(f, job);
+        f.stop(job);
+        await f.sync();
+    }
+    const input = 'Implement double.mjs exporting twice. Given 3, when twice is called, then return 6.';
+    await teamBatch(f, input, [{ id: 'A', prompt: input, outputFile: 'double.mjs' }], [{ id: 'double', owner: 'A', criterion: input }]);
+    await approve();
+    const [impl, author] = await Promise.all((await g()).tasks.slice(0, 2).map((x) => f.started(x)));
+    const file = (await g()).business.items[0].file;
+    const testBody = 'import test from "node:test"\nimport assert from "node:assert/strict"\ntest("twice",async()=>assert.equal((await import("./double.mjs")).twice(3),6))\n';
+    await assert.rejects(f.plan(impl, file), /Protected/);
+    await assert.rejects(f.plan(author, 'double.mjs'), /restricted/);
+    await deliver(author, file, testBody);
+    const qa = await f.started((await g()).tasks[2]);
+    assert.equal(new Set([cwd(qa), cwd(impl), cwd(author)]).size, 3);
+    await deliver(qa, file);
+    await deliver(impl, 'double.mjs', 'export const twice=n=>n+1');
+    const current = async () => f.started((await g()).tasks.at(-1));
+    const first = await current();
+    assert.equal(first.role, 'acceptance');
+    await f.check(first);
+    assert.equal((await g()).tasks.at(-1).businessProof.status, 'failed');
+    await f.work(first, { action: 'report', verdict: 'BLOCKED', evidence: 'red' });
+    f.stop(first);
+    await f.sync();
+    await assert.rejects(readFile(join(f.cwd, file)));
+    await approve();
+    const fix = await current();
+    assert.equal(fix.role, 'repair');
+    await assert.rejects(f.plan(fix, file), /Protected/);
+    await deliver(fix, 'double.mjs', 'export const twice=n=>n*2');
+    const final = await current();
+    await f.check(final);
+    await f.work(final, { action: 'report', verdict: 'PASS', evidence: 'green', coverage: ['verified'] });
+    finishChild(f, final);
+    f.stop(final);
+    await f.sync();
+    await f.sync();
+    assert.equal((await g()).status, 'verified');
+    assert.equal(await readFile(join(f.cwd, file), 'utf8'), testBody);
+    assert.deepEqual(runs, [1, 1, 0]);
+    await f.control((await g()).id, { action: 'revise', taskIds: [impl.id], prompt: 'Change the result to 9', business: [{ id: 'triple', owner: 'A', criterion: '3 becomes 9' }] }, 'user');
+    const next = (await g()).business;
+    assert.equal(next.revision, 2);
+    assert.notEqual(next.items[0].file, file);
+    assert.equal(next.items[0].hash, undefined);
+    assert.equal(next.items[0].state, 'draft');
+});
 test('Business gates split independent failures and escalate unowned regressions', async (t) => {
     const f = await fullFixture(t);
     privateGit(f.cwd, 'init', '-q');

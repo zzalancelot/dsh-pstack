@@ -1,4 +1,4 @@
-import { routeFailures, assertBusiness, validateBusiness, requirements } from './team-business.mjs'
+import { lockTests, routeFailures, assertBusiness, validateBusiness, requirements } from './team-business.mjs'
 import { gitProvider, integrate, taskCwd } from './team-workspace.mjs'
 import { confirmedDecision, enroll, memberReady, inputState } from './persistent-team.mjs'
 import { waitingForPost, reviewPost } from './workspace-board.mjs'
@@ -496,6 +496,11 @@ export async function registerPlan(tree: Tree, task: Task, args: Plan, scopes: (
   validateDependencies(tree, task, dependencies)
   const pools = resourcePools(args.resourcePools ?? task.resourcePools)
   const writeScopes = scopes([ ...task.writeScopes, ...(args.writeScopes ?? []) ])
+  const businessGoal=lookup(tree,task.goalId)
+  if(task.contractTask&&writeScopes.some(p=>task.contractTask!.kind!=='author'||p!==task.contractTask!.file))
+    throw Error('Test writer restricted to assigned check')
+  if(businessGoal.business&&requirements(tree,businessGoal).some(c=>c.author!==task.id&&c.file&&
+    writeScopes.some(p=>p===c.file||c.file!.startsWith(p+'/'))))throw Error('Protected business test')
   if(task.businessReview){
     const owner=tree.data.tasks.find(t=>t.id===task.repairOf&&t.revision===task.revision&&t.goalId===task.goalId)
     if(!owner||writeScopes.some(p=>!owner.writeScopes.some(s=>p===s||p.startsWith(s+'/'))||
@@ -558,6 +563,37 @@ function expandAnalysis(tree: Tree, goal: Goal, analyst: GoalTask, available: Ca
   analyst.expanded = true
   record(goal, 'analysis-complete', { analyst: analyst.id, workers: [...ids.values()] })
   stage(goal, 'developing')
+}
+
+export function addTestJobs(data:Workspace,goal:Goal,available:Capabilities,standard:boolean){
+  const jobs:GoalTask[]=[]
+  for(const item of goal.business?.items??[]){
+    if(!item.generated)continue
+    const file='acceptance-'+goal.id+'-r'+goal.revision+'-'+item.id+'.test.mjs'
+    if(data.tasks.some(t=>t.outputFile===file))throw Error('Reserved test file collision')
+    item.file=file
+    const author=newTask(data,goal,{title:'编写验收测试 '+item.id,taskType:'development',criteria:[item.criterion],
+      prompt:'根据公开需求编写独立可执行验收测试。'},'worker',available)
+    const reviewer=newTask(data,goal,{title:'独立审核验收测试 '+item.id,taskType:'development',criteria:[item.criterion],
+      prompt:'只读审核测试与公开需求是否一致，不允许放宽标准。'},'worker',available)
+    item.author=author.id
+    item.reviewer=reviewer.id
+    author.contractTask={kind:'author',file,criterion:item.id}
+    reviewer.contractTask={kind:'reviewer',file,criterion:item.id}
+    author.outputFile=file
+    for(const t of [author,reviewer]){
+      t.freshSession=true
+      const id='qa-'+t.id
+      if(data.team?.members.some(m=>m.id===id))throw Error('Reserved test member collision')
+      enroll(data,t,id)
+      jobs.push(t)
+    }
+    reviewer.parentReadOnly=true
+    reviewer.status='parked'
+    reviewer.dependencies=reviewer.plannedDependencies=[author.id]
+    if(standard)requireStandard(goal,author)
+  }
+  return jobs
 }
 
 function businessRepair(tree:Tree,goal:Goal,review:GoalTask,group:GoalTask[],available:Capabilities|undefined,limit:number){
@@ -766,6 +802,15 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
     }
     const last = group.at(-1)
     if (!last) continue
+    if(goal.business){
+      try {lockTests(goal,group)}
+      catch(error){
+        goal.business.status='blocked'
+        goal.business.reason=errorMessage(error)
+        stage(goal,'failed')
+        continue
+      }
+    }
     if (last.routing === 'answered' && last.status === 'completed' && last.report?.verdict === 'PASS') {
       goal.acceptanceLevel = 'L0'
       stage(goal, 'verified')

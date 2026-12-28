@@ -533,6 +533,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
       if (tree && task && !currentMember(tree.data, task)) return 'Stale member'
       if (job.goalId && (job.context?.policy.readOnly || cwd !== job.cwd || !task?.granted || task.checkpoint || task.park || !task.writeScopes.length || task.role === 'acceptance')) return 'No active file grant'
       if (target === job.auditLog) return
+      if(tree&&task&&tree.data.goals?.some(g=>g.business?.items.some(c=>c.file===target&&c.author!==task.id&&g.status!=='cancelled'&&g.business?.status!=='invalidated')))return 'Protected business test'
       if (!target || target === '..' || target.startsWith('../') || isAbsolute(target) ||
         /^(?:\.git|\.pstack)(?:\/|$)/.test(target) ||
         (job.writeScopes.length && !job.writeScopes.some(scope => target === scope || target.startsWith(scope + '/')))) {

@@ -200,6 +200,14 @@ export function goalBrief(tree: Tree, task: Task, environment?: {protocol?: stri
     taskType: task.taskType, updatedDependency: task.updatedDependency, previousPlanForReference: task.resumeFrom, replanRequired: task.replan, criteria: task.criteria,
     peers: current(tree, goal).filter(t => t.id !== task.id).map(t => [t.id, t.title]),
     mandatorySuites: task.mandatorySuites, decision: task.answer, plan: task.plan, scopes: task.writeScopes, resources: task.resourcePools }
+  if(task.contractTask){
+    const qa=task.contractTask
+    info.contract={...qa,human:goal.original,changes:goal.changes,
+      rule:qa.kind==='author'?
+        'Only write the assigned file. Use node:test with a named case, dynamic import inside it, node:assert/strict and meaningful public input/output assertions. No mocks, shell, network, hidden data or implementation edits. It should fail on the baseline.':
+        'Independently read the assigned test and public requirement. Reject tautologies, missing scenarios or unrelated failures. Do not edit. Runtime requires a failing named test against the original project.',
+      check:'Register first. Run pstack_check suite=custom script="node --check '+qa.file+' && echo checked". Do not require the new behavior to pass yet. Report PASS only for valid test work. Ambiguity requires Human.'}
+  }
   if (task.deliveryRecovery) info.recovery = task.deliveryRecovery
   if (task.continuation) info.continuation = 'Resume now. Re-read inputs. This supersedes the original stop: ' + task.continuation
   if (task.memberId) {
