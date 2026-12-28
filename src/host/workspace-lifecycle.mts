@@ -1,3 +1,4 @@
+import { provision, taskCwd } from './team-workspace.mjs'
 import { interrupted, recoveryChecks } from './worker-delivery.mjs'
 import { discussing } from './requirements.mjs'
 import { stageUsage, stopReason, beforeFirstEdit } from './stage-limits.mjs'
@@ -343,6 +344,7 @@ export function createTaskLifecycle({ stageLimits, controller, workspaceRegistry
         if (stopped()) return
         if (stale) throw new Error(stale)
       }
+      provision(tree,task)
       if (task.suspension) {
         const { sessionId } = task.suspension
         const { agent } = await bounded(() => controller().resolveAgent(sessionId))
@@ -354,7 +356,7 @@ export function createTaskLifecycle({ stageLimits, controller, workspaceRegistry
       if (!task.sessionId && task.goalId) await continueSession(tree, task, stopped)
       if (stopped()) return
       if (!task.sessionId) {
-        const created = await controller().create({ cwd: tree.cwd,
+        const created = await controller().create({ cwd: taskCwd(tree,task),
           ...(tree.session.header?.agentPreset ? { agentPreset: tree.session.header.agentPreset } : {}) })
         await locked(id, async () => {
           if (!SAFE_ID.test(created?.sessionId ?? '') || created.sessionId === id ||
@@ -368,7 +370,7 @@ export function createTaskLifecycle({ stageLimits, controller, workspaceRegistry
           if (stopped()) return cancelTask(tree, task, true)
           await save(tree)
         })
-        await attachWorkerSession(workspaceRegistry(), id, created.sessionId, tree.cwd)
+        await attachWorkerSession(workspaceRegistry(), id, created.sessionId, taskCwd(tree,task))
       }
       if (stopped()) return
       const environment = await prepareWorker(tree, task, stopped)
@@ -525,7 +527,7 @@ export function createTaskLifecycle({ stageLimits, controller, workspaceRegistry
             (task.role === 'acceptance' || (task.parallelId && task.parentReadOnly)) &&
             !writing(task) && !stopReason(stageUsage(taskEvents(child, task)), task, stageLimits ?? {}) &&
             interrupted(taskEvents(child, task))) {
-          const recovery = recoveryChecks(task, await projectFingerprint(tree.cwd, task.auditLog, task.writeScopes))
+          const recovery = recoveryChecks(task, await projectFingerprint(taskCwd(tree,task), task.auditLog, task.writeScopes))
           if (recovery && !abortRequested(tree)) {
             task.deliveryRecovery = recovery
             record(lookup(tree, task.goalId), 'resume-delivery', { taskId: task.id, ...recovery })
@@ -548,7 +550,7 @@ export function createTaskLifecycle({ stageLimits, controller, workspaceRegistry
           const end = events.findLast(e => e.type === 'turn/end')?.data.reason?.kind
           const checked = task.checks?.at(-1)
           if ((end === 'max-tokens' || (end === 'completed' && task.delivery === 'complete' && checked?.passed &&
-              checked.fingerprint && checked.fingerprint === await projectFingerprint(tree.cwd, task.auditLog, task.writeScopes))) &&
+              checked.fingerprint && checked.fingerprint === await projectFingerprint(taskCwd(tree,task), task.auditLog, task.writeScopes))) &&
               !abortRequested(tree) && !stopReason(stageUsage(events), task, stageLimits ?? {})) {
             task.interruptedWork = true
             record(lookup(tree, task.goalId), 'resume-interrupted-work', task.id)
@@ -570,7 +572,7 @@ export function createTaskLifecycle({ stageLimits, controller, workspaceRegistry
           // paired preparation calls with an unchanged, still-owned grant.
           const quietAbort = end === 'aborted' && task.granted && task.baseline && !task.pendingReport &&
             !task.interruptedWork && !task.deliveryRecovery && !task.resourceLease && !task.stopOnExit && !resourceIssue(task) &&
-            task.baseline.fingerprint === await projectFingerprint(tree.cwd, task.auditLog, task.writeScopes)
+            task.baseline.fingerprint === await projectFingerprint(taskCwd(tree,task), task.auditLog, task.writeScopes)
           if ((quietAbort || end === 'max-tokens' || (task.delivery && end === 'completed')) &&
               !abortRequested(tree) && beforeFirstEdit(events, suite => suiteNames.includes(suite) && !customSuites.includes(suite)) &&
               !stopReason(stageUsage(events), task, stageLimits ?? {})) {
@@ -604,15 +606,15 @@ export function createTaskLifecycle({ stageLimits, controller, workspaceRegistry
           Object.assign(task, receipt)
         }
         if (task.goalId && task.verdict === 'ISSUES' && reportOnly(task)) {
-          const hash = await projectFingerprint(tree.cwd, task.auditLog, task.writeScopes)
+          const hash = await projectFingerprint(taskCwd(tree,task), task.auditLog, task.writeScopes)
           if (!hasReportEvidence(task, hash)) throw new Error('Missing or stale report evidence')
         }
         if (task.goalId && task.verdict === 'PARTIAL') {
           if (!reportOnly(task)) throw new Error('Invalid partial delivery')
-          validatePartial(task, task.report?.stages, await projectFingerprint(tree.cwd, task.auditLog, task.writeScopes))
+          validatePartial(task, task.report?.stages, await projectFingerprint(taskCwd(tree,task), task.auditLog, task.writeScopes))
         } else if (task.goalId && task.verdict !== 'ISSUES' && task.routing !== 'answered' && !discussing(task)) {
           if (task.role === 'acceptance' && task.report?.verdict !== 'PASS') throw new Error('Missing integration report')
-          const hash = await projectFingerprint(tree.cwd, task.auditLog, task.writeScopes)
+          const hash = await projectFingerprint(taskCwd(tree,task), task.auditLog, task.writeScopes)
           const checks = [...new Map(task.checks?.map(c => [c.suite, c])).values()]
           if (!checks.length || checks.some(c => !c.passed || c.fingerprint !== hash)) throw new Error('Missing or stale test evidence')
           if (task.role === 'acceptance' && hash !== task.baseline?.fingerprint) throw new Error('Source changed during acceptance')

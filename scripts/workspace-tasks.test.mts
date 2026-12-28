@@ -8,6 +8,7 @@ import { mkdtemp, mkdir, readFile, writeFile, rm, readdir } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { registerSessionRuntime } from '../lib/session-runtime.mjs'
+import { gitProvider, git as privateGit } from '../lib/team-workspace.mjs'
 import { createBudget } from '../lib/team-budget.mjs'
 import { trackWait, sleepIdle } from '../lib/persistent-team.mjs'
 import { projectFingerprint } from '../lib/project-checks.mjs'
@@ -19,7 +20,7 @@ import { normalizeConfig } from '../lib/settings.mjs'
 
 interface QuestionReply { answers: { id: string; selected: string[] }[] }
 interface WorkerTask extends Fixture { sessionId: string; id: string }
-interface FixtureOptions { elastic?: boolean; maxWorkers?: number; team?: string; fail?: string; concurrency?: number; deferServices?: string[] }
+interface FixtureOptions { isolated?:boolean; elastic?: boolean; maxWorkers?: number; team?: string; fail?: string; concurrency?: number; deferServices?: string[] }
 type BaseFixture = Awaited<ReturnType<typeof fixture>>
 type WorkspaceFixture = Omit<BaseFixture, 'start'>
 type FullFixture = Awaited<ReturnType<typeof fullFixture>>
@@ -52,7 +53,7 @@ async function fixture(t: TestContext, options: FixtureOptions = {}) {
   const controller = {
     async create(request: Fixture) {
       calls.push(['create', request]); if (options.fail === 'session') throw new Error('session failed')
-      const sessionId = `child-${++count}`; agents.set(sessionId, { session: session(sessionId), inject() {},
+      const sessionId = `child-${++count}`; agents.set(sessionId, { session: session(sessionId,request.cwd), inject() {},
         ctx: { get: (name: string) => name === 'tools' ? { restrict: () => () => {} } : undefined } }); states.set(sessionId, { running: true, queue: [], pendingInput: [] }); return { sessionId }
     },
     async resolveAgent(id: string) { return agents.has(id) ? { agent: agents.get(id) } : { error: { message: 'session missing' } } },
@@ -76,7 +77,7 @@ async function fixture(t: TestContext, options: FixtureOptions = {}) {
   const hooks = new Map()
   const ctx: Fixture = { get: (name: string) => services[name], effect(setup: () => Cleanup) { disposers.push(setup()) }, on: (key: string, fn: Hook) => hooks.set(key, fn), hooks }
   const runtime: Fixture = { enabled: true, isActive: (session: Fixture) => session.active, execution: () => ({ participants: [] }) }
-  const settings = normalizeConfig({ teamElastic:options.elastic, teamMaxWorkers:options.maxWorkers, persistentTeam: options.team, taskConcurrency: options.concurrency ?? 2 })
+  const settings = normalizeConfig({ teamWorkspace:options.isolated?'git':'shared', teamElastic:options.elastic, teamMaxWorkers:options.maxWorkers, persistentTeam: options.team, taskConcurrency: options.concurrency ?? 2 })
   const make = () => registerWorkspaceTasks(ctx, settings, runtime)
   const tasks = make()
   // Most scenarios need the worker after startup. Only poll starting tasks,
@@ -6797,6 +6798,46 @@ test('Team governance drains FIFO on resize, aborts waiters and backs off on sat
   await assert.rejects(waiting,/cancelled/)
   budget.release('checks','first')
   stop.abort()
+})
+
+test('Workspace provider protects index and untracked state, forks and discards only private copies',async t=>{
+  const f=await fullFixture(t)
+  privateGit(f.cwd,'init','-q')
+  for(const name of ['a','.env','scratch'])await writeFile(join(f.cwd,name),'v1')
+  privateGit(f.cwd,'add','--','a','.env')
+  const index=privateGit(f.cwd,'ls-files','-s')
+  await writeFile(join(f.cwd,'a'),'local edit')
+  const w=gitProvider.create(f.cwd)
+  assert.equal(await readFile(join(w.cwd,'a'),'utf8'),'local edit')
+  for(const n of ['.env','scratch'])await assert.rejects(readFile(join(w.cwd,n)))
+  await writeFile(join(w.cwd,'a'),'work')
+  const child=gitProvider.fork(w)
+  assert.equal(await readFile(join(child.cwd,'a'),'utf8'),'work')
+  assert.deepEqual(gitProvider.diff(w),['a'])
+  assert.equal(privateGit(f.cwd,'ls-files','-s'),index)
+  assert.equal(await readFile(join(f.cwd,'a'),'utf8'),'local edit')
+  assert.throws(()=>gitProvider.discard({...w,cwd:f.cwd}))
+  for(const s of [child,w,w])gitProvider.discard(s)
+})
+
+test('Workspace provider binds worker grants and independent acceptance to separate worktrees',async t=>{
+  const f=await fullFixture(t,{team:'lite',isolated:true})
+  privateGit(f.cwd,'init','-q')
+  const a=await f.started((await teamBatch(f,'isolated',[{id:'a',prompt:'work',outputFile:'a'}])).tasks[0])
+  const agent=f.agents.get(a.sessionId)
+  const cwd=agent.session.header.cwd
+  assert.notEqual(cwd,f.cwd)
+  await f.plan(a,'a')
+  assert.ok(f.tasks.writeDenial(agent.session,f.cwd,{path:'a'}))
+  assert.equal(f.tasks.writeDenial(agent.session,cwd,{path:'a'}),undefined)
+  await writeFile(join(cwd,'a'),'candidate')
+  await f.finish(a)
+  const review=await f.started((await f.view()).goals[0].tasks.at(-1))
+  const other=f.agents.get(review.sessionId).session.header.cwd
+  assert.notEqual(other,cwd)
+  assert.notEqual(other,f.cwd)
+  assert.equal(await readFile(join(other,'a'),'utf8'),'candidate')
+  await assert.rejects(readFile(join(f.cwd,'a')))
 })
 
 test('Team wait closes reasons at switch and terminal persistence',()=>{

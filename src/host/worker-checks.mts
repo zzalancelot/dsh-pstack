@@ -62,7 +62,7 @@ export function createWorkerChecks({ ctx, tools, pool, assignment, locked, save,
       // Non-research workers can inspect the tree under a read grant. Never
       // register scopes or record a passing test for a directory listing.
       if (!allowsInventory(task) && !task.report && (task.taskType === 'development' || task.role === 'acceptance')) {
-        const listing = await inventory(tree.cwd, task, exec.signal)
+        const listing = await inventory(job.cwd, task, exec.signal)
         if (active(tree) !== task || !pool.canRead(exec.agent)) throw new Error('Stale inventory request')
         return { discoveryOnly: true, counts: JSON.parse(listing.output),
           next: 'Use glob/read for files. This listing is not test evidence. Use pstack_check for actual tests or runtime HTTP checks.' }
@@ -83,9 +83,9 @@ export function createWorkerChecks({ ctx, tools, pool, assignment, locked, save,
       }
     }
     // Recheck the prerequisite on every attempt so a new manifest unblocks immediately.
-    if (['npm','check','integration','e2e'].includes(suite) && !existsSync(resolve(tree.cwd, 'package.json')))
+    if (['npm','check','integration','e2e'].includes(suite) && !existsSync(resolve(job.cwd, 'package.json')))
       throw new Error('[PSTACK_NO_MANIFEST] No package.json. Use inspect or the project build script.')
-    if (suite === 'check' && !(await projectScripts(tree.cwd)).check)
+    if (suite === 'check' && !(await projectScripts(job.cwd)).check)
       throw new Error('[PSTACK_NO_SCRIPT] No npm check script. Use node for node --test, npm for npm test or custom for assertions.')
     // Invalidate a previous pass before starting the same suite. Timeouts,
     // missing terminal results and host restarts must never restore old proof.
@@ -111,10 +111,10 @@ export function createWorkerChecks({ ctx, tools, pool, assignment, locked, save,
       const last = t.checks.filter(c => c.suite === args.suite).slice(-2)
       if (args.suite === 'node' && last.length === 2 && last.every(c => !c.passed && /\b(?:tests 0|0 tests)\b/i.test(c.output)) &&
           last.every(c => c.fingerprint === last[0]?.fingerprint) &&
-          last[0]?.fingerprint === await projectFingerprint(tree.cwd, t.auditLog, t.writeScopes))
+          last[0]?.fingerprint === await projectFingerprint(job.cwd, t.auditLog, t.writeScopes))
         throw new Error('[PSTACK_EMPTY_SUITE] Repeated empty node suite. Inspect project tests or change plan.')
       if (!listing && args.reuse && !t.writeScopes?.length && t.role !== 'acceptance' && !args.script && last.at(-1)?.passed &&
-          last.at(-1)?.fingerprint === await projectFingerprint(tree.cwd, t.auditLog, t.writeScopes))
+          last.at(-1)?.fingerprint === await projectFingerprint(job.cwd, t.auditLog, t.writeScopes))
         return { cached: JSON.parse(JSON.stringify(last.at(-1))) as Check }
       t.checks.push(attempt)
       await save(tree)
@@ -136,7 +136,7 @@ export function createWorkerChecks({ ctx, tools, pool, assignment, locked, save,
         t.remoteDiscovery = remote
         await save(tree)
       })
-      const record = listing ? await inventory(tree.cwd, task, exec.signal) : await runCheck(tools(), exec, tree.cwd, task, suite, args.script, ctx.get('sandbox'))
+      const record = listing ? await inventory(job.cwd, task, exec.signal) : await runCheck(tools(), exec, job.cwd, task, suite, args.script, ctx.get('sandbox'))
       result = { ...record, id: attempt.id }
     } catch (error) { failure = error }
     finally { if (!listing) discoveries.delete(key) }

@@ -57,7 +57,7 @@ export function apply(ctx) {
         wait:t.waits?.at(-1)?.end===undefined?t.waits?.at(-1)?.reason:undefined,
         approvalKind:goal?.approvals.find(a=>a.id===t.approvalId)?.kind,
         phase:t.phase,approval:t.approvalId,paused:t.paused,blockers:t.blockers,granted:t.granted,claimed:t.pool?.claimedAt,
-        member:t.memberId,generation:t.generation,priority:t.priority,mode:t.mode,status:t.status,role:t.role,start:t.startedAt,output:t.outputVersion,
+        space:t.space?.id,member:t.memberId,generation:t.generation,priority:t.priority,mode:t.mode,status:t.status,role:t.role,start:t.startedAt,output:t.outputVersion,
         report:t.report?.verdict,checks:t.checks?.map(c=>[c.id,c.passed]),state:goal?.status,
         approvals:goal?.approvals.filter(a=>a.taskIds.includes(t.id)).map(a=>[a.kind,a.at,a.resolvedAt,a.status])}
       const value = JSON.stringify(row)
@@ -83,7 +83,7 @@ export function apply(ctx) {
     }
   }
   ctx.on('tools/pre-execute',async (exec,next)=>{
-    if(outsideProject(exec.name,exec.arguments,process.cwd())){
+    if(outsideProject(exec.name,exec.arguments,exec.agent?.session?.header?.cwd??process.cwd())){
       log('scopeDenied',{name:exec.name,session:exec.agent?.session?.id,callId:exec.callId})
       return {kind:'deny',reason:'Experiment tools are confined to the assigned project.'}
     }

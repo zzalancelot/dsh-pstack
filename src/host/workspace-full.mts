@@ -474,7 +474,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
       const tree = await open(id), task = active(tree)
       if (!allowsInventory(task)) throw new Error('Inventory only supports research. Use glob/read after requesting filesystem.read, then run actual tests via pstack_check.')
       if (!pool.canRead(exec.agent)) throw new Error('Inventory requires filesystem.read. Request pstack_work(action="capabilities", capability="filesystem.read").')
-      const data = await inventoryQuery(tree.cwd, task, args, exec.signal)
+      const data = await inventoryQuery(job.cwd, task, args, exec.signal)
       if (active(tree) !== task || assignment(exec.agent.session)?.taskId !== task.id || !pool.canRead(exec.agent))
         throw new Error('Stale inventory request')
       pool.noteUse(exec.agent, 'read')
@@ -530,7 +530,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
         const baseline = new Map(task.baseline?.files)
         const previous = new Map(source?.baseline?.files)
         const covered = new Set([...(source?.writeScopes ?? []), ...(source?.readFiles ?? []),
-          ...(source?.evidenceIndex ?? []).flatMap(e => e.tool === 'read' && e.path ? [relative(tree.cwd, resolve(tree.cwd, e.path))] : [])])
+          ...(source?.evidenceIndex ?? []).flatMap(e => e.tool === 'read' && e.path ? [relative(job.cwd, resolve(job.cwd, e.path))] : [])])
         const changes = [...covered].filter(path => !previous.has(path) || previous.get(path) !== baseline.get(path))
         return clone({ delivery, gaps: missingCitations(source?.citations),
           reads: readDirectory((source?.evidenceIndex ?? []).filter(e => pool.canReplay(exec.agent, e.tool))), citations: source?.citations, changedSinceExecution: changes.slice(0, 80),
@@ -578,7 +578,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
       let version: Task['outputVersion']
       if (task.outputFile && (args.action === 'checkpoint' || (args.action === 'report' && args.verdict === 'PASS'))) {
         const files: [string, string][] = []
-        await projectFingerprint(tree.cwd, task.auditLog, [task.outputFile], files)
+        await projectFingerprint(job.cwd, task.auditLog, [task.outputFile], files)
         const currentFile = files.find(([path]) => path === task.outputFile)
         if (task.outputBefore === undefined || !currentFile || currentFile[1] === task.outputBefore ||
             !task.granted || !task.writeScopes.includes(task.outputFile))
@@ -615,7 +615,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
           // grant partial product acceptance or inherit a worker's proof.
           const blockedReview = task.role === 'acceptance' && args.verdict === 'BLOCKED'
           if (blockedReview && args.stages) {
-            validateStages(task, args.stages, await projectFingerprint(tree.cwd, task.auditLog, task.writeScopes))
+            validateStages(task, args.stages, await projectFingerprint(job.cwd, task.auditLog, task.writeScopes))
           }
           if (!blockedReview && args.stages && args.verdict === 'BLOCKED' && args.stages.some(s => s.verdict === 'PASS'))
             args = { ...args, verdict: 'PARTIAL' }
@@ -625,7 +625,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
           if (args.verdict === 'PARTIAL') {
             if (!reportOnly(task) || !task.granted) throw new Error('PARTIAL requires a read-only report task')
             if (resourceIssue(task)) throw new Error(resourceIssue(task))
-            validatePartial(task, args.stages, await projectFingerprint(tree.cwd, task.auditLog, task.writeScopes))
+            validatePartial(task, args.stages, await projectFingerprint(job.cwd, task.auditLog, task.writeScopes))
           }
           if (!args.verdict || !args.evidence?.trim() || !['PASS','ISSUES','BLOCKED','PARTIAL'].includes(args.verdict ?? '')) throw Object.assign(new Error('Verdict and evidence required'), { code: 'PSTACK_INCOMPLETE_REPORT' })
           // Acceptance ISSUES must name a real, completed deliverable in this
@@ -641,13 +641,13 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
           if (args.verdict === 'ISSUES' && reportOnly(task)) {
             if (!args.coverage) normalizeCoverage(task.criteria, args.coverage, task.evidenceIndex ?? [])
             if (resourceIssue(task)) throw new Error(resourceIssue(task))
-            const hash = await projectFingerprint(tree.cwd, task.auditLog, task.writeScopes)
+            const hash = await projectFingerprint(job.cwd, task.auditLog, task.writeScopes)
             if (!task.granted || !hasReportEvidence(task, hash)) throw new Error('Current terminal pstack_check evidence required for findings')
           }
           if (args.verdict === 'PASS') {
             if (!task.granted && task.role !== 'acceptance') throw new Error('Unregistered worker')
             if (resourceIssue(task)) throw new Error(resourceIssue(task))
-            const hash = await projectFingerprint(tree.cwd, task.auditLog, task.writeScopes)
+            const hash = await projectFingerprint(job.cwd, task.auditLog, task.writeScopes)
             const { latest, missing } = checkStatus(task.checks, hash)
             if (!latest.size || missing.length) {
               const message = 'Current passing pstack_check evidence required' + (missing.length ? ' for: ' + missing.join(', ') : '')
@@ -704,8 +704,8 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
           task.report = { version: (task.reportHistory?.length ?? 0) + 1, verdict, stages, evidence, coverage, ...(args.issueType ? { issueType: args.issueType } : {}), taskId: args.taskId, at: Date.now() }
           if (task.requiredMode === 'standard' && task.granted && verdict === 'PASS' && task.auditLog) {
             const log = task.auditLog
-            if (log !== '.pstack/task-sessions/' + task.sessionId + '.tsv' || !safePath(tree.cwd, log)) throw new Error('Invalid task audit path')
-            const path = resolve(tree.cwd, log)
+            if (log !== '.pstack/task-sessions/' + task.sessionId + '.tsv' || !safePath(job.cwd, log)) throw new Error('Invalid task audit path')
+            const path = resolve(job.cwd, log)
             const header = lstatSync(path, { throwIfNoEntry: false }) ? '' : 'ts\tphase\tdecision\twhy\tevidence\tresult\n'
             const row = [new Date().toISOString(), 'report', task.id, task.plan || task.title,
               task.checks?.map(c => c.id).join(',') || 'no checks', 'open'].map(s => s.replace(/[\r\n\t]+/g, ' '))

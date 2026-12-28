@@ -74,6 +74,7 @@ export interface Citation {
 }
 
 export interface Task extends ResourceAssignment {
+  space?: import('./team-workspace.mjs').Space
   waitCause?: 'dependency' | 'file' | 'resource' | undefined
   waits?: { reason: string, start: number, end?: number }[]
   memberId?: string
@@ -287,7 +288,7 @@ export interface Member {
   lastVerified?: string
 }
 export interface Workspace {
-  team?: { id: string, enabled: boolean, nextSeq: number, members: Member[], elastic?: { min: number, max: number, idleMs: number } }
+  team?: { isolated?: boolean, published?: string[], id: string, enabled: boolean, nextSeq: number, members: Member[], elastic?: { min: number, max: number, idleMs: number } }
   enabled: boolean
   version: 1
   coordinatorSessionId: string

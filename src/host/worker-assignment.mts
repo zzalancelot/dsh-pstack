@@ -1,3 +1,4 @@
+import { taskCwd } from './team-workspace.mjs'
 import { existsSync, readFileSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
@@ -119,8 +120,8 @@ export function createWorkerAssignments(ctx: WorkspaceContext, options: Assignme
 
   function ownsWorker(tree: Tree, task: Task, session: Session) {
     const job = assignment(session)
-    return cwdOf(session) === tree.cwd && job?.coordinatorSessionId === tree.session.id &&
-      job.cwd === tree.cwd && job.taskId === task.id && job.goalId === task.goalId
+    return cwdOf(session) === taskCwd(tree,task) && job?.coordinatorSessionId === tree.session.id &&
+      job.cwd === taskCwd(tree,task) && job.taskId === task.id && job.goalId === task.goalId
   }
 
   // The session owns the environment. Rebinding a task replaces its grants,
@@ -132,7 +133,7 @@ export function createWorkerAssignments(ctx: WorkspaceContext, options: Assignme
         JSON.stringify(prior.context.policy) === JSON.stringify(policy) &&
         JSON.stringify(prior.context.constraints) === JSON.stringify(goal.constraints) &&
         prior.goalId === task.goalId && prior.coordinatorSessionId === tree.session.id &&
-        prior.role === task.role && prior.mode === task.mode && prior.cwd === tree.cwd &&
+        prior.role === task.role && prior.mode === task.mode && prior.cwd === taskCwd(tree,task) &&
         prior.context.taskType === task.taskType) return prior.context
     return {
       taskType: task.taskType, protocolVersion: 2,
@@ -146,7 +147,7 @@ export function createWorkerAssignments(ctx: WorkspaceContext, options: Assignme
     const previous = workers.get(task.sessionId)
     const goal = lookup(tree, task.goalId)
     const info: Assignment = {
-      sessionId: task.sessionId, coordinatorSessionId: tree.session.id, cwd: tree.cwd,
+      sessionId: task.sessionId, coordinatorSessionId: tree.session.id, cwd: taskCwd(tree,task),
       goalId: task.goalId, taskId: task.id, role: task.role, mode: task.mode,
       directWorker: !!task.delivery && task.role === 'worker',
       routing: task.routing === 'pending', clarifying: discussing(task),
@@ -157,7 +158,7 @@ export function createWorkerAssignments(ctx: WorkspaceContext, options: Assignme
       writeScopes: task.writeScopes, resourcePools: task.resourcePools,
       baseline: task.baseline, auditLog: task.auditLog,
     }
-    const path = assignmentPath(tree.cwd, task.sessionId)
+    const path = assignmentPath(taskCwd(tree,task), task.sessionId)
     await persist({ path, data: info })
     workers.set(task.sessionId, info)
   }
@@ -168,11 +169,11 @@ export function createWorkerAssignments(ctx: WorkspaceContext, options: Assignme
     if (!task.goalId) return prepareLegacy(tree, task, sessionId, stopped)
     const goal = lookup(tree, task.goalId)
     if ((task.role === 'worker' || task.assessment) && goal.acceptanceLevel === 'L1')
-      task.initialFingerprint ??= await projectFingerprint(tree.cwd, task.auditLog, task.writeScopes)
+      task.initialFingerprint ??= await projectFingerprint(taskCwd(tree,task), task.auditLog, task.writeScopes)
     if (task.role === 'acceptance') {
-      task.mandatorySuites = task.reportsOnly ? [] : await requiredSuites(tree.cwd)
+      task.mandatorySuites = task.reportsOnly ? [] : await requiredSuites(taskCwd(tree,task))
       const files: [string, string][] = []
-      const fingerprint = await projectFingerprint(tree.cwd, task.auditLog, undefined, files)
+      const fingerprint = await projectFingerprint(taskCwd(tree,task), task.auditLog, undefined, files)
       if (task.deliveryRecovery && task.baseline?.fingerprint !== fingerprint) throw new Error('Source changed during delivery recovery')
       task.baseline = { fingerprint, files, capturedAt: Date.now() }
     }
@@ -182,7 +183,7 @@ export function createWorkerAssignments(ctx: WorkspaceContext, options: Assignme
     if (!agent) throw new Error('Worker session unavailable')
     checkProvider(agent)
     if (stopped()) return
-    if (cwdOf(agent.session) !== tree.cwd) throw new Error('Worker workspace changed')
+    if (cwdOf(agent.session) !== taskCwd(tree,task)) throw new Error('Worker workspace changed')
     if (task.continueFrom) {
       const prior = assignment(agent.session)
       if (prior && (prior.coordinatorSessionId !== tree.session.id || prior.goalId !== task.goalId ||

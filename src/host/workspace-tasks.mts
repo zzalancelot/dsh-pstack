@@ -1,3 +1,4 @@
+import { taskCwd } from './team-workspace.mjs'
 import { createBudget } from './team-budget.mjs'
 import { trackWait, configureTeam, teamOn, syncMembers, currentMember, recordDeliveries } from './persistent-team.mjs'
 import { channel } from 'node:diagnostics_channel'
@@ -195,6 +196,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
     const wasEnabled = data.team?.enabled
     configureTeam(data, settings.persistentTeam)
     if (data.team) {
+      data.team.isolated = settings.teamWorkspace==='git' && data.team.enabled
       if (settings.teamElastic && settings.persistentTeam === 'standard') {
         data.team.elastic = { min: settings.teamMinWorkers ?? 0, max: settings.teamMaxWorkers ?? 8, idleMs: (settings.teamIdleSeconds ?? 300) * 1000 }
         if (data.team.elastic.min && !data.team.members.length) data.team.members.push({id:'worker-1', generation:0})
@@ -401,11 +403,11 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
     const id = job.coordinatorSessionId
     const reply = await locked(id, async () => {
       const tree = await load(id)
-      if (!tree?.data.enabled || tree.cwd !== job.cwd) throw new Error('Resource coordinator unavailable')
+      if (!tree?.data.enabled || taskCwd(tree,find(tree,job.taskId)) !== job.cwd) throw new Error('Resource coordinator unavailable')
       const task = find(tree, job.taskId)
       if (args.action === 'release' && writing(task)) throw new Error('Wait for the active file write to finish before releasing its lease')
       const active = () => !abortRequested(tree) && RUNNING.has(task.status) && task.sessionId === exec.agent.session.id &&
-        (!!job.goalId || runtime.isActive(exec.agent.session)) && cwdOf(exec.agent.session) === tree.cwd
+        (!!job.goalId || runtime.isActive(exec.agent.session)) && cwdOf(exec.agent.session) === job.cwd
       if (args.action === 'acquire' && !visible({ session: tree.session })) throw new Error('Resource coordinator inactive')
       if (args.action === 'acquire') {
         for (const [peer, cwd] of restoring) {
@@ -1028,7 +1030,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
     }
     if (!job) return
     const active = trees.get(job.coordinatorSessionId)?.data.tasks.find(t => t.id === job.taskId && t.sessionId === session.id)
-    if (active?.parallelId) trackActivity(active, event, trees.get(job.coordinatorSessionId)?.cwd)
+    if (active?.parallelId) trackActivity(active, event, job.cwd)
     if (event.type === 'turn/end') {
       syncArchives(job.coordinatorSessionId)
       wake(job.coordinatorSessionId)

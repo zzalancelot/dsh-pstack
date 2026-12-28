@@ -1,3 +1,4 @@
+import { taskCwd } from './team-workspace.mjs'
 import { enroll, memberReady, inputState } from './persistent-team.mjs'
 import { waitingForPost, reviewPost } from './workspace-board.mjs'
 import { repairDecision } from './workspace-repair.mjs'
@@ -447,7 +448,7 @@ export async function grant(tree: Tree, task: Task, cwdPeers: Task[] = []) {
   }
   clearScopeWait(task)
   const files: [string, string][] = []
-  const fingerprint = await projectFingerprint(tree.cwd, task.auditLog, task.writeScopes, files)
+  const fingerprint = await projectFingerprint(taskCwd(tree,task), task.auditLog, task.writeScopes, files)
   task.baseline = { capturedAt: Date.now(), fingerprint, files }
   if (task.outputFile && task.outputBefore === undefined && task.writeScopes.includes(task.outputFile))
     task.outputBefore = files.find(([path]) => path === task.outputFile)?.[1] ?? null
@@ -687,6 +688,11 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
     if (last.role === 'acceptance') {
       if (last.inputs?.length && await changedInput(tree, last)) {
         stage(goal, 'failed')
+        continue
+      }
+      if (last.verdict === 'VERIFIED' && last.space) {
+        if (goal.status !== 'failed') record(goal,'candidate-reviewed',last.id)
+        stage(goal,'failed')
         continue
       }
       if (last.verdict === 'VERIFIED') {
