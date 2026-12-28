@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { registerSessionRuntime } from '../lib/session-runtime.mjs';
 import { routeFailures } from '../lib/team-business.mjs';
 import { planOptions, reconcileOptions } from '../lib/team-speculation.mjs';
-import { checkResume, checkpointTask, gitProvider, integrate, git as privateGit } from '../lib/team-workspace.mjs';
+import { recoverPublication, checkResume, checkpointTask, gitProvider, integrate, git as privateGit } from '../lib/team-workspace.mjs';
 import { createBudget } from '../lib/team-budget.mjs';
 import { trackWait, sleepIdle } from '../lib/persistent-team.mjs';
 import { projectFingerprint } from '../lib/project-checks.mjs';
@@ -7295,6 +7295,34 @@ test('Integration queue combines disjoint edits, rejects conflicts and protects 
     delete second.integrated;
     assert.throws(() => integrate({ ...tree, data: { ...tree.data, team: { ...tree.data.team, managed: {} } } }, second), /Protected user/);
 });
+for (const edit of [false, true])
+    test('Integration queue restores interrupted publication unless externally edited ' + edit, async (t) => {
+        const f = await fullFixture(t);
+        privateGit(f.cwd, 'init', '-q');
+        await writeFile(join(f.cwd, 'a'), 'old');
+        privateGit(f.cwd, 'add', 'a');
+        privateGit(f.cwd, 'commit', '-qm', 'base');
+        const space = gitProvider.create(f.cwd);
+        for (const path of ['a', 'b'])
+            await writeFile(join(space.cwd, path), 'new');
+        const tree = { cwd: f.cwd, data: { team: {} } };
+        const review = { id: 'review', role: 'acceptance', space, verdict: 'VERIFIED', report: { verdict: 'PASS' } };
+        const prior = structuredClone(review);
+        integrate(tree, review);
+        assert.equal(recoverPublication(tree, review), false);
+        if (edit) {
+            await writeFile(join(f.cwd, 'a'), 'external');
+            assert.throws(() => recoverPublication(tree, prior), /externally/);
+            assert.equal(await readFile(join(f.cwd, 'a'), 'utf8'), 'external');
+            assert.equal(await readFile(join(f.cwd, 'b'), 'utf8'), 'new');
+        }
+        else {
+            assert.ok(recoverPublication(tree, prior));
+            assert.equal(recoverPublication(tree, prior), false);
+            assert.equal(await readFile(join(f.cwd, 'a'), 'utf8'), 'old');
+            await assert.rejects(readFile(join(f.cwd, 'b')), { code: 'ENOENT' });
+        }
+    });
 test('Integration queue rolls back the first file when staging the next fails', async (t) => {
     const f = await fullFixture(t);
     privateGit(f.cwd, 'init', '-q');

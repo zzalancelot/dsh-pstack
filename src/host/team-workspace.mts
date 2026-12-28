@@ -202,6 +202,51 @@ function retiring(tree:Tree,t:Task){
   })
 }
 
+type Entry={path:string,before:string|null,after:string|null,backup:string,ino?:number}
+const sha=(body:Buffer|undefined)=>body?digest(body):null
+
+// If a publication did not reach the durable task record, restore its old
+// version. Validate the whole set first, including inode ownership of new files.
+export function recoverPublication(tree:Tree,t:Task){
+  if(!t.space||t.integrated||t.space.root!==tree.cwd)return false
+  const dir=rootFor(t.space),journal=join(dir,'publish.json')
+  if(!existsSync(journal))return false
+  taskCwd(tree,t)
+  const log=JSON.parse(readFileSync(journal,'utf8'))
+  const fail=():never=>{throw Error('Publication changed externally. Preserve journal for manual inspection.')}
+  if(log.id!==t.id||log.base!==t.space.base||!Array.isArray(log.entries))return fail()
+  const changes=gitProvider.diff(t.space)
+  const actions=log.entries.map((p:Entry)=>{
+    const target=join(tree.cwd,p.path)
+    if(!/^(before|retired)-[0-9]+$/.test(p.backup)||!publicFile(p.path)||!safePath(tree.cwd,p.path)||
+      git(tree.cwd,'diff','--cached','--name-only','--',p.path))return fail()
+    const backup=join(dir,p.backup)
+    const old=bytes(dir,p.backup)
+    if(old&&sha(old)!==p.before)return fail()
+    if(p.after!==null){
+      if(!changes.includes(p.path)||sha(bytes(t.space!.cwd,p.path))!==p.after||
+        sha(bytes(join(dir,'snapshot'),p.path))!==p.before)return fail()
+    }else if(tree.data.team?.managed?.[p.path]!==p.before||!p.before)return fail()
+    const current=sha(bytes(tree.cwd,p.path))
+    if(current===p.before)return ()=>{}
+    if((current!==null&&(current!==p.after||lstatSync(target).ino!==p.ino))||(p.before&&!old))return fail()
+    return ()=>{
+      if(sha(bytes(tree.cwd,p.path))!==current)return fail()
+      if(current!==null){
+        if(lstatSync(target).ino!==p.ino)return fail()
+        unlinkSync(target)
+      }
+      if(old)linkSync(backup,target)
+    }
+  })
+  for(const restore of actions.reverse())restore()
+  renameSync(journal,join(dir,'rolled-back.json'))
+  t.status='failed'
+  t.error='Interrupted publication rolled back. Fresh verification required.'
+  t.verdict='BLOCKED'
+  return true
+}
+
 // Caller holds the directory lock. Validate the entire write set before changing
 // any path. The private snapshot remains available for inspection after failure.
 export function integrate(tree:Tree,t:Task, at=Date.now(),dataGate?:()=>boolean) {
@@ -224,13 +269,20 @@ export function integrate(tree:Tree,t:Task, at=Date.now(),dataGate?:()=>boolean)
     return {path,original,proposed,target,mode,backup:join(dir,'before-'+i),stage:join(dir,'next-'+i)}
   })
   const retired=retiring(tree,t).map(({path,body},i)=>({path,body,target:join(root,path),backup:join(dir,'retired-'+i)}))
+  const journal=join(dir,'publish.json')
+  const entries:Entry[]=plans.map((p,i)=>{
+    writeFileSync(p.stage,p.proposed,{flag:'wx',mode:p.mode})
+    return {path:p.path,before:sha(p.original),after:digest(p.proposed),backup:'before-'+i,ino:lstatSync(p.stage).ino}
+  })
+  retired.forEach((p,i)=>entries.push({path:p.path,before:digest(p.body),after:null,backup:'retired-'+i}))
+  writeFileSync(journal,JSON.stringify({id:t.id,base:w.base,entries}),{flag:'wx',mode:0o600,flush:true})
   const moved:typeof retired=[]
   const touched:typeof plans=[]
   try{
     for(const p of plans){
       if(!safePath(root,p.path))throw new Error('Unsafe integration target')
       mkdirSync(dirname(p.target),{recursive:true})
-      writeFileSync(p.stage,p.proposed,{flag:'wx',mode:p.mode})
+      if(existsSync(p.backup)||sha(bytes(root,p.path))!==sha(p.original))throw Error('Publication target changed')
       if(p.original){
         renameSync(p.target,p.backup)
         touched.push(p)
@@ -244,7 +296,7 @@ export function integrate(tree:Tree,t:Task, at=Date.now(),dataGate?:()=>boolean)
       moved.push(p)
       if(!readFileSync(p.backup).equals(p.body))throw Error('Retired file changed')
     }
-    for(const p of plans)unlinkSync(p.stage)
+    for(const p of plans)try{unlinkSync(p.stage)}catch{/* Private stage retained for recovery. */}
   }catch(error){
     for(const p of moved.reverse())if(!existsSync(p.target))renameSync(p.backup,p.target)
     for(const p of touched.reverse()){

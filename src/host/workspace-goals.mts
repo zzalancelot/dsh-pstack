@@ -863,6 +863,9 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
             source.outputVersion={...source.outputVersion,digest,at:Date.now()}
           }
           record(goal,'integrated',paths)
+          if(goal.business)record(goal,'publication',{revision:goal.revision,attempt:last.id,
+            candidate:last.businessProof?.candidate,base:last.businessBase,at:publishedAt,
+            checks:last.businessProof?.checks.map(c=>[c.key,c.hash,c.outputHash]),paths})
         }catch(error){
           last.status='failed'
           last.error=errorMessage(error)

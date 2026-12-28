@@ -1,6 +1,6 @@
 import { invalidateBusiness } from './team-business.mjs'
 import { reconcileOptions } from './team-speculation.mjs'
-import { taskCwd, checkpointTask } from './team-workspace.mjs'
+import { taskCwd, checkpointTask,recoverPublication } from './team-workspace.mjs'
 import { createBudget } from './team-budget.mjs'
 import { trackWait, configureTeam, teamOn, syncMembers, currentMember, recordDeliveries } from './persistent-team.mjs'
 import { channel } from 'node:diagnostics_channel'
@@ -216,6 +216,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
       }
     }
     const tree: Tree = { budget, data, path, cwd, session, history: new Map(), archivedSessions: new Set() }
+    for(const task of data.tasks)if(recoverPublication(tree,task))recoveredQueue=true
     seenReleased.set(tree, persistedReleased)
     const migrated = await restoreBatches(tree, persist)
     if (recoveredQueue || migrated) await save(tree)
