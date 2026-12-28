@@ -8,6 +8,7 @@ import { mkdtemp, mkdir, readFile, writeFile, rm, readdir } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { registerSessionRuntime } from '../lib/session-runtime.mjs'
+import { routeFailures } from '../lib/team-business.mjs'
 import { planOptions, reconcileOptions } from '../lib/team-speculation.mjs'
 import { checkResume, checkpointTask, gitProvider, integrate, git as privateGit } from '../lib/team-workspace.mjs'
 import { createBudget } from '../lib/team-budget.mjs'
@@ -6675,7 +6676,7 @@ async function teamBatch(f: FullFixture, callId: string, tasks: Fixture[],busine
 
 // Only the model, controller and Bash transport are fixtures. Execute real Node
 // assertions in each assigned directory and never trust a fabricated exit code.
-test('Business gates real API wiring, automatic repair, retained regressions and exhaustion',async t=>{
+for(const order of ['budget','Standard BA','Standard AB'])test('Business gates real API wiring '+order,async t=>{
   const {spawnSync}=await import('node:child_process')
   const f=await fullFixture(t,{team:'lite',isolated:true,business:true})
   privateGit(f.cwd,'init','-q')
@@ -6708,6 +6709,13 @@ test('Business gates real API wiring, automatic repair, retained regressions and
     return {results:[{result:{isError:run.status!==0,value:{exitCode:run.status,stdout:{text:run.stdout},stderr:{text:run.stderr}}}}]}
   }
   const latest=async()=>f.started((await f.view()).goals.at(-1).tasks.at(-1))
+  async function approve(){
+    const g=(await f.view()).goals.at(-1)
+    for(const card of g.approvals.filter((x:Fixture)=>x.status==='pending')){
+      assert.equal(card.kind,'upgrade')
+      await f.control(g.id,{action:'decide',approvalId:card.id,answer:'approve'},'user')
+    }
+  }
   async function local(job:WorkerTask,file:string,text:string){
     assert.equal(job.status,'running')
     await f.plan(job,file)
@@ -6715,6 +6723,7 @@ test('Business gates real API wiring, automatic repair, retained regressions and
     const script='node --test '+file.split('.')[0]+'-local.test.mjs'
     await f.definitions.get('pstack_check').definition.execute({suite:'custom',script},{agent:f.agents.get(job.sessionId),signal:new AbortController().signal})
     await f.work(job,{action:'report',verdict:'PASS',evidence:'module assertion passed'})
+    if(job.mode==='standard')finishChild(f,job)
     f.stop(job);await f.sync()
   }
   async function review(pass:boolean){
@@ -6748,6 +6757,29 @@ test('Business gates real API wiring, automatic repair, retained regressions and
   await writeFile(join(f.cwd,'extra.test.mjs'),files['extra.test.mjs']!)
   privateGit(f.cwd,'add','extra.test.mjs')
   privateGit(f.cwd,'commit','-qm','extension check')
+  if(order!=='budget'){
+    const items=[{id:'value',owner:'B',criterion:'value remains seven',file:'value-local.test.mjs'},
+      {id:'extra',owner:'A',criterion:'extra flag',file:'extra.test.mjs'}]
+    await teamBatch(f,'extension',[{id:'A',prompt:'extend',outputFile:'api.mjs',requiredMode:'standard'},
+      {id:'B',prompt:'document',outputFile:'value.mjs',requiredMode:'standard'}],order.endsWith('BA')?items:items.reverse())
+    await approve()
+    const g=(await f.view()).goals.at(-1)
+    await local(await f.started(g.tasks[0]),'api.mjs',api(2,true))
+    await local(await f.started(g.tasks[1]),'value.mjs',code(7)+'// unchanged\n')
+    const proof=await review(false)
+    assert.deepEqual(proof.checks.map((c:Fixture)=>c.passed),[false,true,true])
+    const queued=await latest()
+    assert.equal(queued.memberId,'A')
+    assert.equal(queued.status,'parked')
+    await approve()
+    const patch=await latest()
+    assert.equal(patch.mode,'standard')
+    await assert.rejects(f.plan(patch,'value.mjs'),/scope/)
+    await local(patch,'api.mjs',api(1,true))
+    await review(true)
+    assert.equal((await f.view()).goals.at(-1).status,'verified')
+    return
+  }
   const second=await teamBatch(f,'extend',[{id:'A',prompt:'new feature',outputFile:'api.mjs'}],
     [{id:'extension',criterion:'extra flag',owner:'A',file:'extra.test.mjs'}])
   for(let i=0;i<3;i++){
@@ -6768,6 +6800,22 @@ test('Business gates real API wiring, automatic repair, retained regressions and
   assert.equal(metrics.failedReviews,4)
   assert.equal(metrics.verified,1)
   assert.ok(runs.includes('api-local.test.mjs=0')&&runs.includes('value-local.test.mjs=0')&&runs.includes('wiring.test.mjs=1'))
+})
+
+test('Business gates split independent failures and escalate unowned regressions',async t=>{
+  const f=await fullFixture(t)
+  privateGit(f.cwd,'init','-q')
+  const jobs=['a','b'].map(id=>({id,memberId:id,goalId:'g',revision:1,role:'worker',status:'completed',
+    outputFile:id,writeScopes:[id],space:gitProvider.create(f.cwd)}))
+  const space=gitProvider.create(f.cwd)
+  for(const job of jobs)for(const dir of [job.space.cwd,space.cwd])await writeFile(join(dir,job.id),'changed')
+  const goal={id:'g',revision:1,teamId:'team',business:{items:jobs.map(t=>({id:t.id,task:t.id,dependencies:[]})),revision:1}}
+  const checks=jobs.map(t=>({key:'g/1/'+t.id,passed:false}))
+  const args=[{data:{goals:[goal],tasks:jobs}},goal,{space,businessProof:{checks}},jobs] as unknown as Parameters<typeof routeFailures>
+  assert.deepEqual([...routeFailures(...args)!.keys()].map(t=>t.id).sort(),['a','b'])
+  await writeFile(join(space.cwd,'b'),'changed')
+  jobs[1]!.writeScopes=['elsewhere']
+  assert.equal(routeFailures(...args),undefined)
 })
 
 test('Business gates enqueue once on terminal regression, scope the repair and recover without replay',async t=>{

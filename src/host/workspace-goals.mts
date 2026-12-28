@@ -1,4 +1,4 @@
-import { assertBusiness, validateBusiness, requirements } from './team-business.mjs'
+import { routeFailures, assertBusiness, validateBusiness, requirements } from './team-business.mjs'
 import { gitProvider, integrate, taskCwd } from './team-workspace.mjs'
 import { confirmedDecision, enroll, memberReady, inputState } from './persistent-team.mjs'
 import { waitingForPost, reviewPost } from './workspace-board.mjs'
@@ -578,27 +578,36 @@ function businessRepair(tree:Tree,goal:Goal,review:GoalTask,group:GoalTask[],ava
   if(!failures.length||failures.some(c=>c.exit!==1))return stop('No actionable test failure')
   const signature=JSON.stringify([goal.id,goal.revision,proof.policy,proof.candidate,failures.map(c=>c.key)])
   if(tree.data.tasks.some(t=>t.goalId===goal.id&&t.repairSignature===signature))return stop('Repeated regression on unchanged candidate')
+  let routes
+  try { routes=routeFailures(tree,goal,review,group) } catch { routes=undefined }
+  if(!routes?.size){
+    contract.analysis={review:review.id,keys:failures.map(f=>f.key),request:'请分析失败项与实际变更的对应关系并确认责任范围。'}
+    return stop('Analysis required: ambiguous or missing change ownership')
+  }
+  for(const owner of routes.keys())if(!owner.memberId||owner.parentReadOnly||workerPolicy(goal,owner).readOnly||
+    owner.requiredCapabilities?.some(k=>!available||!Reflect.get(available,k)))return stop('No eligible repair owner')
   const rows=contract.items
-  const item=rows.find(c=>failures.some(r=>r.key===[goal.id,goal.revision,c.id].join('/')))??rows[0]
-  const owner=group.find(t=>t.id===item?.task&&t.role==='worker'&&t.status==='completed')
-  if(!owner?.memberId||!owner.writeScopes.length||owner.parentReadOnly||workerPolicy(goal,owner).readOnly||
-     owner.requiredCapabilities?.some(k=>!available||!Reflect.get(available,k)))return stop('No eligible repair owner')
-  const fix=newTask(tree.data,goal,{title:'业务回归修复 '+owner.title,taskType:'development',
-    criteria:rows.map(c=>c.criterion),requiredCapabilities:owner.requiredCapabilities,
-    prompt:JSON.stringify({original:owner.prompt,review:review.id,failures,allowed:owner.writeScopes,
-      rule:'Repair the implementation only. Reproduce with the pinned tests. Never change checks or infer product decisions. Ask Human when ambiguous.'})},'repair',available)
-  fix.repairOf=owner.id
-  fix.businessReview=review.id
-  fix.repairSignature=signature
-  fix.priority=owner.priority??0
-  fix.inputs=structuredClone(owner.inputs??[])
-  enroll(tree.data,fix,owner.memberId)
-  if(owner.requiredMode==='standard'||owner.mode==='standard')requireStandard(goal,fix)
-  review.retriedBy=fix.id
+  const queued:string[]=[]
+  for(const [owner,failures] of routes){
+    const fix=newTask(tree.data,goal,{title:'业务回归修复 '+owner.title,taskType:'development',
+      criteria:rows.map(c=>c.criterion),requiredCapabilities:owner.requiredCapabilities,
+      prompt:JSON.stringify({original:owner.prompt,review:review.id,failures,allowed:owner.writeScopes,
+        rule:'Repair the implementation only. Reproduce with the pinned tests. Never change checks or infer product decisions. Ask Human when ambiguous.'})},'repair',available)
+    fix.repairOf=owner.id
+    fix.businessReview=review.id
+    fix.repairSignature=signature
+    fix.priority=owner.priority??0
+    fix.inputs=structuredClone(owner.inputs??[])
+    enroll(tree.data,fix,owner.memberId!)
+    if(owner.requiredMode==='standard'||owner.mode==='standard')requireStandard(goal,fix)
+    queued.push(fix.id)
+  }
+  review.retriedBy=queued[0]!
   goal.repairs++
   contract.status='pending'
   delete contract.reason
-  record(goal,'business-repair',{review:review.id,task:fix.id,keys:failures.map(c=>c.key)})
+  delete contract.analysis
+  record(goal,'business-repair',{review:review.id,tasks:queued,keys:failures.map(c=>c.key)})
   stage(goal,'repair')
 }
 

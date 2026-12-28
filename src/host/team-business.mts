@@ -1,6 +1,6 @@
-import { bytes, digest, git, publicFile } from './team-workspace.mjs'
+import { gitProvider, bytes, digest, git, publicFile } from './team-workspace.mjs'
 import { projectFingerprintSync } from './project-checks.mjs'
-import type { Check,Goal,Task,Tree } from './workspace-domain.mjs'
+import type { GoalTask,Check,Goal,Task,Tree } from './workspace-domain.mjs'
 
 export interface Condition {
   id:string
@@ -16,6 +16,7 @@ export interface Contract {
   items:Condition[]
   status:'pending'|'blocked'|'passed'|'invalidated'
   reason?:string
+  analysis?:{review:string,keys:string[],request:string}
   publishedAt?:number
 }
 
@@ -60,6 +61,33 @@ export function requirements(tree:Tree,goal:Goal){
   return (tree.data.goals??[]).filter(g=>g.teamId===goal.teamId&&g.status!=='cancelled'&&g.business&&
     g.business.revision===g.revision&&g.business.status!=='invalidated'&&(g.id===goal.id||g.business.publishedAt))
     .flatMap(g=>g.business!.items.map(c=>({...c,goal:g.id,revision:g.revision})))
+}
+
+// Route by versioned ownership and changed paths, never by declaration order.
+export function routeFailures(tree:Tree,goal:Goal,review:GoalTask,group:GoalTask[]){
+  const failures=review.businessProof!.checks.filter(c=>!c.passed)
+  const changes=new Set(gitProvider.diff(review.space!))
+  const owners=group.filter(t=>t.role==='worker'&&t.status==='completed'&&t.space&&t.memberId&&!t.retriedBy)
+    .map(t=>({task:t,paths:gitProvider.diff(t.space!).filter(path=>changes.has(path)&&
+      t.writeScopes.some(scope=>path===scope||path.startsWith(scope+'/')))})).filter(o=>o.paths.length)
+  const rows=requirements(tree,goal)
+  const routes=new Map<GoalTask,typeof failures>()
+  for(const failure of failures){
+    const item=rows.find(c=>[c.goal,c.revision,c.id].join('/')===failure.key)
+    if(!item)return
+    const source=tree.data.tasks.find(t=>t.id===item.task&&t.goalId===item.goal&&t.revision===item.revision)
+    if(!source)return
+    const direct=owners.filter(o=>o.task.id===source.id)
+    const linked=(t:Task)=>owners.filter(o=>o.paths.some(p=>p===(t.outputVersion?.file??t.outputFile)||
+      (!t.outputFile&&!t.outputVersion&&t.writeScopes.some(s=>s===p||p.startsWith(s+'/')))))
+    const matches=direct.length?direct:linked(source)
+    const deps=new Set([...item.dependencies,...source.dependencies??[],...source.plannedDependencies??[]])
+    const candidates=new Set((matches.length?matches:tree.data.tasks.filter(t=>deps.has(t.id)&&!t.retriedBy)
+      .flatMap(linked)).map(o=>o.task))
+    if(candidates.size!==1)return
+    for(const owner of candidates)routes.set(owner,[...routes.get(owner)??[],failure])
+  }
+  return routes
 }
 
 export function businessMetrics(tree:Tree){
