@@ -1,3 +1,4 @@
+import {execFileSync} from 'node:child_process'
 import {exportBuild} from './versions.mjs'
 import {readFileSync,writeFileSync,copyFileSync} from 'node:fs'
 import {join,resolve} from 'node:path'
@@ -5,7 +6,7 @@ import {pathToFileURL} from 'node:url'
 import {createHash} from 'node:crypto'
 
 export function edition(repo,dest,flags=[]){
- if(flags.some(k=>!['recovery','elastic'].includes(k)))throw Error('Unknown R option')
+ if(flags.some(k=>!['recovery','elastic','waits','fresh'].includes(k)))throw Error('Unknown R option')
  const build=exportBuild(repo,'R',dest)
  const changes={}
  function patch(name,...edits){
@@ -73,6 +74,32 @@ export function edition(repo,dest,flags=[]){
    patch('workspace-goals',[
      'const writers = [...tree.data.tasks, ...cwdPeers]',
      'const writers = [...tree.data.tasks, ...cwdPeers, ...(tree.outside?.()??[])]'])
+ }
+ if(flags.includes('waits')){
+   const source=execFileSync('git',['show','8504c12:lib/persistent-team.mjs'],{cwd:repo,encoding:'utf8'})
+   const track=source.match(/function trackWait\([\s\S]*?\n\}/)?.[0]
+   if(!track)throw Error('Missing B wait classifier')
+   patch('persistent-team',['function recordDeliveries(data) {',`export ${track}
+function recordDeliveries(data) {
+  for(const task of data.tasks)trackWait(data,task);`])
+   patch('workspace-goals',[
+     'const deps = unmetDependencies(tree, task);\n  task.blockers = blockedBy(tree, task, cwdPeers);',
+     `const deps = unmetDependencies(tree, task);
+  task.blockers = blockedBy(tree, task, cwdPeers);
+  task.waitCause = deps.length?"dependency":task.blockers.length?"file":undefined;`],
+    ['if (writers.length >= tree.budget.limits.writers) task.blockers.push(...writers.map((t) => t.id));',
+     'if (writers.length >= tree.budget.limits.writers) {task.waitCause??="resource";task.blockers.push(...writers.map((t) => t.id));}'])
+ }
+ if(flags.includes('fresh')){
+   patch('workspace-goals',['if (last.verdict === "VERIFIED") {',`if (last.verdict === "VERIFIED") {
+        if(goal.teamId && (!last.baseline || await projectFingerprint(tree.cwd,last.auditLog)!==last.baseline.fingerprint)){
+          delete goal.productVerdict;
+          last.status="failed";
+          last.error="Source changed during acceptance";
+          record(goal,"proof-expired",last.id);
+          stage(goal,"failed");
+          continue;
+        }`])
  }
  return {...build,flags,changes}
 }

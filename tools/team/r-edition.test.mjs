@@ -52,6 +52,36 @@ test('R journal protects Git changes and extracts without overwriting',async t=>
  task.status='cancelled'
  assert.throws(()=>j.ready(),/Stale/)
 })
+for(const flags of [[],['waits'],['fresh'],['waits','fresh','elastic','recovery']]){
+ test('Evidence and time accounting '+JSON.stringify(flags),async t=>{
+   const runtime=join(dir(t),'runtime'),cwd=dir(t)
+   edition('.',runtime,flags)
+   const {recordDeliveries}=await import(join(runtime,'lib/persistent-team.mjs'))
+   const {advanceGoals}=await import(join(runtime,'lib/workspace-goals.mjs'))
+   const {projectFingerprint}=await import(join(runtime,'lib/project-checks.mjs'))
+   const task={id:'review',goalId:'one',revision:1,status:'parked',paused:true,role:'acceptance'}
+   const data={team:{enabled:true,members:[]},tasks:[task]}
+   recordDeliveries(data);recordDeliveries(data)
+   task.paused=false
+   task.waitCause='file'
+   recordDeliveries(data)
+   task.status='completed'
+   recordDeliveries(data)
+   assert.deepEqual(task.waits?.map(s=>s.reason),flags.includes('waits')?['pause','file']:undefined)
+   assert.ok(!task.waits||task.waits.every(s=>s.end>=s.start))
+   const path=join(cwd,'module.js')
+   writeFileSync(path,'original')
+   task.verdict='VERIFIED'
+   task.baseline={fingerprint:await projectFingerprint(cwd)}
+   for(const changed of [false,true]){
+     const goal={teamId:'team',id:'one',revision:1,status:'acceptance',approvals:[],history:[]}
+     data.goals=[goal]
+     if(changed)writeFileSync(path,'edited')
+     await advanceGoals({cwd,data})
+     assert.equal(goal.status,changed&&flags.includes('fresh')?'failed':'verified')
+   }
+ })
+}
 function scenario(t,flags,code,pattern='^R fixture'){
  const runtime=join(dir(t),'runtime')
  edition('.',runtime,flags)
