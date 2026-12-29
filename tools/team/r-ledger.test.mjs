@@ -1,5 +1,22 @@
 import {hostCases} from './r-host-tests.mjs'
-hostCases('r13',1,`
+hostCases('r13',2,`
+test('r13 rejected intake cannot link a nonexistent goal or poison restart',async t=>{
+ const f=await fullFixture(t,{team:'lite'})
+ const input=rpcId=>f.root.session.append('user/message',{source:{kind:'user',rpcId},content:[{type:'text',text:'request'}]})
+ input('ok')
+ await teamBatch(f,'accepted',[{id:'ok',prompt:'begin',outputFile:'x'}])
+ input('bad')
+ await assert.rejects(teamBatch(f,'bad',[{id:'invalid',prompt:'compose',integration:true}]),/writable output/)
+ input('next')
+ await teamBatch(f,'next',[{id:'other',prompt:'begin',outputFile:'y'}])
+ assert.deepEqual((await f.view()).delivery.unmatched,['bad'])
+ const data=await savedR(f)
+ assert.equal(data.delivery.inputs.find(x=>x.id==='bad').links.length,0)
+ await f.unload()
+ const restored=f.make()
+ await restored.list(f.root)
+ assert.deepEqual((await restored.full.center('root')).delivery.unmatched,['bad'])
+})
 test('r13 unmatched inputs survive unrelated delivery, revisions and duplicate events',async t=>{
  const f=await fullFixture(t,{team:'lite'})
  const input=rpcId=>f.root.session.append('user/message',{source:{kind:'user',rpcId},content:[{type:'text',text:'revise work'}]})

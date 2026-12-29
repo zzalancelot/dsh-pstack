@@ -12,15 +12,17 @@ import {analyze} from './report.mjs'
 import {throughput} from './metrics.mjs'
 
 const flags=['integration','reconcile','waits']
-export function plan(prefix){
+export function plan(prefix,stage='r12'){
+  if(!['r12','r18'].includes(stage))throw Error('Expected r12 or r18')
+  const selected=stage==='r18'?[stage]:flags
   assert.match(prefix,/^\w[\w-]*$/)
   return ['S','E','E','S'].map((arm,i)=>({name:prefix+'-'+(i+1),arm,order:i+1,
-    flags:arm==='S'?[...flags]:[...flags,'elastic']}))
+    flags:arm==='S'?[...selected]:[...selected,'elastic']}))
 }
 
 export function hostVariants(option){
   const variants=[[option]]
-  if(process.env.TEAM_R_MATRIX==='1')variants.push(...plan('Offline').slice(0,2).map(s=>s.flags))
+  if(process.env.TEAM_R_MATRIX==='1')variants.push(...plan('Offline',process.env.TEAM_R_STAGE==='r18'?'r18':'r12').slice(0,2).map(s=>s.flags))
   return variants
 }
 
@@ -108,13 +110,15 @@ function replay(root,name){
   const summary={name,issues,valid:a.official.valid,blockers:a.official.blockers,
     snapshots:a.business.curve.map(m=>m.confirmed),verified:a.product.verified,invalidated:a.product.invalidated,
     archivedTokens:a.archive.tokens,unknown:a.archive.unknown,capacity:a.capacity,
+    inputs:a.inputs,receipts:a.accepted,withoutReceipt:a.missing,duplicates:a.duplicates,
+    states:a.goals,retractedChecks:a.business.invalidated,usageDelta:a.usageDelta,
     parked:a.tasks.parked??0,wallByReason,blockedTaskMs,wallMs}
   return {name,start,version,marks,tokens:a.archive.tokens,issues,summary}
 }
 
-function main(root,prefix,mode='check'){
-  if(!root||!prefix||!['check','review'].includes(mode))throw Error('V5_COPY PREFIX [check|review]')
-  const steps=plan(prefix)
+function main(root,prefix,mode='check',stage='r12'){
+  if(!root||!prefix||!['check','review'].includes(mode))throw Error('V5_COPY PREFIX [check|review] [r12|r18]')
+  const steps=plan(prefix,stage)
   const temp=mkdtempSync(join(tmpdir(),'r12-'))
   try{
     const env={...process.env,TMPDIR:temp,TEMP:temp,TMP:temp}
@@ -145,7 +149,7 @@ function main(root,prefix,mode='check'){
       assert.deepEqual(row.version.evaluator,version.evaluator)
       assert.ok(!row.issues.includes('profile'),'Unexpected launch patch for '+row.name)
     }
-    const report={mode,steps,historical:historic.map(r=>r.summary),comparison:null}
+    const report={mode,stage,steps,historical:historic.map(r=>r.summary),comparison:null}
     if(mode==='review'){
       // Existing verifier re-exports and compares every file, not just version.json.
       run('r-acceptance',...steps.map(step=>step.name))

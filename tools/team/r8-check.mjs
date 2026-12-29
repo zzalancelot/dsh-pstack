@@ -7,8 +7,9 @@ import {tmpdir} from 'node:os'
 import {edition} from './r-edition.mjs'
 import {plan} from './r-pairs.mjs'
 
-const matrix=process.argv.includes('--r12')
-const prefix=matrix?'r12-':'r8-'
+const latest=process.argv.includes('--r18')
+const matrix=latest||process.argv.includes('--r12')
+const prefix=latest?'r18-':matrix?'r12-':'r8-'
 const start=performance.now()
 const out=mkdtempSync(join(resolve(process.argv.slice(2).find(s=>!s.startsWith('--'))??tmpdir()),prefix))
 const root=process.cwd()
@@ -40,23 +41,24 @@ async function repo(){
   for(const task of ['build','typecheck','lint','check:generated','check:prompts','test:decisions','check'])
     await run(task.replaceAll(':','-'),'npm',['run',task])
 }
-async function host(){
-  const runtime=join(out,'runtime')
+async function host(fixed=false){
+  const suffix=fixed?'-fixed':''
+  const runtime=join(out,'runtime'+suffix)
   const at=performance.now()
-  const build=edition(root,runtime,matrix?plan('Offline')[1].flags:['withdraw','elastic','waits'])
-  writeFileSync(join(out,'edition.json'),JSON.stringify(build,null,2))
-  results.push({name:'export',seconds:(performance.now()-at)/1000,code:0})
-  await run('workspace',process.execPath,['--test','scripts/workspace-tasks.test.mjs'],runtime)
+  const build=edition(root,runtime,matrix?plan('Offline',latest?'r18':'r12')[fixed?0:1].flags:['withdraw','elastic','waits'])
+  writeFileSync(join(out,'edition'+suffix+'.json'),JSON.stringify(build,null,2))
+  results.push({name:'export'+suffix,seconds:(performance.now()-at)/1000,code:0})
+  await run('workspace'+suffix,process.execPath,['--test','scripts/workspace-tasks.test.mjs'],runtime)
   if(process.argv.includes('--desktop')){
     const app='/Applications/DeepSeek Harness.app/Contents'
-    await run('native-file',process.env.DSH_TEST_EXECUTABLE??join(app,'MacOS/DeepSeek Harness'),
+    await run('native-file'+suffix,process.env.DSH_TEST_EXECUTABLE??join(app,'MacOS/DeepSeek Harness'),
       ['--expose-internals','--test','--test-name-pattern=installed DSH publishes','scripts/workspace-tasks.test.mjs'],runtime,
       {ELECTRON_RUN_AS_NODE:'1',DSH_HOST_MODULE_ROOT:process.env.DSH_HOST_MODULE_ROOT??join(app,'Resources/app.asar/dsh/node_modules/@deepseek-ai')})
-    await run('desktop',process.execPath,['scripts/acceptance-desktop.mjs'],runtime)
+    if(!fixed)await run('desktop',process.execPath,['scripts/acceptance-desktop.mjs'],runtime)
   }
 }
-const lanes=await Promise.allSettled([repo(),host(),run('team',process.execPath,
-  ['--test','--test-concurrency=2',...globSync('tools/team/*.test.mjs').sort()],root,{TEAM_R_MATRIX:matrix?'1':'0'})])
+const lanes=await Promise.allSettled([repo(),host(),...latest?[host(true)]:[],run('team',process.execPath,
+  ['--test','--test-concurrency=2',...globSync('tools/team/*.test.mjs').sort()],root,{TEAM_R_MATRIX:matrix?'1':'0',TEAM_R_STAGE:latest?'r18':''})])
 const wall=(performance.now()-start)/1000
 const serialEstimate=results.reduce((sum,x)=>sum+x.seconds,0)
 writeFileSync(join(out,'timing.json'),JSON.stringify({wall,serialEstimate,results},null,2))

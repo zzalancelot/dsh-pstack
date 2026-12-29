@@ -1,6 +1,6 @@
 import {copyFileSync} from 'node:fs'
 import {join} from 'node:path'
-export function installRuntime(dest,patch,stage){
+export function installRuntime(dest,patch,stage,elastic){
  const include=name=>{
    copyFileSync(new URL('./'+name+'.mjs',import.meta.url),join(dest,'lib',name+'.mjs'))
    patch(name)
@@ -27,6 +27,10 @@ export function installRuntime(dest,patch,stage){
   ["import {queueIntegration,", "import {identity,observe as observeInput,overview} from './r-ledger.mjs'\nimport {queueIntegration,"],
   ['const rpcId = raw?.data.source?.rpcId;',`const rpcId=identity(agent.session,raw)
       if(data.team?.enabled){
+        // The pinned intake only clones the workspace shell. Never attach
+        // a tentative receipt to the live store if validation or save fails.
+        if(data.delivery)data.delivery={inputs:data.delivery.inputs.map(item=>
+          item.id===rpcId?{...item,links:[...item.links]}:item)}
         const previous=data.delivery?.inputs.at(-1)?.id
         const start=previous?events.findLastIndex(e=>identity(agent.session,e)===previous)+1:0
         for(let k=start;k<events.length;k++)observeInput(data,identity(agent.session,events[k]))
@@ -80,7 +84,7 @@ export function installRuntime(dest,patch,stage){
     if(payload.integration)data.integration=payload.integration
     const assignments = rows(payload.currentAssignments);`])
  }
- if(stage>=16){
+ if(stage>=16&&elastic){
      include('r-feedback')
      patch('workspace-scheduler',
        ['// Generated from src/host by npm run build.',"import {windowLimit,deferClaim} from './r-feedback.mjs'"],

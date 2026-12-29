@@ -76,3 +76,9 @@ test('R12 rejects collapsed windows and accepts bounded sampling jitter',()=>{
  for(const m of rows[2].marks)m.at=3600
  assert.equal(review(rows).eligible,false)
 })
+
+test('R18 preflight activates the complete staged runtime in both arms',()=>{
+ const stages=plan('Combined','r18')
+ assert.deepEqual(stages.map(x=>x.flags),[['r18'],['r18','elastic'],['r18','elastic'],['r18']])
+ assert.throws(()=>plan('Combined','live'))
+})

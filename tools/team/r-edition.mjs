@@ -10,7 +10,7 @@ import {pathToFileURL} from 'node:url'
 import {createHash} from 'node:crypto'
 
 export function edition(repo,dest,flags=[]){
- const stages=flags.filter(k=>/^r1[34567]$/.test(k))
+ const stages=flags.filter(k=>/^r1[3-8]$/.test(k))
  if(stages.length>1)throw Error('Select one R stage')
  const stage=Number(stages[0]?.slice(1))
  if(stage)flags=[...new Set([...flags,'integration','reconcile','waits'])]
@@ -113,7 +113,7 @@ function recordDeliveries(data) {
  if(withdrawal)installWithdrawal(dest,patch)
  if(flags.includes('integration'))installIntegration(dest,patch)
  if(flags.includes('reconcile'))installReconciliation(dest,patch)
- if(stage)installRuntime(dest,patch,stage)
+ if(stage)installRuntime(dest,patch,stage,flags.includes('elastic'))
  return {...build,flags,changes}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)console.log(edition('.',resolve(process.argv[2]),process.argv.slice(3)))
