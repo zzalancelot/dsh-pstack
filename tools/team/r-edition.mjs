@@ -1,3 +1,4 @@
+import {installWithdrawal} from './r-withdraw-edition.mjs'
 import {execFileSync} from 'node:child_process'
 import {exportBuild} from './versions.mjs'
 import {readFileSync,writeFileSync,copyFileSync} from 'node:fs'
@@ -6,7 +7,7 @@ import {pathToFileURL} from 'node:url'
 import {createHash} from 'node:crypto'
 
 export function edition(repo,dest,flags=[]){
- if(flags.some(k=>!['recovery','elastic','waits','fresh'].includes(k)))throw Error('Unknown R option')
+ if(flags.some(k=>!['recovery','elastic','waits','fresh','withdraw'].includes(k)))throw Error('Unknown R option')
  const build=exportBuild(repo,'R',dest)
  const changes={}
  function patch(name,...edits){
@@ -19,7 +20,7 @@ export function edition(repo,dest,flags=[]){
    writeFileSync(path,code)
    changes[name]=createHash('sha256').update(code).digest('hex')
  }
- if(flags.includes('recovery')){
+ if(flags.includes('recovery')||flags.includes('withdraw')){
    copyFileSync(new URL('r-journal.mjs',import.meta.url),join(dest,'lib/r-journal.mjs'))
    patch('r-journal')
    patch('workspace-tasks',
@@ -90,7 +91,7 @@ function recordDeliveries(data) {
     ['if (writers.length >= tree.budget.limits.writers) task.blockers.push(...writers.map((t) => t.id));',
      'if (writers.length >= tree.budget.limits.writers) {task.waitCause??="resource";task.blockers.push(...writers.map((t) => t.id));}'])
  }
- if(flags.includes('fresh')){
+ if(flags.includes('fresh')||flags.includes('withdraw')){
    patch('workspace-goals',['if (last.verdict === "VERIFIED") {',`if (last.verdict === "VERIFIED") {
         if(goal.teamId && (!last.baseline || await projectFingerprint(tree.cwd,last.auditLog)!==last.baseline.fingerprint)){
           delete goal.productVerdict;
@@ -101,6 +102,7 @@ function recordDeliveries(data) {
           continue;
         }`])
  }
+ if(flags.includes('withdraw'))installWithdrawal(dest,patch)
  return {...build,flags,changes}
 }
 if(import.meta.url===pathToFileURL(process.argv[1]).href)console.log(edition('.',resolve(process.argv[2]),process.argv.slice(3)))
