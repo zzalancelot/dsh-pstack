@@ -1,3 +1,4 @@
+import {hostVariants} from './r-pairs.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
@@ -24,11 +25,11 @@ for(const changed of [false,true])test('R10 interrupted dispatch changed='+chang
   assert.equal((await f.view()).goals[0].status,'cancelled')
 })
 `
-test('R10 host distinguishes unknown changes from confirmed no effect',t=>{
+for(const options of hostVariants('reconcile'))test('R10 host distinguishes unknown changes from confirmed no effect '+options.join('+'),t=>{
  const dir=mkdtempSync(join(tmpdir(),'r10-'))
  t.after(()=>rmSync(dir,{recursive:true,force:true}))
  const runtime=join(dir,'runtime')
- edition('.',runtime,['reconcile'])
+ edition('.',runtime,options)
  const file=join(runtime,'scripts/workspace-tasks.test.mjs')
  appendFileSync(file,'\n'+scenario)
  try{

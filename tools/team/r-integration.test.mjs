@@ -1,3 +1,4 @@
+import {hostVariants} from './r-pairs.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
@@ -83,11 +84,11 @@ test('R9 cannot retry withdrawn, refused or uncertain work',async t=>{
 })
 
 `
-test('R9 integration in exported host',t=>{
+for(const options of hostVariants('integration'))test('R9 integration in exported host '+options.join('+'),t=>{
  const dir=mkdtempSync(join(tmpdir(),'r9-'))
  t.after(()=>rmSync(dir,{recursive:true,force:true}))
  const runtime=join(dir,'runtime')
- edition('.',runtime,['integration'])
+ edition('.',runtime,options)
  const file=join(runtime,'scripts/workspace-tasks.test.mjs')
  appendFileSync(file,'\n'+scenarios)
  try{

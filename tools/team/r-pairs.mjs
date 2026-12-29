@@ -1,0 +1,146 @@
+// Offline only. No live path, profile selection, score edits or inferred passes.
+import assert from 'node:assert/strict'
+import {execFileSync} from 'node:child_process'
+import {existsSync,globSync,mkdtempSync,readFileSync,rmSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {isDeepStrictEqual as same} from 'node:util'
+import {pathToFileURL} from 'node:url'
+import {createHash} from 'node:crypto'
+import {edition} from './r-edition.mjs'
+import {analyze} from './report.mjs'
+import {throughput} from './metrics.mjs'
+
+const flags=['integration','reconcile','waits']
+export function plan(prefix){
+  assert.match(prefix,/^\w[\w-]*$/)
+  return ['S','E','E','S'].map((arm,i)=>({name:prefix+'-'+(i+1),arm,order:i+1,
+    flags:arm==='S'?[...flags]:[...flags,'elastic']}))
+}
+
+export function hostVariants(option){
+  const variants=[[option]]
+  if(process.env.TEAM_R_MATRIX==='1')variants.push(...plan('Offline').slice(0,2).map(s=>s.flags))
+  return variants
+}
+
+export function eligibility(a){
+  const issues=[]
+  const {archive:b,capacity:c,isolation:i}=a
+  if(!a.finished||a.official?.valid!==true||a.official.blockers?.length!==0)issues.push('official')
+  if(a.inputs!==28||[a.invalid,a.gateErrors,a.missing,a.duplicates].some(x=>x!==0))issues.push('trace')
+  if(!(b?.sessions>0)||!Number.isSafeInteger(b.tokens)||b.tokens<=0||b.tokens!==a.tokens||
+    [b.unknown,b.seeded,b.unreadable,b.missingEnd,a.usageDelta].some(x=>x!==0))issues.push('usage')
+  if([i.externalPathCalls,i.unauditedPaths,i.primaryBusinessCalls,b?.paths?.outsideSucceeded,
+      b?.paths?.outsideUnknown,b?.paths?.unresolved].some(x=>x!==0))issues.push('isolation')
+  if(c.overLimit!==0||!(c.peakModels>0&&c.peakModels<=4&&c.peakChecks>=0&&c.peakChecks<=2))issues.push('capacity')
+  return issues
+}
+
+function schema(marks){
+  return marks.map(m=>[m.id,Object.keys(m.checks).sort()])
+}
+export function assess(rows,baseline,reference,builds){
+  const issues=[]
+  const expected=plan(rows[0]?.name.replace(/-\d+$/,'')??'empty')
+  if(rows.length!==4||reference.length!==8)issues.push('incomplete')
+  const pinned=Object.entries(baseline.source??{}).filter(([path])=>path.startsWith('tools/'))
+  const common=Object.keys(baseline).filter(k=>!['arm','order','elastic','build','commit','source'].includes(k))
+  for(const [i,row] of rows.entries()){
+    const step=expected[i],v=row.version
+    if(!step||row.name!==step.name||step.arm!==v.arm||v.order!==String(step.order)||
+       v.elastic!==(step.arm==='E')||!same(v.build,builds[step.arm])||
+       !v.commit||v.commit!==rows[0].version.commit||!v.source||!same(v.source,rows[0].version.source)||
+       pinned.some(([path,digest])=>v.source[path]!==digest)||common.some(k=>!same(v[k],baseline[k])))issues.push(row.name+' protocol')
+    if(!Number.isFinite(row.start)||i&&row.start<rows[i-1].start+3600000)issues.push(row.name+' overlap')
+    if(!Number.isSafeInteger(row.tokens)||row.tokens<=0)issues.push(row.name+' usage')
+    issues.push(...row.issues.map(reason=>row.name+' '+reason))
+    try{
+      assert.deepEqual(schema(row.marks),schema(reference))
+      assert.equal(row.marks.at(-1).at,3600)
+      throughput(row.marks,3600,row.tokens)
+    }catch{issues.push(row.name+' snapshots')}
+  }
+  if(issues.length)return {eligible:false,issues,pairs:[],regressionFree:null}
+  const pairs=[[0,1],[3,2]].map(([i,j])=>{
+    const a=rows[i],b=rows[j]
+    const losses=a.marks.flatMap(({id,checks},k)=>Object.keys(checks)
+      .filter(key=>checks[key]&&!b.marks[k].checks[key]).map(check=>({id,check})))
+    const stats=[a,b].map(r=>throughput(r.marks,3600,r.tokens))
+    return {control:a.name,candidate:b.name,losses,delta:stats[1].confirmed-stats[0].confirmed,
+      tokenCost:stats.map(s=>s.tokenCost)}
+  })
+  return {eligible:true,pairs,regressionFree:pairs.every(p=>!p.losses.length)}
+}
+
+const json=file=>JSON.parse(readFileSync(file,'utf8'))
+function profile(dir){
+  const paths=globSync('private/profiles/*/cordis.patch.yml',{cwd:dir})
+  if(paths.length!==1)throw Error('Expected a single isolated launch patch')
+  return readFileSync(join(dir,paths[0]),'utf8')
+}
+export function matchesProfile(original,actual,elastic){
+  return original.split('teamElastic: false').length===2 &&
+    actual===original.replace('teamElastic: false','teamElastic: '+elastic)
+}
+function replay(root,name){
+  const dir=join(root,'runs',name)
+  const version=json(join(dir,'version.json'))
+  const start=Date.parse(readFileSync(join(dir,'started'),'utf8'))
+  const {marks}=json(join(dir,'score.json'))
+  const a=analyze(dir)
+  const issues=eligibility(a)
+  if(!matchesProfile(profile(join(root,'runs','M11-R')),profile(dir),version.elastic))issues.push('profile')
+  const {wallByReason,blockedTaskMs,wallMs}=a.backlog
+  const summary={name,issues,valid:a.official.valid,blockers:a.official.blockers,
+    snapshots:a.business.curve.map(m=>m.confirmed),verified:a.product.verified,invalidated:a.product.invalidated,
+    archivedTokens:a.archive.tokens,unknown:a.archive.unknown,capacity:a.capacity,
+    parked:a.tasks.parked??0,wallByReason,blockedTaskMs,wallMs}
+  return {name,start,version,marks,tokens:a.archive.tokens,issues,summary}
+}
+
+function main(root,prefix,mode='check'){
+  if(!root||!prefix||!['check','review'].includes(mode))throw Error('V5_COPY PREFIX [check|review]')
+  const steps=plan(prefix)
+  const temp=mkdtempSync(join(tmpdir(),'r12-'))
+  try{
+    const env={...process.env,TMPDIR:temp,TEMP:temp,TMP:temp}
+    delete env.TEAM_LIVE
+    delete env.TEAM_PROFILE
+    const run=(file,...args)=>execFileSync(process.execPath,['tools/team/'+file+'.mjs',root,...args],{env})
+    const builds={}
+    if(mode==='review')run('r-baseline',join(temp,'baseline'))
+    for(const step of steps){
+      const {name,arm,flags}=step
+      if(mode==='check'){
+        run('r-trial',name,'check',...flags)
+        assert.ok(!existsSync(join(root,'runs',name)))
+      }
+      const build=edition('.',join(temp,name),flags)
+      if(builds[arm])assert.deepEqual(build,builds[arm])
+      builds[arm]=build
+      step.fingerprint=createHash('sha256').update(JSON.stringify(build)).digest('hex')
+    }
+    assert.notDeepEqual(builds.S.changes,builds.E.changes)
+    const history=['M11-R','RepeatR-1','RepeatR-2','RepeatR-3','TrialR-recovery','TrialR-elastic','TrialR-fresh','TrialR-all']
+    const historic=history.map(name=>replay(root,name))
+    const {version,marks}=historic[0]
+    assert.equal(marks.length,8)
+    for(const row of historic){
+      assert.deepEqual(schema(row.marks),schema(marks))
+      assert.deepEqual(row.version.evaluator,version.evaluator)
+      assert.ok(!row.issues.includes('profile'),'Unexpected launch patch for '+row.name)
+    }
+    const report={mode,steps,historical:historic.map(r=>r.summary),comparison:null}
+    if(mode==='review'){
+      // Existing verifier re-exports and compares every file, not just version.json.
+      run('r-acceptance',...steps.map(step=>step.name))
+      const rows=steps.map(step=>replay(root,step.name))
+      report.runs=rows.map(r=>r.summary)
+      report.comparison=assess(rows,version,marks,builds)
+      if(!report.comparison.eligible||!report.comparison.regressionFree)process.exitCode=1
+    }
+    console.log(JSON.stringify(report,null,2))
+  }finally{rmSync(temp,{recursive:true,force:true})}
+}
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)main(...process.argv.slice(2))

@@ -1,3 +1,4 @@
+import {hostVariants} from './r-pairs.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
@@ -245,11 +246,11 @@ test('R8 Standard cancels pending approval without granting it and closes a mult
 })
 
 `
-test('R8 experimental export with real workspace controls',t=>{
+for(const options of hostVariants('withdraw'))test('R8 experimental export with real workspace controls '+options.join('+'),t=>{
   const root=mkdtempSync(join(tmpdir(),'r8-host-'))
   t.after(()=>rmSync(root,{recursive:true,force:true}))
   const runtime=join(root,'runtime')
-  edition('.',runtime,['withdraw'])
+  edition('.',runtime,options)
   const file=join(runtime,'scripts/workspace-tasks.test.mjs')
   appendFileSync(file,'\n'+scenarios)
   let result

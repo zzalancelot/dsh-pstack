@@ -5,16 +5,19 @@ import {openSync,closeSync,mkdtempSync,writeFileSync,globSync,rmSync} from 'node
 import {join,resolve} from 'node:path'
 import {tmpdir} from 'node:os'
 import {edition} from './r-edition.mjs'
+import {plan} from './r-pairs.mjs'
 
+const matrix=process.argv.includes('--r12')
+const prefix=matrix?'r12-':'r8-'
 const start=performance.now()
-const out=mkdtempSync(join(resolve(process.argv.slice(2).find(s=>!s.startsWith('--'))??tmpdir()),'r8-'))
+const out=mkdtempSync(join(resolve(process.argv.slice(2).find(s=>!s.startsWith('--'))??tmpdir()),prefix))
 const root=process.cwd()
 const results=[]
 console.log('Offline logs',out)
 async function run(name,cmd,args,cwd=root,extra={}){
   // Keep fixtures outside any Git worktree. Otherwise git ls-files can see
   // the enclosing project's ignore rules instead of a fresh workspace.
-  const dir=mkdtempSync(join(tmpdir(),'r8-'+name+'-'))
+  const dir=mkdtempSync(join(tmpdir(),prefix+name+'-'))
   const log=openSync(join(out,name+'.log'),'wx',0o600)
   const at=performance.now()
   try{
@@ -40,7 +43,7 @@ async function repo(){
 async function host(){
   const runtime=join(out,'runtime')
   const at=performance.now()
-  const build=edition(root,runtime,['withdraw','elastic','waits'])
+  const build=edition(root,runtime,matrix?plan('Offline')[1].flags:['withdraw','elastic','waits'])
   writeFileSync(join(out,'edition.json'),JSON.stringify(build,null,2))
   results.push({name:'export',seconds:(performance.now()-at)/1000,code:0})
   await run('workspace',process.execPath,['--test','scripts/workspace-tasks.test.mjs'],runtime)
@@ -53,7 +56,7 @@ async function host(){
   }
 }
 const lanes=await Promise.allSettled([repo(),host(),run('team',process.execPath,
-  ['--test','--test-concurrency=2',...globSync('tools/team/*.test.mjs').sort()])])
+  ['--test','--test-concurrency=2',...globSync('tools/team/*.test.mjs').sort()],root,{TEAM_R_MATRIX:matrix?'1':'0'})])
 const wall=(performance.now()-start)/1000
 const serialEstimate=results.reduce((sum,x)=>sum+x.seconds,0)
 writeFileSync(join(out,'timing.json'),JSON.stringify({wall,serialEstimate,results},null,2))
