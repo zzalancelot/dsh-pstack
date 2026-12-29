@@ -1,5 +1,5 @@
 import {hostCases} from './r-host-tests.mjs'
-hostCases('r14',4,`
+hostCases('r14',5,`
 async function waitingUnit(t,team='lite'){
  const f=await fullFixture(t,{team})
  const source=await teamBatch(f,'source',[{id:'source',prompt:'create',outputFile:'a'}])
@@ -41,6 +41,25 @@ test('r14 external waiter consumes only newly verified replacement evidence',asy
  await f.plan(consumer,'b')
  await writeFile(join(f.cwd,'a'),'external')
  await assert.rejects(f.tasks.withWriteLease(f.agents.get(consumer.sessionId).session,f.cwd,{path:'b'},()=>assert.fail('stale write')),/Changed prerequisite|Stale upstream/)
+})
+test('r14 a manual second hop with new work never inherits downstream authority',async t=>{
+ const {f,source,first,retry,read}=await waitingUnit(t)
+ const job=await f.started(await f.tasks.get(f.root,retry.id))
+ f.stop(job)
+ await f.sync()
+ assert.equal((await read()).status,'failed')
+ await f.control(source.goalId,{action:'retry',taskId:retry.id,freshWorker:true,prompt:'different contract'},'user')
+ await f.sync()
+ const data=await savedR(f)
+ const last=data.tasks.find(t=>t.retryOf===retry.id)
+ assert.ok(last)
+ assert.equal(data.tasks.find(t=>t.id===first.id).retriedBy,retry.id)
+ assert.equal(data.tasks.find(t=>t.id===retry.id).retriedBy,last.id)
+ const waiter=await read()
+ assert.equal(waiter.inputs[0].taskId,retry.id)
+ assert.equal(waiter.inputs[0].digest,undefined)
+ assert.equal(waiter.sessionId,undefined)
+ assert.equal(waiter.status,'failed')
 })
 for(const action of ['withdraw','revise'])test('r14 replacement cannot outlive '+action,async t=>{
  const {f,source,retry,read}=await waitingUnit(t)
