@@ -42,4 +42,20 @@ export function installRuntime(dest,patch,stage){
   ['if (!tree || !latest) return guidance;',`if (!tree || !latest) return guidance;
       const gaps=overview(tree.data)?.unmatched??[]
       if(gaps.length)guidance+=" 待核对输入（含可能无需派单的问询）"+gaps.length+"，最近ID "+JSON.stringify(gaps.slice(-4))`])
+ if(stage>=14){
+   patch('workspace-full',
+     ['for(const goal of tree.data.goals)if(goal.integrations){','for(const goal of tree.data.goals)if(goal.teamId&&goal.parallel){'],
+     ['record(goal,"integration-retry",{from:t.id,to:next.id})','record(goal,goal.integrations?.some(q=>q.jobs.includes(t.parallelId))?"integration-retry":"delivery-retry",{from:t.id,to:next.id})'])
+   patch('r-integration',
+     ['for(const q of queues(goal)){',`const recovery=[...queues(goal)]
+  const covered=new Set(recovery.flatMap(q=>q.jobs))
+  for(const t of group){
+    if(!t.parallelId||covered.has(t.parallelId)||!t.outputFile||t.parentReadOnly||
+       t.delivery!=="complete"||t.holdSlot||t.afterCheckpoint||t.checkpoint||t.paused||
+       t.revision!==goal.revision||t.continueFrom||t.pool?.reads?.length||
+       group.some(p=>p.afterCheckpoint===t.id||p!==t&&p.outputFile===t.outputFile))continue
+    recovery.push({file:t.outputFile,jobs:[t.parallelId]})
+  }
+  for(const q of recovery){`])
+ }
 }
