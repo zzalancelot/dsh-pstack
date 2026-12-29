@@ -31,6 +31,9 @@ export function closeout(data){
      if(t.status==='completed'&&(!file||g.status==='verified'))continue
      rows.push({goal:g.id,revision:g.revision,task:t.id,file:t.outputFile,entry:file,
        state:t.paused?t.resumeTicket?'conditional':'paused':t.status==='completed'?'review':t.status,
+       next:t.paused&&!t.resumeTicket&&t.plannedDependencies?.length&&t.plannedDependencies.every(id=>data.tasks.some(p=>
+         p.id===id&&p.goalId===g.id&&p.revision===g.revision&&p.status==='completed'&&p.report?.verdict==='PASS'&&
+         !p.pendingWrite&&!p.retriedBy))?'resume only when authorized':undefined,
        waiting:t.resumeTicket?.deps??t.blockers})
    }
  }

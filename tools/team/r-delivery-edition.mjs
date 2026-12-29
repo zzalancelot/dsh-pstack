@@ -61,6 +61,13 @@ export function delivery(dest,patch,stage){
  patch('r-ledger',['export function overview(data){',"import {closeout} from './r-close.mjs'\nexport function overview(data){"],['return {unmatched,recovery:', 'return {closeout:closeout(data),unmatched,recovery:'])
  patch('workspace-full',
    ['import {contract,checkContract}',"import {arm,ready,closeout} from './r-close.mjs'\nimport {contract,checkContract}"],
+   ['if (phase === "summary") return original?.includes("Host events in epoch ms") ?',`if(phase==="summary"&&trees.get(agent.session.id)?.data.team?.enabled){
+        const data=trees.get(agent.session.id).data
+        const pending=closeout(data)
+        const unmatched=overview(data)?.unmatched??[]
+        if(pending.length||unmatched.length)return guidance+" 逐个核对未派输入、暂停和缺交，未独立验证不得报完成。数据 "+JSON.stringify({unmatched:unmatched.length,pending:pending.length,items:pending.filter(x=>x.entry||x.state==="paused").slice(-10)})
+      }
+      if (phase === "summary") return original?.includes("Host events in epoch ms") ?`],
    ['const gaps=overview(tree.data)?.unmatched??[]',`const openItems=closeout(tree.data)
       if(openItems.length)guidance+=" 收口前逐项检查缺交、暂停与入口接线，核对撤销后的测试。临时让位可对未启动的集成等待者 pause 加 revision 和 resumeWhenReady=true，明确暂停须等用户恢复。当前未结 "+openItems.length+" 项（数据）"+JSON.stringify(openItems.filter(x=>x.entry||x.state==="paused"||x.state==="failed").slice(-10))
       const gaps=overview(tree.data)?.unmatched??[]`],

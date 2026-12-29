@@ -10,10 +10,11 @@ import {edition} from './r-edition.mjs'
 import {boundaries,replayIntake} from './r-history.mjs'
 import {comparePool} from './r-elastic-replay.mjs'
 
-const [root,out]=process.argv.slice(2)
+const [root,out,stage='r21']=process.argv.slice(2)
+assert.ok(['r21','r29'].includes(stage))
 if(!out||process.env.TEAM_LIVE||process.env.TEAM_PROFILE)throw Error('Expected offline archive and fresh output')
 const save=(name,object)=>writeFileSync(join(out,name+'.json'),JSON.stringify(object,null,2),{flag:'wx',mode:0o600})
-const report=JSON.parse(execFileSync(process.execPath,['tools/team/r-pairs.mjs',root,'R21Dry','check','r21'],
+const report=JSON.parse(execFileSync(process.execPath,['tools/team/r-pairs.mjs',root,stage.toUpperCase()+'Dry','check',stage],
   {timeout:90000,encoding:'utf8'}))
 save('preflight',report)
 const {historical,steps,admission}=report
@@ -42,12 +43,18 @@ try{
    assert.equal(createHash('sha256').update(JSON.stringify(build)).digest('hex'),fingerprint)
    intake[arm]=await replayIntake(await import(pathToFileURL(join(runtime,'lib/r-intake.mjs'))),records)
  }
+ if(stage==='r29'){
+   const {deliveryReplay}=await import('./r29-replay.mjs')
+   const s=await deliveryReplay(root,join(dir,'S'))
+   assert.deepEqual(s,await deliveryReplay(root,join(dir,'E')))
+   save('delivery',s)
+ }
  assert.deepEqual(intake.S,intake.E)
  const {queued,review}=intake.S.simulatedRestart
  assert.equal(queued+review,cases.length)
  assert.ok(review>0)
 }finally{rmSync(dir,{recursive:true,force:true})}
-const simulatedPools=await comparePool('r21')
+const simulatedPools=await comparePool(stage)
 for(const {fixed,elastic} of Object.values(simulatedPools)){
  assert.ok(elastic.peakWriters<=3&&elastic.peakChecks<=2&&elastic.retained>=fixed.retained)
 }
