@@ -21,4 +21,38 @@ export function delivery(dest,patch,stage){
  patch('workspace-brief',
    ['const data = {\n    conversation: conversation(goal),','const data = {\n    projectExports:goal.contract,conversation: conversation(goal),'],
    ['const info = {\n    acceptanceLevel:', 'const info = {\n    projectExports:goal.contract,acceptanceLevel:'])
+ if(stage<26)return
+ patch('worker-tools',
+   ['{ suite: { type: "string", enum: [...suiteNames','{ componentFile:{...text,description:"Only for a prerequisite worker: node on a focused .test.mjs before dependent wiring. Full node required at acceptance."},suite: { type: "string", enum: [...suiteNames'],
+   ['action: "check", packagePath:', 'action: "check", componentFile:args.componentFile, packagePath:'])
+ patch('worker-checks',
+   ['const suite = args.suite;',`const suite = args.suite, file=args.componentFile
+    if(file!==undefined&&(suite!=="node"||args.script!==undefined||args.reuse!==undefined||
+       typeof file!=="string"||file.length>256||!/^(?:[a-zA-Z0-9_-]+\\/)*[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\\.test\\.[cm]?js$/.test(file)||file.split("/").includes("node_modules")))
+       throw Error("Use a relative component .test.mjs with node only")`],
+   ['t.checks ??= [];',`if(file!==undefined){
+        if(!lookup(tree,t.goalId)?.teamId||t.role!=="worker"||!t.outputFile||t.mandatorySuites?.length||
+          !tree.data.tasks.some(x=>x.goalId===t.goalId&&x.revision===t.revision&&!x.retriedBy&&x.status!=="cancelled"&&x.plannedDependencies?.includes(t.id)))
+          throw Error("Only a prerequisite worker may use component evidence")
+        attempt.componentFile=file
+      }
+      t.checks ??= [];`],
+   ['!listing && args.reuse','!listing && !last.at(-1)?.componentFile && args.reuse'],
+   ['suite, args.script, ctx.get("sandbox"));','suite, args.script, ctx.get("sandbox"), file);'],
+   ['result = { ...record, id: attempt.id };','result = { ...record, ...file?{componentFile:file}:{}, id: attempt.id };'])
+ patch('workspace-brief',['projectExports:goal.contract,acceptanceLevel:',`componentCheck:task.outputFile&&current(tree,goal).some(t=>t.plannedDependencies?.includes(task.id))?
+    "If full node needs a downstream job, run pstack_check with suite node and componentFile pointing to a focused .test.mjs. Report scope and deferred wiring. Final review must run full node.":undefined,
+    projectExports:goal.contract,acceptanceLevel:`])
+ patch('workspace-goals',['bindReview(acceptance,composition);',`bindReview(acceptance,composition);
+    if(deliverables.some(t=>t.checks?.some(c=>c.componentFile))){
+      acceptance.mandatorySuites=[...new Set([...(acceptance.mandatorySuites??[]),"node"])]
+      acceptance.criteria.push("Run full node against current requirements including wiring and withdrawn behavior. Component evidence alone is insufficient.")
+    }`],
+    ['if(review.composition){retry.composition=', 'if(review.mandatorySuites)retry.mandatorySuites=review.mandatorySuites; if(review.composition){retry.composition='])
+ patch('workspace-full',
+    ['if(t.composition){next.composition=', 'if(t.mandatorySuites)next.mandatorySuites=t.mandatorySuites; if(t.composition){next.composition='],
+    ['if (task.mandatorySuites?.some((name) => !latest.has(name)))',`if (current(tree,goal).some(t=>t.checks?.some(c=>c.componentFile))&&(!latest.has("node")||latest.get("node").componentFile))throw Error("Run full node after component checks")
+              if (task.mandatorySuites?.some((name) => !latest.has(name)))`])
+ patch('worker-assignment',['task.mandatorySuites = task.reportsOnly ? [] : await requiredSuites(tree.cwd);',
+   'task.mandatorySuites = [...new Set([...(task.mandatorySuites??[]),...task.reportsOnly ? [] : await requiredSuites(tree.cwd)])];'])
 }
