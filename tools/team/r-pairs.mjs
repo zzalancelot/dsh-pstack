@@ -30,9 +30,12 @@ export function eligibility(a){
   const issues=[]
   const {archive:b,capacity:c,isolation:i}=a
   if(!a.finished||a.official?.valid!==true||a.official.blockers?.length!==0)issues.push('official')
-  if(a.inputs!==28||[a.invalid,a.gateErrors,a.missing,a.duplicates].some(x=>x!==0))issues.push('trace')
+  const {evidence, metering}=a
+  if(a.inputs!==28||[a.invalid,a.gateErrors,a.missing,a.duplicates,
+    evidence?.unmatchedReceipts,evidence?.unverifiedDispatches,evidence?.ambiguous].some(x=>x!==0))issues.push('trace')
   if(!(b?.sessions>0)||!Number.isSafeInteger(b.tokens)||b.tokens<=0||b.tokens!==a.tokens||
-    [b.unknown,b.seeded,b.unreadable,b.missingEnd,a.usageDelta].some(x=>x!==0))issues.push('usage')
+    metering?.tokens!==a.tokens||!(metering.samples>0)||
+    [b.unknown,b.seeded,b.unreadable,b.missingEnd,a.usageDelta,metering.invalid,metering.mismatch].some(x=>x!==0))issues.push('usage')
   if([i.externalPathCalls,i.unauditedPaths,i.primaryBusinessCalls,b?.paths?.outsideSucceeded,
       b?.paths?.outsideUnknown,b?.paths?.unresolved].some(x=>x!==0))issues.push('isolation')
   if(c.overLimit!==0||!(c.peakModels>0&&c.peakModels<=4&&c.peakChecks>=0&&c.peakChecks<=2))issues.push('capacity')
@@ -91,12 +94,18 @@ export function matchesProfile(original,actual,elastic){
   return original.split('teamElastic: false').length===2 &&
     actual===original.replace('teamElastic: false','teamElastic: '+elastic)
 }
-function replay(root,name){
+function replay(root,name,evaluator,checkFiles=false){
   const dir=join(root,'runs',name)
   const version=json(join(dir,'version.json'))
   const start=Date.parse(readFileSync(join(dir,'started'),'utf8'))
-  const {marks}=json(join(dir,'score.json'))
-  const gates=readFileSync(join(dir,'trace.jsonl'),'utf8').trim().split('\n').map(JSON.parse).filter(e=>e.type==='gate')
+  const original=json(join(dir,'score.json'))
+  const {marks}=original
+  const trace=evaluator.load(dir)
+  const reviewFile=join(dir,'review.json')
+  const review=existsSync(reviewFile)?json(reviewFile):{}
+  const recomputed=checkFiles?evaluator.score(dir):evaluator.evaluate(trace,marks,review)
+  assert.ok(same(JSON.parse(JSON.stringify(recomputed)),original),'Score or review mismatch '+name)
+  const gates=trace.filter(e=>e.type==='gate')
   assert.equal(gates.length,marks.length)
   for(const [k,m] of marks.entries()){
     const g=gates[k]
@@ -110,13 +119,15 @@ function replay(root,name){
   const summary={name,issues,valid:a.official.valid,blockers:a.official.blockers,
     snapshots:a.business.curve.map(m=>m.confirmed),verified:a.product.verified,invalidated:a.product.invalidated,
     archivedTokens:a.archive.tokens,unknown:a.archive.unknown,capacity:a.capacity,
+    reviewPresent:existsSync(reviewFile),evidence:a.evidence,metering:a.metering,usageGaps:a.archive.gaps,
+    isolation:a.isolation,paths:a.archive.paths,
     inputs:a.inputs,receipts:a.accepted,withoutReceipt:a.missing,duplicates:a.duplicates,
     states:a.goals,retractedChecks:a.business.invalidated,usageDelta:a.usageDelta,
     parked:a.tasks.parked??0,wallByReason,blockedTaskMs,wallMs}
   return {name,start,version,marks,tokens:a.archive.tokens,issues,summary}
 }
 
-function main(root,prefix,mode='check',stage='r12'){
+async function main(root,prefix,mode='check',stage='r12'){
   if(!root||!prefix||!['check','review'].includes(mode))throw Error('V5_COPY PREFIX [check|review] [r12|r18]')
   const steps=plan(prefix,stage)
   const temp=mkdtempSync(join(tmpdir(),'r12-'))
@@ -140,7 +151,9 @@ function main(root,prefix,mode='check',stage='r12'){
     }
     assert.notDeepEqual(builds.S.changes,builds.E.changes)
     const history=['M11-R','RepeatR-1','RepeatR-2','RepeatR-3','TrialR-recovery','TrialR-elastic','TrialR-fresh','TrialR-all']
-    const historic=history.map(name=>replay(root,name))
+    // The baseline checks above pin the evaluator before loading it.
+    const evaluator=await import(pathToFileURL(join(root,'control/score.mjs')))
+    const historic=history.map(name=>replay(root,name,evaluator))
     const {version,marks}=historic[0]
     assert.equal(marks.length,8)
     for(const row of historic){
@@ -153,7 +166,7 @@ function main(root,prefix,mode='check',stage='r12'){
     if(mode==='review'){
       // Existing verifier re-exports and compares every file, not just version.json.
       run('r-acceptance',...steps.map(step=>step.name))
-      const rows=steps.map(step=>replay(root,step.name))
+      const rows=steps.map(step=>replay(root,step.name,evaluator,true))
       report.runs=rows.map(r=>r.summary)
       report.comparison=assess(rows,version,marks,builds)
       if(!report.comparison.eligible||!report.comparison.regressionFree)process.exitCode=1
@@ -161,4 +174,4 @@ function main(root,prefix,mode='check',stage='r12'){
     console.log(JSON.stringify(report,null,2))
   }finally{rmSync(temp,{recursive:true,force:true})}
 }
-if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)main(...process.argv.slice(2))
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)await main(...process.argv.slice(2))

@@ -1,3 +1,4 @@
+import {auditTool,usageGaps} from './r-evidence.mjs'
 import {globSync,readFileSync} from 'node:fs'
 import {join,relative,resolve,sep,isAbsolute} from 'node:path'
 import {zstdDecompressSync} from 'node:zlib'
@@ -30,14 +31,30 @@ export function archivedPaths(cwd,events) {
 }
 
 // Independent reconciliation. Never use observer counts to fill missing usage.
-export function ledger(home,start,end) {
-  const result={paths:archivedPaths('',[]),attemptTokens:0,tokens:0,sessions:0,unknown:0,seeded:0,unreadable:0,missingEnd:0,messages:0}
+export function ledger(home,start,end,audit) {
+  const result={gaps:{messages:0,attempts:0,aborted:0},paths:archivedPaths('',[]),attemptTokens:0,tokens:0,sessions:0,unknown:0,seeded:0,unreadable:0,missingEnd:0,messages:0}
   for(const path of globSync(join(home,'sessions','*','*','session.v4.jsonl.zstd'))) {
     try {
       const [header,...events]=zstdDecompressSync(readFileSync(path),{maxOutputLength:256*1024*1024})
         .toString().trim().split('\n').map(JSON.parse)
       if(header.isSeeded){result.seeded++;continue}
       const window=events.filter(e=>e.time>=start&&e.time<end)
+      const gaps=usageGaps(window)
+      for(const k of Object.keys(gaps))result.gaps[k]+=gaps[k]
+      if(audit){
+        const pending=new Map()
+        for(const {type,data,seq} of window){
+          if(type==='tool/call'){
+            const key=header.id+'#'+seq
+            audit.tools.set(key,{name:data.name,scope:auditTool(data,header.cwd)})
+            if(data.name==='pstack_task_control'&&data.callId)pending.set(data.callId,key)
+          }else if(type==='tool/result'){
+            const id=data.message?.toolCallId
+            if(pending.has(id)&&data.message.isError===false)audit.controls.add(pending.get(id))
+            pending.delete(id)
+          }
+        }
+      }
       result.sessions++
       const paths=archivedPaths(header.cwd,window)
       for(const k of Object.keys(paths))result.paths[k]+=paths[k]
@@ -47,7 +64,7 @@ export function ledger(home,start,end) {
       }
       const requests=window.filter(e=>e.type==='assistant/message' || e.type==='assistant/attempt')
       result.messages+=requests.length
-      result.unknown+=requests.filter(e=>!usageOfEvent(e)).length
+      result.unknown+=gaps.messages+gaps.attempts
       if(window.findLast(e=>e.type==='turn/start'||e.type==='turn/end')?.type==='turn/start')result.missingEnd++
       for(const b of foldSessionUsage(window).byRoute.values())result.tokens+=totalsOfBuckets(b).totalTokens
     } catch { result.unreadable++ }

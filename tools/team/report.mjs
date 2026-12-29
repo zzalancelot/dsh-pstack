@@ -1,3 +1,4 @@
+import {auditInputs,reconcileUsage} from './r-evidence.mjs'
 // Diagnostics independent of the benchmark score. No review flags are set here.
 import {readFileSync,existsSync,readdirSync} from 'node:fs'
 import {throughput,flow} from './metrics.mjs'
@@ -38,17 +39,24 @@ export function analyze(path){
   const inside=e=>e.at>=origin&&e.at<origin+3600000
   const trace=lines('trace.jsonl'),events=lines('private/events').filter(inside)
   const inputs=lines('private/inputs'),primary=events.filter(e=>e.primary)
-  const first=inputs[0]?.id
-  const receipts=events.filter(e=>e.kind==='receipt')
+  const final=existsSync(file('score.json'))?json('score.json'):null
+  const audit={tools:new Map(),controls:new Set()}
+  const archive=final?ledger(file('private'),origin,origin+3600000,audit):null
+  const {rows:intake,...evidence}=auditInputs(events,trace,audit.controls)
+  const metering=reconcileUsage(events,trace)
+  const unscoped=events.filter(e=>e.kind==='tool'&&e.outside===undefined)
+  const scopes=count(unscoped,e=>{
+    const record=audit.tools.get(e.session+'#'+e.seq)
+    return record&&record.name===e.name?record.scope:'unknown'
+  })
   const saved=events.filter(e=>e.kind==='saved')
   const tasks=[...new Map(saved.map(e=>[e.task,e])).values()]
   const starts=[...new Map(saved.filter(e=>e.start).map(e=>[e.task,e])).values()]
-  const rows=trace.filter(e=>e.type==='human').map(e=>{
+  const rows=intake.map(e=>{
     const id=e.id, received=inputs.find(x=>x.id===id)?.received
-    const input=primary.find(x=>x.kind==='input'&&(x.rpcId??first)===id)?.at
-    const rpc=receipts.filter(x=>(x.rpcId??first)===id)
-    const goal=rpc[0]?.goal
-    const receipt=rpc[0]?.at
+    const input=e.input
+    const goal=e.dispatch?.goal
+    const receipt=e.dispatch?.at
     const started=goal && starts.filter(x=>x.goal===goal).sort((a,b)=>a.start-b.start)[0]?.start
     const artifact=goal && saved.find(x=>x.goal===goal&&x.output)?.output?.at
     const verified=goal && saved.find(x=>x.goal===goal&&x.state==='verified')?.at
@@ -56,12 +64,12 @@ export function analyze(path){
     return {id,goal,received,input,receipt,started,artifact,verified,
       pushedWhileRunning:[...inflight.values()].some(x=>x.status==='running'),
       queueMs:diff(received,input),receiptMs:diff(received,receipt),startMs:diff(receipt,started),
-      duplicates:Math.max(0,rpc.length-1)}
+      duplicates:e.duplicates,outcome:e.kind,control:e.control===true,visible:e.visible===true}
   })
   const turns=[],work=events.filter(e=>e.kind==='work')
   let open
   for(const e of primary){
-    if(e.kind==='input')open={at:e.at,user:inputs.some(i=>i.id===(e.rpcId??first))}
+    if(e.kind==='input')open={at:e.at,user:intake.some(i=>i.input===e.at&&i.session===e.session)}
     if(e.kind==='end'&&open){turns.push({...open,ms:e.at-open.at});open=undefined}
   }
   const switches=[]
@@ -83,13 +91,11 @@ export function analyze(path){
   const store=existsSync(file(dir))?readdirSync(file(dir)).find(n=>n.endsWith('.json')):null
   const data=store?json(dir+store):{}
   const approvals=(data.goals??[]).flatMap(g=>g.approvals).filter(x=>x.kind==='upgrade'&&inside(x))
-  const final=existsSync(file('score.json'))?json('score.json'):null
   const tokens=trace.findLast(e=>e.type==='usage')?.tokens??null
   const goals=[...new Map(saved.map(x=>[x.goal,x])).values()]
   const verified=goals.filter(g=>g.state==='verified'&&references.some(t=>t.goal===g.goal&&t.checks?.some(([,passed])=>passed===true)))
-  const archive=final?ledger(file('private'),origin,origin+3600000):null
   const complete=archive && archive.sessions>0 && !archive.seeded && !archive.unreadable && !archive.missingEnd &&
-    !archive.unknown && archive.tokens===tokens && final?.valid===true
+    !archive.unknown && !metering.invalid && !metering.mismatch && metering.tokens===tokens && archive.tokens===tokens && final?.valid===true
   const capacity=events.filter(e=>e.kind==='capacity')
   const reused=starts.filter(t=>t.session && t.member && starts.some(x=>x.member===t.member && x.session===t.session && x.start<t.start))
   const questionCards=(data.goals??[]).flatMap(g=>g.approvals).filter(a=>a.kind==='question'&&inside(a))
@@ -97,9 +103,10 @@ export function analyze(path){
     intervention:{upgrades:events.filter(e=>e.kind==='upgrade').length,questions:questionCards.length,
       answered:questionCards.filter(a=>a.actor==='user'&&a.status==='answered'&&a.resolvedAt<origin+3600000).length},
     business:final?throughput(final.marks,3600,complete?tokens:null):null,
-    response:final?.timing, archive, usageDelta:archive?archive.tokens-tokens:null,
+    response:final?.timing, archive,evidence,metering,usageDelta:archive&&Number.isSafeInteger(tokens)?archive.tokens-tokens:null,
     isolation:{denied:events.filter(e=>e.kind==='scopeDenied').length,externalPathCalls:events.filter(e=>e.kind==='tool'&&e.outside===true).length,
-      unauditedPaths:events.filter(e=>e.kind==='tool'&&e.outside===undefined).length,
+      withoutExplicitPath:unscoped.length,scopes,
+      unauditedPaths:(scopes.unknown??0)+(scopes.implicit??0),
       primaryBusinessCalls:primary.filter(e=>e.kind==='tool'&&['write','edit','bash','pstack_check'].includes(e.name)).length},
     workspaces:{private:new Set(tasks.map(t=>t.space).filter(Boolean)).size,
       integrations:tasks.filter(t=>t.integrated).length,resumes:tasks.filter(t=>t.resumed).length,
@@ -121,7 +128,7 @@ export function analyze(path){
     modes:count(starts.filter(x=>['worker','repair'].includes(x.role)),x=>x.mode),
     primaryUserMs:turns.filter(t=>t.user).map(t=>t.ms),primaryNotificationsMs:turns.filter(t=>!t.user).map(t=>t.ms),
     workerPass:references.length,verifiedWithChecks:verified.length,tokens,
-    tokensPerVerifiedGoal:verified.length&&tokens?Math.round(tokens/verified.length):null,
+    tokensPerVerifiedGoal:complete&&verified.length&&tokens?Math.round(tokens/verified.length):null,
     unknownUsage:events.filter(e=>e.kind==='assistant'&&!Number.isSafeInteger(e.tokens)).length,
     invalid:trace.filter(e=>e.type==='invalid').length,rows}
 }

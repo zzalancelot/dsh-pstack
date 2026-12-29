@@ -42,12 +42,15 @@ test('R12 rejects incomplete and incomparable blocks before computing effects',(
  assert.throws(()=>plan('../path'))
 })
 test('R12 official, audit, capacity and metering failures each independently veto a run',()=>{
- const good={finished:true,official:{valid:true,blockers:[]},inputs:28,missing:0,duplicates:0,
+ const good={finished:true,evidence:{unmatchedReceipts:0,unverifiedDispatches:0,ambiguous:0},
+  metering:{samples:1,tokens:90,mismatch:0,invalid:0},official:{valid:true,blockers:[]},inputs:28,missing:0,duplicates:0,
   invalid:0,gateErrors:0,usageDelta:0,tokens:90,capacity:{overLimit:0,peakModels:4,peakChecks:2},
   archive:{tokens:90,sessions:1,unknown:0,seeded:0,unreadable:0,missingEnd:0,paths:{outsideSucceeded:0,outsideUnknown:0,unresolved:0}},
   isolation:{externalPathCalls:0,primaryBusinessCalls:0,unauditedPaths:0}}
  assert.deepEqual(eligibility(good),[])
  for(const [section,change] of [
+  ['evidence',{ambiguous:1}],['evidence',{unmatchedReceipts:1}],['evidence',{unverifiedDispatches:1}],
+  ['metering',{mismatch:1}],['metering',{tokens:89}],['metering',{invalid:1}],['',{missing:1}],
   ['official',{valid:false}],['official',{blockers:['manual']}],['archive',{unknown:1}],
   ['archive',{sessions:0}],['archive',{tokens:89}],['archive',{paths:{unresolved:1}}],
   ['isolation',{unauditedPaths:1}],['capacity',{overLimit:1}],['capacity',{peakChecks:3}],
