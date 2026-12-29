@@ -2,7 +2,7 @@
 import {usageOfEvent} from '../../lib/usage-fold.mjs'
 import {isAbsolute,relative,resolve,sep} from 'node:path'
 
-export function auditInputs(events,trace,controls=new Set()){
+export function auditInputs(events,trace,controls=new Set(),queries=new Set()){
  const rows=trace.filter(e=>e.type==='human').map(({id})=>({id,duplicates:0}))
  const byId=new Map(rows.map(row=>[row.id,row]))
  const decisions=trace.filter(e=>e.type==='decision'&&e.actor==='Primary'&&e.verified===true)
@@ -31,21 +31,25 @@ export function auditInputs(events,trace,controls=new Set()){
    const key=e.session+'#'+e.seq
    if(e.kind==='assistant'&&e.text?.trim()&&decisions.some(d=>d.ref===active.id&&
      d.evidence===key&&d.text===e.text.slice(0,2500)))active.visible=true
+   if(e.kind==='tool'&&e.name==='pstack_task_status'&&queries.has(key))active.query=true
    if(e.kind==='tool'&&e.name==='pstack_task_control'&&controls.has(key))active.control=true
    if(e.kind==='end'){
      active.truncated=e.reason==='max-tokens'
      active=undefined
    }
  }
+ const actions={query:0,control:0,business:0,other:0}
  const counts={dispatch:0,decision:0,control:0,truncated:0,unresolved:0}
  let unverifiedDispatches=0,ambiguous=0
  for(const row of rows){
    row.kind=row.dispatch?'dispatch':row.truncated?'truncated':row.visible?'decision':row.control?'control':'unresolved'
    counts[row.kind]++
+   row.action=row.dispatch&&row.decision?'business':row.control?'control':row.query?'query':'other'
+   actions[row.action]++
    if(row.observed!==1)ambiguous++
    if(row.dispatch&&!row.decision)unverifiedDispatches++
  }
- return {counts,rows,unmatchedReceipts,unverifiedDispatches,ambiguous}
+ return {counts,actions,rows,unmatchedReceipts,unverifiedDispatches,ambiguous}
 }
 
 export function usageGaps(events){

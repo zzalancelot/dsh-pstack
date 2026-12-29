@@ -40,9 +40,9 @@ export function analyze(path){
   const trace=lines('trace.jsonl'),events=lines('private/events').filter(inside)
   const inputs=lines('private/inputs'),primary=events.filter(e=>e.primary)
   const final=existsSync(file('score.json'))?json('score.json'):null
-  const audit={tools:new Map(),controls:new Set()}
+  const audit={tools:new Map(),controls:new Set(),queries:new Set()}
   const archive=final?ledger(file('private'),origin,origin+3600000,audit):null
-  const {rows:intake,...evidence}=auditInputs(events,trace,audit.controls)
+  const {rows:intake,...evidence}=auditInputs(events,trace,audit.controls,audit.queries)
   const metering=reconcileUsage(events,trace)
   const unscoped=events.filter(e=>e.kind==='tool'&&e.outside===undefined)
   const scopes=count(unscoped,e=>{
@@ -64,7 +64,7 @@ export function analyze(path){
     return {id,goal,received,input,receipt,started,artifact,verified,
       pushedWhileRunning:[...inflight.values()].some(x=>x.status==='running'),
       queueMs:diff(received,input),receiptMs:diff(received,receipt),startMs:diff(receipt,started),
-      duplicates:e.duplicates,outcome:e.kind,control:e.control===true,visible:e.visible===true}
+      duplicates:e.duplicates,outcome:e.kind,action:e.action,control:e.control===true,visible:e.visible===true}
   })
   const turns=[],work=events.filter(e=>e.kind==='work')
   let open

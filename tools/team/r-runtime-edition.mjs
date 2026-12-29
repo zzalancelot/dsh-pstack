@@ -108,4 +108,10 @@ export function installRuntime(dest,patch,stage,elastic){
      ['let recoveredQueue = wasEnabled !== data.team?.enabled;', 'let recoveredQueue = repairedDelivery || wasEnabled !== data.team?.enabled;'],
      ['!data.delivery?.inputs.some(x=>x.id===g.requestId&&x.links.length)','!(data.delivery&&inputIndex(data.delivery.inputs).get(g.requestId)?.links.length)'])
  }
+ if(stage>=19){
+   patch('workspace-checks',['commandHash: digest(body),',`commandHash: digest(body),
+      confinement:{callId:exec.callId,backend:process.platform==="darwin"?"seatbelt":"bwrap",
+        policyHash:digest(sandbox),trialReads:!!reads,loopback,exitCode:value.exitCode,
+        completed:!value.aborted&&!value.timedOut},`])
+ }
 }

@@ -1,3 +1,4 @@
+import {receipts,archiveScope} from './r-admission.mjs'
 import {auditTool,usageGaps} from './r-evidence.mjs'
 import {globSync,readFileSync} from 'node:fs'
 import {join,relative,resolve,sep,isAbsolute} from 'node:path'
@@ -32,7 +33,7 @@ export function archivedPaths(cwd,events) {
 
 // Independent reconciliation. Never use observer counts to fill missing usage.
 export function ledger(home,start,end,audit) {
-  const result={gaps:{messages:0,attempts:0,aborted:0},paths:archivedPaths('',[]),attemptTokens:0,tokens:0,sessions:0,unknown:0,seeded:0,unreadable:0,missingEnd:0,messages:0}
+  const result={scope:{},gaps:{messages:0,attempts:0,aborted:0},paths:archivedPaths('',[]),attemptTokens:0,tokens:0,sessions:0,unknown:0,seeded:0,unreadable:0,missingEnd:0,messages:0}
   for(const path of globSync(join(home,'sessions','*','*','session.v4.jsonl.zstd'))) {
     try {
       const [header,...events]=zstdDecompressSync(readFileSync(path),{maxOutputLength:256*1024*1024})
@@ -42,17 +43,15 @@ export function ledger(home,start,end,audit) {
       const gaps=usageGaps(window)
       for(const k of Object.keys(gaps))result.gaps[k]+=gaps[k]
       if(audit){
-        const pending=new Map()
+        const matched=receipts(header.id,window)
+        for(const key of matched.controls)audit.controls.add(key)
+        for(const key of matched.queries)audit.queries.add(key)
         for(const {type,data,seq} of window){
-          if(type==='tool/call'){
-            const key=header.id+'#'+seq
-            audit.tools.set(key,{name:data.name,scope:auditTool(data,header.cwd)})
-            if(data.name==='pstack_task_control'&&data.callId)pending.set(data.callId,key)
-          }else if(type==='tool/result'){
-            const id=data.message?.toolCallId
-            if(pending.has(id)&&data.message.isError===false)audit.controls.add(pending.get(id))
-            pending.delete(id)
-          }
+          if(type!=='tool/call')continue
+          const scope=archiveScope(resolve(home,'../project'),header.cwd,data)
+          result.scope[scope]=(result.scope[scope]??0)+1
+          const key=header.id+'#'+seq
+          audit.tools.set(key,{name:data.name,scope:auditTool(data,header.cwd)})
         }
       }
       result.sessions++

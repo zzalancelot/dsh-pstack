@@ -7,14 +7,16 @@ import {join} from 'node:path'
 import {isDeepStrictEqual as same} from 'node:util'
 import {pathToFileURL} from 'node:url'
 import {createHash} from 'node:crypto'
+import {admission} from './r-admission.mjs'
+import {probe} from './r-probe.mjs'
 import {edition} from './r-edition.mjs'
 import {analyze} from './report.mjs'
 import {throughput} from './metrics.mjs'
 
 const flags=['integration','reconcile','waits']
 export function plan(prefix,stage='r12'){
-  if(!['r12','r18'].includes(stage))throw Error('Expected r12 or r18')
-  const selected=stage==='r18'?[stage]:flags
+  if(!['r12','r18','r19'].includes(stage))throw Error('Unknown offline stage')
+  const selected=stage==='r12'?flags:[stage]
   assert.match(prefix,/^\w[\w-]*$/)
   return ['S','E','E','S'].map((arm,i)=>({name:prefix+'-'+(i+1),arm,order:i+1,
     flags:arm==='S'?[...selected]:[...selected,'elastic']}))
@@ -120,7 +122,8 @@ function replay(root,name,evaluator,checkFiles=false){
     snapshots:a.business.curve.map(m=>m.confirmed),verified:a.product.verified,invalidated:a.product.invalidated,
     archivedTokens:a.archive.tokens,unknown:a.archive.unknown,capacity:a.capacity,
     reviewPresent:existsSync(reviewFile),evidence:a.evidence,metering:a.metering,usageGaps:a.archive.gaps,
-    isolation:a.isolation,paths:a.archive.paths,
+    isolation:a.isolation,paths:a.archive.paths,scope:a.archive.scope,
+    usageStatus:a.archive.unknown||issues.includes('usage')?'unknown':'reconciled',
     inputs:a.inputs,receipts:a.accepted,withoutReceipt:a.missing,duplicates:a.duplicates,
     states:a.goals,retractedChecks:a.business.invalidated,usageDelta:a.usageDelta,
     parked:a.tasks.parked??0,wallByReason,blockedTaskMs,wallMs}
@@ -128,7 +131,7 @@ function replay(root,name,evaluator,checkFiles=false){
 }
 
 async function main(root,prefix,mode='check',stage='r12'){
-  if(!root||!prefix||!['check','review'].includes(mode))throw Error('V5_COPY PREFIX [check|review] [r12|r18]')
+  if(!root||!prefix||!['check','admit','review'].includes(mode))throw Error('V5_COPY PREFIX [check|admit|review] [stage]')
   const steps=plan(prefix,stage)
   const temp=mkdtempSync(join(tmpdir(),'r12-'))
   try{
@@ -136,15 +139,18 @@ async function main(root,prefix,mode='check',stage='r12'){
     delete env.TEAM_LIVE
     delete env.TEAM_PROFILE
     const run=(file,...args)=>execFileSync(process.execPath,['tools/team/'+file+'.mjs',root,...args],{env})
-    const builds={}
+    const builds={},probes=[]
+    const strict=Number(stage.slice(1))>=19
+    if(mode==='admit'&&!strict)throw Error('Admission requires R19 or later')
     if(mode==='review')run('r-baseline',join(temp,'baseline'))
     for(const step of steps){
       const {name,arm,flags}=step
-      if(mode==='check'){
+      if(mode!=='review'){
         run('r-trial',name,'check',...flags)
         assert.ok(!existsSync(join(root,'runs',name)))
       }
       const build=edition('.',join(temp,name),flags)
+      if(strict&&!builds[arm])probes.push(await probe(join(temp,name),arm))
       if(builds[arm])assert.deepEqual(build,builds[arm])
       builds[arm]=build
       step.fingerprint=createHash('sha256').update(JSON.stringify(build)).digest('hex')
@@ -170,6 +176,11 @@ async function main(root,prefix,mode='check',stage='r12'){
       report.runs=rows.map(r=>r.summary)
       report.comparison=assess(rows,version,marks,builds)
       if(!report.comparison.eligible||!report.comparison.regressionFree)process.exitCode=1
+    }
+    if(strict){
+      report.admission=admission(report.runs??report.historical,probes)
+      if(probes.some(p=>!p.passed))process.exitCode=1
+      if(!process.exitCode&&mode!=='check'&&!report.admission.ready)process.exitCode=2
     }
     console.log(JSON.stringify(report,null,2))
   }finally{rmSync(temp,{recursive:true,force:true})}
