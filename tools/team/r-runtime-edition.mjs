@@ -50,7 +50,10 @@ export function installRuntime(dest,patch,stage,elastic){
    patch('workspace-full',
      ['for(const goal of tree.data.goals)if(goal.integrations){','for(const goal of tree.data.goals)if(goal.teamId&&goal.parallel){'],
      ['record(goal,"integration-retry",{from:t.id,to:next.id})','record(goal,goal.integrations?.some(q=>q.jobs.includes(t.parallelId))?"integration-retry":"delivery-retry",{from:t.id,to:next.id})'])
+   include('r-upstream')
    patch('r-integration',
+     ['export async function replaceMissing(', "import {rebindWaiters} from './r-upstream.mjs'\nexport async function replaceMissing("],
+     ['t.retriedBy=next.id','t.retriedBy=next.id;rebindWaiters(tree.data,goal,t,next)'],
      ['for(const q of queues(goal)){',`const recovery=[...queues(goal)]
   const covered=new Set(recovery.flatMap(q=>q.jobs))
   for(const t of group){
