@@ -10,7 +10,7 @@ import assert from 'node:assert/strict'
 
 const [root,name,mode,...flags]=process.argv.slice(2)
 if(!root||!/^\w[\w-]*$/.test(name??'')||!['check','live'].includes(mode)||!flags.length)throw Error('V5_COPY NAME check|live OPTION ...')
-if(mode!=='check'&&flags.some(f=>/^r(19|2[01])$/.test(f)))throw Error('Offline only. Independent admission and authorization required.')
+if(mode!=='check'&&flags.some(f=>/^r(19|2[015-9])$/.test(f)))throw Error('Offline only. Independent admission and authorization required.')
 process.umask(0o077)
 const run=resolve(root,'runs',name)
 if(existsSync(run))throw Error('Fresh run required')
