@@ -13,7 +13,7 @@ export function sequence(spec,authorization,rows,now=Date.now()){
    if(!admission(spec,authorization,row.start).ready||row.start+3600000>authorization.until||
      !Number.isSafeInteger(row.reviewed)||row.reviewed<row.start+3600000||row.reviewed>now||
      (i&&rows[i-1].reviewed>=row.start))return stop('authorization or review order')
-   if(row.name!==step.name||row.build!==step.build||row.environment!==spec.environment||
+   if(row.profile!==rows[0].profile||row.name!==step.name||row.build!==step.build||row.environment!==spec.environment||
       row.commit!==spec.commit||row.arm!==step.arm||row.order!==String(step.order))return stop('protocol')
    if(!Number.isSafeInteger(row.cost.tokens)||row.cost.tokens<=0)return stop('cost')
    spent+=row.cost.tokens
@@ -35,4 +35,13 @@ export function sequence(spec,authorization,rows,now=Date.now()){
  if(rows.length===4)return {status:'complete',pairs,spent,next:null}
  if(!admission(spec,authorization,now).ready||authorization.until<now+3600000||spent>=authorization.totalTokens)return stop('not admitted')
  return {status:'pending',pairs,spent,next:spec.steps[rows.length].name}
+}
+
+export function decision(series){
+ const base={merge:false,official:false}
+ if(series.status!=='complete'||series.pairs.length!==2)return {...base,
+   recommendation:series.reason&&series.reason!=='not admitted'?'hold':'await-evidence'}
+ const gains=series.pairs.every(p=>p.losses.length===0&&p.delta>0)
+ const efficient=series.pairs.every(p=>p.unitTokens.every(n=>Number.isFinite(n)&&n>0)&&p.unitTokens[1]<=p.unitTokens[0])
+ return {...base,recommendation:gains&&efficient?'human-integration-review':'keep-experimental'}
 }

@@ -1,11 +1,11 @@
 import {existsSync} from 'node:fs'
 import {join} from 'node:path'
-import {sequence} from './r-abba.mjs'
+import {sequence,decision} from './r-abba.mjs'
 import {readFileSync,writeFileSync} from 'node:fs'
 import {prepare,inspect,qualify} from './r-round.mjs'
 import {authenticated} from './r-proof.mjs'
 import {admission} from './r-gate.mjs'
-import {digest} from './r-business.mjs'
+import {digest,hex} from './r-business.mjs'
 process.umask(0o077)
 const [mode,root,name,out,config]=process.argv.slice(2)
 if(!['prepare','packet','first','series'].includes(mode)||!out)throw Error('prepare|packet|first|series V5_COPY PREFIX_OR_RUN NEW_OUTPUT [PUBLIC_REVIEW_CONFIG]')
@@ -17,7 +17,8 @@ if(mode==='packet'){
 }else{
  const state=await prepare(root,name,c.items,mode==='prepare')
  const {spec,clean,probes}=state
- const authorization=authenticated(c.keys,'operator',digest(spec),c.authorization)
+ const trusted=['operator','host','review','provider'].every(k=>hex(c.keys?.[k]))
+ const authorization=trusted?authenticated(c.keys,'operator',digest(spec),c.authorization):undefined
  if(mode==='prepare'){
    const gate=admission(spec,authorization)
    if(!clean)gate.blockers.push('dirty build')
@@ -40,7 +41,7 @@ if(mode==='packet'){
      status=sequence(spec,authorization,rows)
      if(status.status==='stop')break
    }
-   report={...status,rows:rows.map(({marks,...r})=>r),launched:false}
+   report={...status,decision:decision(status),rows:rows.map(({marks,...r})=>r),launched:false}
    if(status.status!=='complete')process.exitCode=2
  }
 }

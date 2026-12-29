@@ -19,7 +19,7 @@ export function business(items,observations,results){
      o.duplicates===0&&r?.requirement===requirement&&r.kind===kind&&r.matches===true&&
      hex(r.effect)&&action?.success===true&&r.receipt===action.receipt&&hex(r.receipt)&&
      (kind==='business'?o.dispatch===action.call&&o.decision&&action.goal===r.goal&&!!r.goal&&action.tasks?.length>0:
-       !o.dispatch&&o.visible&&hex(o.reply)&&r.reply===o.reply&&
+       (kind==='control'||!o.dispatch)&&o.visible&&hex(o.reply)&&r.reply===o.reply&&
        (kind==='control'?r.target===action.target&&!!r.target&&r.changed===true:r.answered===true))
    return {id,kind,passed:matched===true}
  })

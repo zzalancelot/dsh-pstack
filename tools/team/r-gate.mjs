@@ -14,7 +14,7 @@ export function admission(spec,proof={},now=Date.now()){
    !unique(spec.steps.map(s=>s.name))||spec.steps[0].build===spec.steps[1].build||
    digest(spec)!==digest(proposal(spec.steps[0].name.slice(0,-2),spec.commit,
      {S:spec.steps[0].build,E:spec.steps[1].build},spec.environment,spec.items)))blockers.push('plan')
- if(proof.plan!==digest(spec)||!Number.isSafeInteger(proof.until)||proof.until<=now||
+ if(now+3600000>proof.until||proof.plan!==digest(spec)||!Number.isSafeInteger(proof.until)||proof.until<=now||
    !Number.isSafeInteger(proof.from)||proof.from>now)blockers.push('authorization')
  for(const k of ['notification','consent','meter','files','descendants','manual','probeA','probeB','safetyStop'])
    if(!hex(proof[k]))blockers.push(k)
