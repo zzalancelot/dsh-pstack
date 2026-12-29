@@ -55,4 +55,35 @@ export function delivery(dest,patch,stage){
               if (task.mandatorySuites?.some((name) => !latest.has(name)))`])
  patch('worker-assignment',['task.mandatorySuites = task.reportsOnly ? [] : await requiredSuites(tree.cwd);',
    'task.mandatorySuites = [...new Set([...(task.mandatorySuites??[]),...task.reportsOnly ? [] : await requiredSuites(tree.cwd)])];'])
+ if(stage<27)return
+ include('r-close')
+ patch('workspace-tasks',['afterTaskId: { ...string,', 'resumeWhenReady:{type:"boolean",description:"Only for temporary pause of an unstarted integration waiting for local dependencies. Include revision. Never for a human hold."},afterTaskId: { ...string,'])
+ patch('r-ledger',['export function overview(data){',"import {closeout} from './r-close.mjs'\nexport function overview(data){"],['return {unmatched,recovery:', 'return {closeout:closeout(data),unmatched,recovery:'])
+ patch('workspace-full',
+   ['import {contract,checkContract}',"import {arm,ready,closeout} from './r-close.mjs'\nimport {contract,checkContract}"],
+   ['const gaps=overview(tree.data)?.unmatched??[]',`const openItems=closeout(tree.data)
+      if(openItems.length)guidance+=" 收口前逐项检查缺交、暂停与入口接线，核对撤销后的测试。临时让位可对未启动的集成等待者 pause 加 revision 和 resumeWhenReady=true，明确暂停须等用户恢复。当前未结 "+openItems.length+" 项（数据）"+JSON.stringify(openItems.filter(x=>x.entry||x.state==="paused"||x.state==="failed").slice(-10))
+      const gaps=overview(tree.data)?.unmatched??[]`],
+   ['!t.retriedBy && unpausedWork(t) && revisions.get', '!t.retriedBy && (unpausedWork(t)||t.resumeTicket&&t.paused) && revisions.get'],
+   ['await stopTasks(tree, tasks, { pause: true });','await stopTasks(tree, tasks.filter(t=>!t.paused), { pause: true });await save(tree);'],
+   ['if (!tasks.length) return { paused: [] };',`for(const t of tree.data.tasks)if(t.resumeTicket&&(!targets||targets.get(t.goalId)===t.revision))delete t.resumeTicket
+        if (!tasks.length){await save(tree);return { paused: [] }}`],
+   ['} else if (args.action === "pause" && unfinished(t) && !t.paused) {',`} else if(args.action==="pause"&&t.paused&&t.resumeTicket&&!args.resumeWhenReady){
+          delete t.resumeTicket
+        } else if (args.action === "pause" && unfinished(t) && !t.paused) {
+          const ticket=args.resumeWhenReady===undefined?undefined:arm(goal,t,actor,args)`],
+   ['await stopTasks(tree, [t], { pause: true });','await stopTasks(tree, [t], { pause: true }); if(ticket)t.resumeTicket=ticket;'],
+   ['delete t.paused;', 'delete t.resumeTicket;delete t.paused;'],
+   ['await advanceGoals(tree,peerTasks(tree),',`for(const g of tree.data.goals)if(g.teamId&&g.teamId===tree.data.team?.id){
+        const group=current(tree,g)
+        for(const t of group)if(ready(g,t,group)&&!writing(t)){
+          delete t.paused
+          delete t.resumeTicket
+          record(g,"resume-after-dependencies",{taskId:t.id})
+        }
+      }
+      await advanceGoals(tree,peerTasks(tree),`],
+   ['Paused jobs never restart automatically even after blockers clear.', 'Only explicit conditional pauses restart when all pinned prerequisites pass. Other paused jobs require resume.'])
+ patch('workspace-goals',['import {compose,bindReview}',"import {routing} from './r-close.mjs'\nimport {compose,bindReview}"],
+   ['bindReview(acceptance,composition);','acceptance.criteria.push(...routing(goal,deliverables));bindReview(acceptance,composition);'])
 }
