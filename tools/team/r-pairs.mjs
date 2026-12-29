@@ -15,7 +15,7 @@ import {throughput} from './metrics.mjs'
 
 const flags=['integration','reconcile','waits']
 export function plan(prefix,stage='r12'){
-  if(!['r12','r18','r19'].includes(stage))throw Error('Unknown offline stage')
+  if(!['r12','r18','r19','r20'].includes(stage))throw Error('Unknown offline stage')
   const selected=stage==='r12'?flags:[stage]
   assert.match(prefix,/^\w[\w-]*$/)
   return ['S','E','E','S'].map((arm,i)=>({name:prefix+'-'+(i+1),arm,order:i+1,

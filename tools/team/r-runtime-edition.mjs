@@ -114,4 +114,27 @@ export function installRuntime(dest,patch,stage,elastic){
         policyHash:digest(sandbox),trialReads:!!reads,loopback,exitCode:value.exitCode,
         completed:!value.aborted&&!value.timedOut},`])
  }
+ if(stage>=20){
+   include('r-intake')
+   patch('r-ledger',["const prefix=session.id+'/resume-intake/'",`const second=session.id+'/resume-intake-2/'
+ if(source.rpcId.startsWith(second))return source.rpcId.slice(second.length)
+ const prefix=session.id+'/resume-intake/'`],
+     ['return {unmatched,unresolved:',`return {unmatched,recovery:inputs.filter(x=>x.recovery).map(x=>[x.id,x.recovery.state,x.recovery.attempt]),unresolved:`])
+   patch('workspace-full',
+     ["import {identity,observe as observeInput","import {createRecovery,guard as guardRecovery,unpack} from './r-intake.mjs'\nimport {identity,observe as observeInput"],
+     ['function observeIntake(session, event) {',`const recoverIntake=createRecovery({trees,locked,stateOf,save,visible,controller,signal,warn})
+  function observeIntake(session, event) {
+    const managed=trees.get(session.id)?.data.team?.enabled
+    if(managed&&event.type==="turn/end")void recoverIntake(session)`],
+     ['if (event.type === "turn/end" && event.data?.reason?.kind === "max-tokens"','if (!managed && event.type === "turn/end" && event.data?.reason?.kind === "max-tokens"'],
+     ['return { preview: isPreview','return { recoverIntake, preview: isPreview'],
+     ['if (phase === "summary") return original?',`if(typeof user?.source?.rpcId==="string"&&unpack(agent.session,user.source.rpcId).attempt)
+      guidance+=" 前一轮截断。只处理该条未决输入，先核对最新变更、撤销和已有派单。不得重新授权或重复执行，冲突时请求确认。"
+    if (phase === "summary") return original?`],
+     ['goal.requestId = rpcId;', 'guardRecovery(tree,raw);goal.requestId = rpcId;'],
+     ['const tree = await open(id);\n      if (args.action === "stop-all") {',`const tree = await open(id);
+      if(actor==="parent")guardRecovery(tree,tree.session.snapshotEvents().findLast(requestBoundary))
+      if (args.action === "stop-all") {`])
+   patch('workspace-tasks',['trees.set(id, tree);','trees.set(id, tree);if(data.team?.enabled)void full.recoverIntake(session,true);'])
+ }
 }

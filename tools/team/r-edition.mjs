@@ -10,7 +10,7 @@ import {pathToFileURL} from 'node:url'
 import {createHash} from 'node:crypto'
 
 export function edition(repo,dest,flags=[]){
- const stages=flags.filter(k=>/^r1[3-9]$/.test(k))
+ const stages=flags.filter(k=>/^r(1[3-9]|20)$/.test(k))
  if(stages.length>1)throw Error('Select one R stage')
  const stage=Number(stages[0]?.slice(1))
  if(stage)flags=[...new Set([...flags,'integration','reconcile','waits'])]
