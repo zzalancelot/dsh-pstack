@@ -86,4 +86,18 @@ export function delivery(dest,patch,stage){
    ['Paused jobs never restart automatically even after blockers clear.', 'Only explicit conditional pauses restart when all pinned prerequisites pass. Other paused jobs require resume.'])
  patch('workspace-goals',['import {compose,bindReview}',"import {routing} from './r-close.mjs'\nimport {compose,bindReview}"],
    ['bindReview(acceptance,composition);','acceptance.criteria.push(...routing(goal,deliverables));bindReview(acceptance,composition);'])
+ if(stage<28)return
+ include('r-tools')
+ patch('session-runtime',
+   ['const fileWriter =', "import {argumentIssue,dispatchIssue} from './r-tools.mjs'\nconst fileWriter ="],
+   ['const reason = workspaceTasks.full.denial(exec, ownerOf(exec.agent.session) ?? void 0);',`const reason = workspaceTasks.full.denial(exec, ownerOf(exec.agent.session) ?? void 0)
+        ?? (workspaceTasks.assignment?.(exec.agent.session)?.goalId?argumentIssue(exec.name,exec.arguments,cwdOf(exec.agent)):undefined);`],
+   ['const service = workspaceTasks;\n      const dispatch =',`const service = workspaceTasks;
+      if(owner&&fileWriter(exec.name)&&service?.assignment?.(owner)?.goalId){
+        const reason=dispatchIssue(tools,exec)
+        if(reason)return {isError:true,error:{message:reason,info:{code:"PSTACK_UNAVAILABLE"}},content:[{type:"text",text:reason}]}
+      }
+      const dispatch =`])
+ patch('workspace-brief',['componentCheck:task.outputFile',`toolPolicy:"Use one simple relative glob at a time. No braces, brackets, groups, hidden files, parent paths or shell fallback. Correct a rejected pattern once. On missing write tool or unconfirmed write stop and report BLOCKED. Never repeat an uncertain write.",
+    componentCheck:task.outputFile`])
 }
