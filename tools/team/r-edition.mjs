@@ -1,3 +1,4 @@
+import {installRuntime} from './r-runtime-edition.mjs'
 import {installReconciliation} from './r-reconcile-edition.mjs'
 import {installIntegration} from './r-integration-edition.mjs'
 import {installWithdrawal} from './r-withdraw-edition.mjs'
@@ -9,7 +10,11 @@ import {pathToFileURL} from 'node:url'
 import {createHash} from 'node:crypto'
 
 export function edition(repo,dest,flags=[]){
- if(flags.some(k=>!['recovery','elastic','waits','fresh','withdraw','integration','reconcile'].includes(k)))throw Error('Unknown R option')
+ const stages=flags.filter(k=>/^r1[3]$/.test(k))
+ if(stages.length>1)throw Error('Select one R stage')
+ const stage=Number(stages[0]?.slice(1))
+ if(stage)flags=[...new Set([...flags,'integration','reconcile','waits'])]
+ if(flags.some(k=>!stages.includes(k)&&!['recovery','elastic','waits','fresh','withdraw','integration','reconcile'].includes(k)))throw Error('Unknown R option')
  const withdrawal=flags.includes('reconcile')||flags.includes('withdraw')||flags.includes('integration')
  const build=exportBuild(repo,'R',dest)
  const changes={}
@@ -108,6 +113,7 @@ function recordDeliveries(data) {
  if(withdrawal)installWithdrawal(dest,patch)
  if(flags.includes('integration'))installIntegration(dest,patch)
  if(flags.includes('reconcile'))installReconciliation(dest,patch)
+ if(stage)installRuntime(dest,patch,stage)
  return {...build,flags,changes}
 }
 if(import.meta.url===pathToFileURL(process.argv[1]).href)console.log(edition('.',resolve(process.argv[2]),process.argv.slice(3)))
