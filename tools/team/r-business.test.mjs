@@ -104,3 +104,20 @@ test('offline archive through independent review and mutation replay',t=>{
  p.start++
  assert.equal(evaluate().cost.tokens,null)
 })
+import {sequence} from './r-abba.mjs'
+const rounds=()=>spec.steps.map((step,i)=>({...step,commit:spec.commit,environment:spec.environment,order:String(i+1),
+ scope:digest(i),eligible:true,handled:28,issues:[],original:{valid:true,blockers:[]},start:i*4000000+1,reviewed:i*4000000+3700000,
+ cost:{tokens:7000},confirmed:step.arm==='S'?12:13,marks:Array.from({length:8},(_,j)=>({id:'g'+j,at:(j+1)*450,due:(j+1)*450,
+ checks:Object.fromEntries(Array.from({length:16},(_,k)=>[k,k<(step.arm==='S'?12:13)]))}))}))
+test('reuse first qualifying A, stop on gaps, review overlap, loss, invalidity and cost overrun',()=>{
+ const run=rows=>sequence(spec,consent,rows,20000000)
+ assert.equal(run(rounds().slice(0,1)).next,'New-2')
+ assert.equal(run(rounds()).status,'complete')
+ for(const change of [{name:'RepeatR-1'},{arm:'S'},{start:3700000},{cost:{tokens:100001}},{eligible:false},{original:{valid:false}},{scope:digest(0)}]){
+   const rows=rounds();Object.assign(rows[1],change);assert.equal(run(rows).status,'stop')
+ }
+ for(const i of [1,2]){
+   const rows=rounds();rows[i].marks[0].checks[0]=false
+   assert.equal(run(rows).reason,'regression')
+ }
+})

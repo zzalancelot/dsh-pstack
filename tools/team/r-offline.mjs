@@ -1,3 +1,6 @@
+import {existsSync} from 'node:fs'
+import {join} from 'node:path'
+import {sequence} from './r-abba.mjs'
 import {readFileSync,writeFileSync} from 'node:fs'
 import {prepare,inspect,qualify} from './r-round.mjs'
 import {authenticated} from './r-proof.mjs'
@@ -5,7 +8,7 @@ import {admission} from './r-gate.mjs'
 import {digest} from './r-business.mjs'
 process.umask(0o077)
 const [mode,root,name,out,config]=process.argv.slice(2)
-if(!['prepare','packet','first'].includes(mode)||!out)throw Error('prepare|packet|first V5_COPY PREFIX_OR_RUN NEW_OUTPUT [PUBLIC_REVIEW_CONFIG]')
+if(!['prepare','packet','first','series'].includes(mode)||!out)throw Error('prepare|packet|first|series V5_COPY PREFIX_OR_RUN NEW_OUTPUT [PUBLIC_REVIEW_CONFIG]')
 const c=config?JSON.parse(readFileSync(config,'utf8')):{}
 let report
 if(mode==='packet'){
@@ -22,12 +25,24 @@ if(mode==='packet'){
    report={...state,scope:digest(spec),blockers:gate.blockers,ready:!gate.blockers.length,launched:false}
    if(!report.ready)process.exitCode=2
  }else{
-   const p=await inspect(root,spec.steps[0].name)
-   const gate=admission(spec,authorization,p.start)
-   const result=qualify(spec,p,c.keys,c.reviews?.[p.name])
-   report={...result,admission:gate,eligible:clean&&gate.ready&&result.eligible&&p.start+3600000<=authorization.until&&result.cost.tokens<=authorization.totalTokens}
-   if(!report.eligible)process.exitCode=2
+   const rows=[]
+   let status=sequence(spec,authorization,rows)
+   const steps=mode==='first'?spec.steps.slice(0,1):spec.steps
+   for(const step of steps){
+     const dir=join(root,'runs',step.name)
+     if(!existsSync(dir))continue
+     if(!clean||step.order!==rows.length+1||!existsSync(join(dir,'finished'))){
+       status={status:'stop',reason:'dirty, incomplete or out of order',next:null};break
+     }
+     const packet=await inspect(root,step.name)
+     const {name,start,build,environment,commit,arm,order,marks}=packet
+     rows.push({...qualify(spec,packet,c.keys,c.reviews?.[name]),name,start,build,environment,commit,arm,order,marks})
+     status=sequence(spec,authorization,rows)
+     if(status.status==='stop')break
+   }
+   report={...status,rows:rows.map(({marks,...r})=>r),launched:false}
+   if(status.status!=='complete')process.exitCode=2
  }
 }
 writeFileSync(out,JSON.stringify(report,null,2)+'\n',{flag:'wx',mode:0o600})
-console.log({mode,ready:report.ready,eligible:report.eligible,blockers:report.blockers,scope:report.scope})
+console.log({mode,status:report.status,reason:report.reason,ready:report.ready,blockers:report.blockers,scope:report.scope})

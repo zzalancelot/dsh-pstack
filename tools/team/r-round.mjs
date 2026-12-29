@@ -81,6 +81,7 @@ export async function inspect(root,name){
  }
  assert.equal(marks[7].at,3600)
  assert.equal(Object.keys(marks[7].checks).length,16)
+ for(const [i,m] of marks.entries())m.due=gates[i].due
  const a=analyze(dir)
  const packet=collect(dir,start,trace,lines('private/events'))
  return {...packet,snapshots:tree(file('snapshots')),name,start,version:digest(v),commit:v.commit,environment:digest({common:common(v),source:v.source}),
