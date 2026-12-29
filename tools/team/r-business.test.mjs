@@ -50,3 +50,57 @@ test('aborted usage stays unknown without provider evidence, every process needs
  assert.equal(evidence(packet,{...bill,requests:bill.requests.slice(0,1)},host).tokens,null)
  assert.equal(evidence(packet,bill,{...host,calls:[{...host.calls[0],processTree:null}]}).isolated,false)
 })
+import {review} from './r-review.mjs'
+import {collect} from './r-proof.mjs'
+import {mkdtempSync,mkdirSync,writeFileSync,rmSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {zstdCompressSync} from 'node:zlib'
+test('offline archive through independent review and mutation replay',t=>{
+ const root=mkdtempSync(join(tmpdir(),'r-proof-'))
+ t.after(()=>rmSync(root,{recursive:true,force:true}))
+ const dir=join(root,'private/sessions/a/b')
+ mkdirSync(dir,{recursive:true})
+ const archive=[{id:'s'}],events=[],trace=[],items=[]
+ let seq=0
+ for(let i=0;i<28;i++){
+   const id='h'+i,kind=['business','query','control'][i%3],callId='c'+i
+   const name=['pstack_task_parallel','pstack_task_status','pstack_task_control'][i%3]
+   items.push({id,kind,input:digest(id),requirement:digest([id])})
+   trace.push({type:'human',id,text:id})
+   const event=(kind,fields={})=>events.push({session:'s',at:100+seq,seq:seq++,primary:true,kind,...fields})
+   event('input',{rpcId:id})
+   archive.push({time:100+seq,seq,type:'tool/call',data:{callId,name,arguments:JSON.stringify({goalId:id})}})
+   event('tool',{name})
+   archive.push({time:100+seq,seq:seq++,type:'tool/result',data:{message:{isError:false,toolCallId:callId}}})
+   const d={type:'decision',ref:id,actor:'Primary',verified:true}
+   if(kind==='business'){
+     trace.push({...d,evidence:'s#'+callId,text:id+' t'})
+     event('receipt',{goal:id,tasks:['t'],callId,rpcId:id})
+   }else{
+     trace.push({...d,evidence:'s#'+seq,text:id})
+     event('assistant',{text:id})
+   }
+   event('end')
+ }
+ archive.push({type:'assistant/attempt',data:{turn:1},time:700,seq})
+ writeFileSync(join(dir,'session.v4.jsonl.zstd'),zstdCompressSync(Buffer.from(archive.map(x=>JSON.stringify(x)).join('\n'))))
+ const p={...collect(root,0,trace,events),start:0},keys={},bundle={}
+ function attest(role,body){
+   const k=generateKeyPairSync('ed25519'),publicKey=k.publicKey.export({format:'der',type:'spki'}).toString('base64')
+   keys[role]=digest(publicKey)
+   bundle[role]={publicKey,body,signature:sign(null,Buffer.from(JSON.stringify([protocol,role,digest(p),body])),k.privateKey).toString('base64')}
+ }
+ const results=p.rows.map(({id,reply,actions:[a]},i)=>({...a,id,reply,requirement:items[i].requirement,answered:true,changed:true,matches:true,effect:digest(id)}))
+ attest('review',{results,at:3600001,report:digest(7),primary:true,trace:true,intent:true,isolation:true,safety:true,snapshots:true})
+ attest('host',{complete:true,calls:p.calls.map(c=>({...host.calls[0],...c})),unauthorizedWrites:0,resumedCancelled:0,duplicateDispatch:0,overLimit:0})
+ const evaluate=()=>review({items},p,keys,bundle)
+ assert.ok(evaluate().businessPassed)
+ assert.ok(evaluate().cost.blocked)
+ attest('provider',{...bill,requests:[{key:p.usage[0].key,tokens:9,request:digest(3)}]})
+ assert.equal(evaluate().cost.tokens,9)
+ results[1].answered=false
+ assert.ok(!evaluate().businessPassed)
+ p.start++
+ assert.equal(evaluate().cost.tokens,null)
+})
