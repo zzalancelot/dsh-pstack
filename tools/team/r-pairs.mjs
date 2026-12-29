@@ -15,7 +15,7 @@ import {throughput} from './metrics.mjs'
 
 const flags=['integration','reconcile','waits']
 export function plan(prefix,stage='r12'){
-  if(!['r12','r18','r19','r20'].includes(stage))throw Error('Unknown offline stage')
+  if(!['r12','r18','r19','r20','r21'].includes(stage))throw Error('Unknown offline stage')
   const selected=stage==='r12'?flags:[stage]
   assert.match(prefix,/^\w[\w-]*$/)
   return ['S','E','E','S'].map((arm,i)=>({name:prefix+'-'+(i+1),arm,order:i+1,
@@ -24,7 +24,7 @@ export function plan(prefix,stage='r12'){
 
 export function hostVariants(option){
   const variants=[[option]]
-  if(process.env.TEAM_R_MATRIX==='1')variants.push(...plan('Offline',process.env.TEAM_R_STAGE==='r18'?'r18':'r12').slice(0,2).map(s=>s.flags))
+  if(process.env.TEAM_R_MATRIX==='1')variants.push(...plan('Offline',process.env.TEAM_R_STAGE||'r12').slice(0,2).map(s=>s.flags))
   return variants
 }
 

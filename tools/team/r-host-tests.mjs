@@ -12,7 +12,9 @@ export function hostCases(stage,count,source){
    const dir=mkdtempSync(join(tmpdir(),stage+'-'))
    t.after(()=>rmSync(dir,{recursive:true,force:true}))
    const cwd=join(dir,'runtime')
-   edition('.',cwd,[process.env.TEAM_R_STAGE||stage,...elastic?['elastic']:[]])
+   const selected=process.env.TEAM_R_STAGE
+   const target=Number(selected?.slice(1))>=Number(stage.slice(1))?selected:stage
+   edition('.',cwd,[target,...elastic?['elastic']:[]])
    const file=join(cwd,'scripts/workspace-tasks.test.mjs')
    appendFileSync(file,'\nconst savedR=async f=>JSON.parse(await readFile(join(f.cwd,".pstack/workspace-tasks/root.json")))\n'+source)
    try{

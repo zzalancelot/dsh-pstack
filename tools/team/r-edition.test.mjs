@@ -82,7 +82,8 @@ for(const flags of [[],['waits'],['fresh'],['waits','fresh','elastic','recovery'
    }
  })
 }
-for(const variant of [['recovery','waits','elastic','fresh'],...process.env.TEAM_R_STAGE==='r18'?[['r18'],['r18','elastic']]:[]])
+const stage=process.env.TEAM_R_STAGE
+for(const variant of [['recovery','waits','elastic','fresh'],...stage?[[stage],[stage,'elastic']]:[]])
 test('R Git and Node business smoke with revocation '+variant.join('+'),t=>scenario(t,variant,`
 test('R fixture verifies shipped behavior and revokes changed output',async t=>{
  const {execFileSync}=await import('node:child_process')
