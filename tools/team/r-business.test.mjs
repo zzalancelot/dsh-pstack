@@ -19,3 +19,14 @@ test('versioned coverage needs intent, unique ordered receipts, visible answer a
  }
  obs.pop();assert.equal(run().passed,false)
 })
+import {admission,proposal} from './r-gate.mjs'
+const spec=proposal('New','a'.repeat(40),{S:digest('A'),E:digest('B')},digest(1),fixture().items)
+const consent={plan:digest(spec),from:1,until:99999999,totalTokens:100000,
+ ...Object.fromEntries('notification consent meter files descendants manual probeA probeB safetyStop hardLimiter'.split(' ').map(k=>[k,digest(k)]))}
+test('preflight has no archive dependency and demands fresh authorization and hard limit',()=>{
+ assert.ok(admission(spec,consent,2).ready)
+ for(const change of [{until:2},{totalTokens:0},{plan:digest('old')},{files:null},{hardLimiter:null}])
+   assert.equal(admission(spec,{...consent,...change},2).ready,false)
+ assert.equal(admission({...spec,seconds:1},consent,2).ready,false)
+ assert.equal(admission(spec).ready,false)
+})
