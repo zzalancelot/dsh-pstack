@@ -30,3 +30,23 @@ test('preflight has no archive dependency and demands fresh authorization and ha
  assert.equal(admission({...spec,seconds:1},consent,2).ready,false)
  assert.equal(admission(spec).ready,false)
 })
+import {authenticated,evidence} from './r-proof.mjs'
+import {generateKeyPairSync,sign} from 'node:crypto'
+test('detached reviewer proof cannot cross role, scope or content',()=>{
+ const key=generateKeyPairSync('ed25519'),publicKey=key.publicKey.export({format:'der',type:'spki'}).toString('base64')
+ const keys={review:digest(publicKey)},body={yes:true}
+ const envelope={publicKey,body,signature:sign(null,Buffer.from(JSON.stringify([protocol,'review','run',body])),key.privateKey).toString('base64')}
+ assert.deepEqual(authenticated(keys,'review','run',envelope),body)
+ assert.equal(authenticated(keys,'review','other',envelope),undefined)
+ assert.equal(authenticated(keys,'host','run',envelope),undefined)
+ body.yes=false;assert.equal(authenticated(keys,'review','run',envelope),undefined)
+})
+const packet={usage:[{key:'x',tokens:7},{key:'y',tokens:null}],calls:[{key:'z',receipt:digest(0),call:'z'}]}
+const bill={closed:true,statement:digest(1),total:9,requests:[{key:'x',tokens:7,request:digest(2)},{key:'y',tokens:2,request:digest(3)}]}
+const host={complete:true,calls:[{...packet.calls[0],fileTrace:digest(4),processTree:digest(5),policy:digest(6),authorized:true,pathsConfined:true,descendantsConfined:true}]}
+test('aborted usage stays unknown without provider evidence, every process needs proof',()=>{
+ assert.equal(evidence(packet).tokens,null)
+ assert.deepEqual(evidence(packet,bill,host),{tokens:9,unknown:1,isolated:true})
+ assert.equal(evidence(packet,{...bill,requests:bill.requests.slice(0,1)},host).tokens,null)
+ assert.equal(evidence(packet,bill,{...host,calls:[{...host.calls[0],processTree:null}]}).isolated,false)
+})
