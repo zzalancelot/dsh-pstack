@@ -57,6 +57,12 @@ export function assess(rows,baseline,reference,builds){
     issues.push(...row.issues.map(reason=>row.name+' '+reason))
     try{
       assert.deepEqual(schema(row.marks),schema(reference))
+      for(const [k,mark] of row.marks.entries()){
+        const due=reference[k].due??reference[k].at
+        if(reference[k].due!==undefined)assert.equal(mark.due,due)
+        assert.ok(Number.isFinite(due)&&mark.at>=due&&mark.at-due<=2)
+        if(k)assert.ok(mark.at>row.marks[k-1].at)
+      }
       assert.equal(row.marks.at(-1).at,3600)
       throughput(row.marks,3600,row.tokens)
     }catch{issues.push(row.name+' snapshots')}
@@ -88,6 +94,13 @@ function replay(root,name){
   const version=json(join(dir,'version.json'))
   const start=Date.parse(readFileSync(join(dir,'started'),'utf8'))
   const {marks}=json(join(dir,'score.json'))
+  const gates=readFileSync(join(dir,'trace.jsonl'),'utf8').trim().split('\n').map(JSON.parse).filter(e=>e.type==='gate')
+  assert.equal(gates.length,marks.length)
+  for(const [k,m] of marks.entries()){
+    const g=gates[k]
+    assert.ok(g.id===m.id&&g.at===m.at&&Number.isFinite(g.due)&&g.at>=g.due&&g.at-g.due<=2,'Clock mismatch')
+    m.due=g.due
+  }
   const a=analyze(dir)
   const issues=eligibility(a)
   if(!matchesProfile(profile(join(root,'runs','M11-R')),profile(dir),version.elastic))issues.push('profile')
@@ -128,6 +141,7 @@ function main(root,prefix,mode='check'){
     assert.equal(marks.length,8)
     for(const row of historic){
       assert.deepEqual(schema(row.marks),schema(marks))
+      assert.deepEqual(row.marks.map(m=>m.due),marks.map(m=>m.due))
       assert.deepEqual(row.version.evaluator,version.evaluator)
       assert.ok(!row.issues.includes('profile'),'Unexpected launch patch for '+row.name)
     }

@@ -68,3 +68,11 @@ test('R12 only permits the scheduled pool toggle in the launch patch',()=>{
  assert.equal(matchesProfile(fixed,elastic.replace('4','8'),true),false)
  assert.equal(matchesProfile('','',true),false)
 })
+
+test('R12 rejects collapsed windows and accepts bounded sampling jitter',()=>{
+ const rows=replay()
+ rows[2].marks[1].at+=0.12
+ assert.equal(review(rows).eligible,true)
+ for(const m of rows[2].marks)m.at=3600
+ assert.equal(review(rows).eligible,false)
+})
