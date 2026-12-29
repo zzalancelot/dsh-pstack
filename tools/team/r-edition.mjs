@@ -1,3 +1,4 @@
+import {installReconciliation} from './r-reconcile-edition.mjs'
 import {installIntegration} from './r-integration-edition.mjs'
 import {installWithdrawal} from './r-withdraw-edition.mjs'
 import {execFileSync} from 'node:child_process'
@@ -8,8 +9,8 @@ import {pathToFileURL} from 'node:url'
 import {createHash} from 'node:crypto'
 
 export function edition(repo,dest,flags=[]){
- if(flags.some(k=>!['recovery','elastic','waits','fresh','withdraw','integration'].includes(k)))throw Error('Unknown R option')
- const withdrawal=flags.includes('withdraw')||flags.includes('integration')
+ if(flags.some(k=>!['recovery','elastic','waits','fresh','withdraw','integration','reconcile'].includes(k)))throw Error('Unknown R option')
+ const withdrawal=flags.includes('reconcile')||flags.includes('withdraw')||flags.includes('integration')
  const build=exportBuild(repo,'R',dest)
  const changes={}
  function patch(name,...edits){
@@ -106,6 +107,7 @@ function recordDeliveries(data) {
  }
  if(withdrawal)installWithdrawal(dest,patch)
  if(flags.includes('integration'))installIntegration(dest,patch)
+ if(flags.includes('reconcile'))installReconciliation(dest,patch)
  return {...build,flags,changes}
 }
 if(import.meta.url===pathToFileURL(process.argv[1]).href)console.log(edition('.',resolve(process.argv[2]),process.argv.slice(3)))
