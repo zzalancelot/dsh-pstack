@@ -8,6 +8,32 @@ import {tmpdir} from 'node:os'
 import {edition} from './r-edition.mjs'
 
 const scenario=String.raw`
+for(const failure of ['throw','isError'])test('R10 late write after '+failure,async t=>{
+ const f=await fullFixture(t,{team:'lite'})
+ const r=await teamBatch(f,'late',[{id:'job',prompt:'make',outputFile:'entry'}])
+ const task=await f.started(r.tasks[0])
+ await f.plan(task,'entry')
+ const gate=Promise.withResolvers()
+ let late
+ const dispatch=f.tasks.withWriteLease(f.agents.get(task.sessionId).session,f.cwd,{path:'entry'},async()=>{
+   late=gate.promise.then(()=>writeFile(join(f.cwd,'entry'),'late'))
+   if(failure==='throw')throw Error('timeout')
+   return {isError:true}
+ })
+ if(failure==='throw')await assert.rejects(dispatch,/timeout/)
+ else assert.ok((await dispatch).isError)
+ const stop=()=>f.control(r.goalId,{action:'withdraw',revision:1})
+ const first=await stop()
+ gate.resolve()
+ await late
+ await f.sync()
+ assert.equal(first.withdrawal.state,'pending')
+ assert.equal((await stop()).withdrawal.state,'pending')
+ const data=JSON.parse(await readFile(join(f.cwd,'.pstack/workspace-tasks/root.json')))
+ assert.equal(data.tasks[0].pendingWrite.file,'entry')
+ assert.ok(data.goals[0].withdrawal.reserved.includes('entry'))
+ assert.equal(await readFile(join(f.cwd,'entry'),'utf8'),'late')
+})
 for(const changed of [false,true])test('R10 interrupted dispatch changed='+changed,async t=>{
   const f=await fullFixture(t,{team:'lite'})
   const r=await teamBatch(f,'stage',[{id:'author',prompt:'make',outputFile:'sample.txt'}])
@@ -19,13 +45,13 @@ for(const changed of [false,true])test('R10 interrupted dispatch changed='+chang
     throw Error('lost native result')
   }),/lost native result/)
   const w=await f.control(r.goalId,{action:'withdraw',revision:1})
-  assert.equal(w.withdrawal.state,changed?'pending':'withdrawn')
+  assert.equal(w.withdrawal.state,'pending')
   if(changed)assert.equal(await readFile(file,'utf8'),'uncertain')
   await f.sync()
   assert.equal((await f.view()).goals[0].status,'cancelled')
 })
 `
-for(const options of hostVariants('reconcile'))test('R10 host distinguishes unknown changes from confirmed no effect '+options.join('+'),t=>{
+for(const options of hostVariants('reconcile'))test('R10 host keeps unknown dispatches fenced '+options.join('+'),t=>{
  const dir=mkdtempSync(join(tmpdir(),'r10-'))
  t.after(()=>rmSync(dir,{recursive:true,force:true}))
  const runtime=join(dir,'runtime')
@@ -35,7 +61,7 @@ for(const options of hostVariants('reconcile'))test('R10 host distinguishes unkn
  try{
   const log=execFileSync(process.execPath,['--test','--test-reporter=tap','--test-name-pattern=^R10 ',file],
     {cwd:runtime,encoding:'utf8',env:{...process.env,NODE_TEST_CONTEXT:undefined}})
-  assert.match(log,/# pass 2/)
+  assert.match(log,/# pass 4/)
  }catch(e){throw Error(e.stdout||e.message)}
 })
 
@@ -62,14 +88,13 @@ test('R10 deterministic fault replay never clears unknown owners, index drift or
    const task={id:'a',sessionId:'s',goalId:'g',revision:1,generation:1,status:'running',granted:true,baseline:{files,capturedAt:1}}
    const tree={cwd,data:{goals:[goal],team:{id:'p'},tasks:[task]},draining:()=>fault==='launch'}
    const journal=await begin(tree,task,'a',async()=>{},authorize(tree,task,'a'))
-   journal.ready()
    task.status='failed'
    delete task.granted
    const idle=async()=>({running:false,queue:[],pendingInput:[]})
    const play=(state=idle,save=async()=>{})=>reconcile(tree,[],state,save,unchanged)
    await play()
    assert.ok(task.pendingWrite,'no completion witness')
-   journal.rejected()
+   assert.throws(()=>journal.ready(),/Stale dispatch/)
    if(fault==='reload')task.pendingWrite=structuredClone(task.pendingWrite)
    if(fault==='version')goal.revision++
    if(fault==='generation')task.generation++

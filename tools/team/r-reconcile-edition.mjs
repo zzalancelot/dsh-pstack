@@ -13,12 +13,10 @@ export function installReconciliation(dest,patch){
 // On restart an intent`])
   patch('r-journal',
     ['export function inspect(root,file)',"import {rejected} from './r-reconcile.mjs'\nexport function inspect(root,file)"],
-    ['ready(){guard?.ready()', 'rejected(){rejected(entry)},\n   ready(){guard?.ready()'])
-  patch('workspace-tasks',[
-    'const result=await execute();',
-    `let result
-        try{ result=await execute() }catch(error){journal?.rejected(); throw error}
-        if(result?.isError)journal?.rejected();`])
+    ['ready(){guard?.ready()', 'ready(){try{guard?.ready()'],
+    ["throw Error('Stale dispatch')", "throw Error('Stale dispatch')}catch(error){rejected(entry);throw error}"])
+  // Only the synchronous pre-dispatch gate can prove execute never ran.
+  // A rejected promise or an error result after dispatch is inconclusive.
   patch('workspace-full',
     ['import {revoke,settle,fence}',"import {reconcile} from './r-reconcile.mjs'\nimport {revoke,settle,fence,unchanged}"],
     ['for(const goal of tree.data.goals)if(goal.withdrawal)',`await reconcile(tree,peerTasks(tree),stateOf,save,unchanged)
