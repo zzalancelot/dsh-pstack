@@ -89,4 +89,16 @@ export function installRuntime(dest,patch,stage){
        ['const owner = chooseOwner(data, task, reserved);',`if(elastic&&deferClaim(task,live,crossTree,window,elsewhere,overlaps))continue
             const owner = chooseOwner(data, task, reserved);`])
  }
+ if(stage>=17){
+   include('r-restart')
+   patch('r-ledger',
+     ['export function identity(session,event){',"import {inputIndex} from './r-restart.mjs'\nexport function identity(session,event){"],
+     ['let item=ledger.inputs.find(x=>x.id===id)','const index=inputIndex(ledger.inputs);let item=index.get(id)'],
+     ['ledger.inputs.push(item)','ledger.inputs.push(item);index.set(id,item)'])
+   patch('workspace-tasks',
+     ['import {identity,observe as observeInput', "import {restore as restoreDelivery,inputIndex} from './r-restart.mjs'\nimport {identity,observe as observeInput"],
+     ['if (data.tasks.some((task) => task.resourceLease))', 'const repairedDelivery=restoreDelivery(data);if (data.tasks.some((task) => task.resourceLease))'],
+     ['let recoveredQueue = wasEnabled !== data.team?.enabled;', 'let recoveredQueue = repairedDelivery || wasEnabled !== data.team?.enabled;'],
+     ['!data.delivery?.inputs.some(x=>x.id===g.requestId&&x.links.length)','!(data.delivery&&inputIndex(data.delivery.inputs).get(g.requestId)?.links.length)'])
+ }
 }
