@@ -100,13 +100,13 @@ async function exercise(runtime,kind){
   }finally{stop.abort()}
 }
 
-export async function comparePool(){
+export async function comparePool(stage){
   const root=mkdtempSync(join(tmpdir(),'r11-'))
   try{
     const result={independent:{},bound:{},shared:{}}
     for(const variant of ['fixed','elastic']){
       const dir=join(root,variant)
-      edition('.',dir,['integration','reconcile','waits',...variant==='elastic'?['elastic']:[]])
+      edition('.',dir,[...stage?[stage]:['integration','reconcile','waits'],...variant==='elastic'?['elastic']:[]])
       for(const [kind,record] of Object.entries(result))record[variant]=await exercise(dir,kind)
     }
     return result

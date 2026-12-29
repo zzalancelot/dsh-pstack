@@ -80,4 +80,13 @@ export function installRuntime(dest,patch,stage){
     if(payload.integration)data.integration=payload.integration
     const assignments = rows(payload.currentAssignments);`])
  }
+ if(stage>=16){
+     include('r-feedback')
+     patch('workspace-scheduler',
+       ['// Generated from src/host by npm run build.',"import {windowLimit,deferClaim} from './r-feedback.mjs'"],
+       ['const initialSize = team?.members.length ?? 0;',`const window=elastic?windowLimit([data,...[...trees.values()].filter(p=>p!==tree).map(p=>p.data)],Math.min(concurrency,elastic.max,tree.budget?.limits.workers??Infinity)):Infinity
+      const initialSize = team?.members.length ?? 0;`],
+       ['const owner = chooseOwner(data, task, reserved);',`if(elastic&&deferClaim(task,live,crossTree,window,elsewhere,overlaps))continue
+            const owner = chooseOwner(data, task, reserved);`])
+ }
 }
