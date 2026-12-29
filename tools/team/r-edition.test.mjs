@@ -82,6 +82,51 @@ for(const flags of [[],['waits'],['fresh'],['waits','fresh','elastic','recovery'
    }
  })
 }
+test('R Git and Node business smoke with revocation',t=>scenario(t,['recovery','waits','elastic','fresh'],`
+test('R fixture verifies shipped behavior and revokes changed output',async t=>{
+ const {execFileSync}=await import('node:child_process')
+ const f=await fullFixture(t,{team:'standard'})
+ const cwd=f.cwd
+ const git=(...args)=>execFileSync('git',['-c','core.hooksPath=/dev/null','-c','user.name=R','-c','user.email=r@example.org',...args],{cwd})
+ git('init','-q')
+ const spec="import test from 'node:test';import assert from 'node:assert/strict';import {total} from './cart.mjs';test('cart',()=>assert.equal(total([4,6]),10))"
+ await writeFile(join(cwd,'cart.test.mjs'),spec)
+ git('add','cart.test.mjs')
+ git('commit','-qm','cart contract')
+ const check=()=>execFileSync(process.execPath,['--test','cart.test.mjs'],{cwd,stdio:'pipe',env:{PATH:process.env.PATH}}).toString()
+ f.services.tools.execute=async()=>({results:[{result:{isError:false,value:{exitCode:0,stdout:{text:check()}}}}]})
+ const receipt=await teamBatch(f,'cart',[{id:'cart',prompt:'total',outputFile:'cart.mjs'}])
+ const approvalId=(await f.view()).goals[0].approvals[0].id
+ await f.control(receipt.goalId,{action:'decide',answer:'approve',approvalId},'user')
+ const job=await f.started((await f.view()).goals[0].tasks[0])
+ assert.equal(job.mode,'standard')
+ await f.plan(job,'cart.mjs')
+ const session=f.agents.get(job.sessionId).session
+ const publish=code=>f.tasks.withWriteLease(session,cwd,{path:'cart.mjs'},()=>writeFile(join(cwd,'cart.mjs'),code))
+ await publish('export const total=items=>items.length')
+ assert.throws(check)
+ await publish('export const total=items=>items.reduce((a,b)=>a+b,0)')
+ await f.check(job)
+ await f.work(job,{action:'report',verdict:'PASS',evidence:'cart suite passed'})
+ finishChild(f,job)
+ f.stop(job)
+ await f.sync()
+ const review=await f.started((await f.view()).goals[0].tasks.at(-1))
+ assert.equal(review.role,'acceptance')
+ assert.notEqual(review.sessionId,job.sessionId)
+ await f.check(review)
+ await f.work(review,{action:'report',verdict:'PASS',evidence:'cart',coverage:['verified']})
+ finishChild(f,review)
+ f.stop(review)
+ await f.sync()
+ assert.equal((await f.view()).goals[0].status,'verified')
+ await writeFile(join(cwd,'cart.mjs'),'export const total=()=>0')
+ await f.sync()
+ assert.equal((await f.view()).goals[0].status,'failed')
+ assert.throws(check)
+ assert.equal(await readFile(join(cwd,'cart.test.mjs'),'utf8'),spec)
+})
+`))
 function scenario(t,flags,code,pattern='^R fixture'){
  const runtime=join(dir(t),'runtime')
  edition('.',runtime,flags)
