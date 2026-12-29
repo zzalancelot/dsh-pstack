@@ -58,4 +58,26 @@ export function installRuntime(dest,patch,stage){
   }
   for(const q of recovery){`])
  }
+ if(stage>=15){
+   include('r-composition')
+   patch('workspace-goals',
+     ['import {combined,intermediate}',"import {compose,bindReview} from './r-composition.mjs'\nimport {combined,intermediate}"],
+     ['const integration=combined(goal,group)',`const composition=compose(tree.data,group)
+    if(!composition||composition.length&&last.role==="acceptance"&&JSON.stringify(composition)!==JSON.stringify(last.composition)){
+      if(goal.status!=="failed")record(goal,"composition-stale",last.id)
+      delete goal.productVerdict
+      stage(goal,"failed")
+      continue
+    }
+    const integration=combined(goal,group)`],
+     ['if (goal.requestedLevel || goal.acceptanceLevel === "L0") {','if(composition.length)goal.acceptanceLevel="L2";else if (goal.requestedLevel || goal.acceptanceLevel === "L0") {'],
+     ['acceptance.priorRounds = group.filter','bindReview(acceptance,composition);acceptance.priorRounds = group.filter'],
+     ['retry.readFiles = review.readFiles;',`retry.readFiles = review.readFiles;
+        if(review.composition){retry.composition=review.composition;retry.mandatorySuites=review.mandatorySuites}`])
+   patch('workspace-full',['next.readFiles = t.readFiles;',`next.readFiles = t.readFiles;
+            if(t.composition){next.composition=t.composition;next.mandatorySuites=t.mandatorySuites;next.inputs=clone(t.inputs)}`])
+   patch('workspace-brief',['const assignments = rows(payload.currentAssignments);',`if(task.composition)data.upstreamToRecheck=task.composition
+    if(payload.integration)data.integration=payload.integration
+    const assignments = rows(payload.currentAssignments);`])
+ }
 }
