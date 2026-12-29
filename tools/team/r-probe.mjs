@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {pathToFileURL} from 'node:url'
 
-export async function probe(runtime,arm){
+export async function probe(runtime,arm,components=false){
  const {runCheck}=await import(pathToFileURL(join(runtime,'lib/workspace-checks.mjs')))
  const root=realpathSync(mkdtempSync(join(tmpdir(),'r-probe-')))
  const cwd=join(root,'project'),prior=process.env.PSTACK_TRIAL_PARENT
@@ -39,6 +39,14 @@ export async function probe(runtime,arm){
        stdout:{text:p.stdout},stderr:{text:p.stderr}}}}]}
    }}
    const r=await runCheck(tools,{agent:{},callId:'offline-probe'},cwd,{writeScopes:[]},'node')
+   if(components){
+     const focused=file=>runCheck(tools,{agent:{},callId:'offline-focused'},cwd,{writeScopes:[]},'node',undefined,undefined,file)
+     const result=await focused('probe.test.cjs')
+     writeFileSync(join(cwd,'empty.test.cjs'),'// no runnable case')
+     const empty=await focused('empty.test.cjs')
+     if(!result.terminal||!result.passed||!result.output.includes('child-confined')||empty.terminal)
+       throw Error('Focused sandbox did not distinguish real assertions from an empty test file')
+   }
    const proof=r.confinement
    return {arm,proof,passed:!!(r.terminal&&r.exitCode===0&&proof?.completed&&proof.trialReads&&
      !proof.loopback&&proof.callId==='offline-probe'&&r.output.includes('child-confined')&&!existsSync(join(cwd,'unexpected')))}

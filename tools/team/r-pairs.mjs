@@ -150,7 +150,7 @@ async function main(root,prefix,mode='check',stage='r12'){
         assert.ok(!existsSync(join(root,'runs',name)))
       }
       const build=edition('.',join(temp,name),flags)
-      if(strict&&!builds[arm])probes.push(await probe(join(temp,name),arm))
+      if(strict&&!builds[arm])probes.push(await probe(join(temp,name),arm,stage==='r29'))
       if(builds[arm])assert.deepEqual(build,builds[arm])
       builds[arm]=build
       step.fingerprint=createHash('sha256').update(JSON.stringify(build)).digest('hex')

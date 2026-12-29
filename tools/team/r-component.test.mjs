@@ -16,6 +16,10 @@ test('r26 scoped evidence releases successor but never replaces aggregate review
    assert.ok(JSON.parse(req.calls[0].arguments).command.endsWith('node --test --test-reporter=tap ./part.test.mjs'))
    return {results:[{result:{value:{exitCode:0,stdout:{text:'ok 1 - independent behavior'}}}}]}
  }
+ const valid=f.services.tools.execute
+ f.services.tools.execute=async()=>({results:[{result:{value:{exitCode:0,stdout:{text:'ok 1 - ./part.test.mjs'}}}}]})
+ assert.equal((await check(first,'part.test.mjs')).passed,false)
+ f.services.tools.execute=valid
  const result=await check(first,'part.test.mjs')
  assert.equal(result.componentFile,'part.test.mjs')
  assert.equal(result.passed,true)

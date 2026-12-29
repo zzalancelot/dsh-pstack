@@ -25,13 +25,15 @@ export function delivery(dest,patch,stage){
  patch('worker-tools',
    ['{ suite: { type: "string", enum: [...suiteNames','{ componentFile:{...text,description:"Only for a prerequisite worker: node on a focused .test.mjs before dependent wiring. Full node required at acceptance."},suite: { type: "string", enum: [...suiteNames'],
    ['action: "check", packagePath:', 'action: "check", componentFile:args.componentFile, packagePath:'])
+ patch('workspace-checks', ['return name && !name.endsWith(pinnedFile);', 'return name && !name.endsWith(pinnedFile) && !/\\s+#\\s*(?:SKIP|TODO)\\b/i.test(name);'])
  patch('worker-checks',
+   ['import { randomUUID }', "import {safePath as safeComponent} from './workspace-scopes.mjs'\nimport { randomUUID }"],
    ['const suite = args.suite;',`const suite = args.suite, file=args.componentFile
     if(file!==undefined&&(suite!=="node"||args.script!==undefined||args.reuse!==undefined||
        typeof file!=="string"||file.length>256||!/^(?:[a-zA-Z0-9_-]+\\/)*[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\\.test\\.[cm]?js$/.test(file)||file.split("/").includes("node_modules")))
        throw Error("Use a relative component .test.mjs with node only")`],
    ['t.checks ??= [];',`if(file!==undefined){
-        if(!lookup(tree,t.goalId)?.teamId||t.role!=="worker"||!t.outputFile||t.mandatorySuites?.length||
+        if(!safeComponent(tree.cwd,file)||!lookup(tree,t.goalId)?.teamId||t.role!=="worker"||!t.outputFile||t.mandatorySuites?.length||
           !tree.data.tasks.some(x=>x.goalId===t.goalId&&x.revision===t.revision&&!x.retriedBy&&x.status!=="cancelled"&&x.plannedDependencies?.includes(t.id)))
           throw Error("Only a prerequisite worker may use component evidence")
         attempt.componentFile=file
@@ -39,7 +41,7 @@ export function delivery(dest,patch,stage){
       t.checks ??= [];`],
    ['!listing && args.reuse','!listing && !last.at(-1)?.componentFile && args.reuse'],
    ['suite, args.script, ctx.get("sandbox"));','suite, args.script, ctx.get("sandbox"), file);'],
-   ['result = { ...record, id: attempt.id };','result = { ...record, ...file?{componentFile:file}:{}, id: attempt.id };'])
+   ['result = { ...record, id: attempt.id };','result = { ...record, ...file?{componentFile:file,passed:record.terminal&&record.passed}:{}, id: attempt.id };'])
  patch('workspace-brief',['projectExports:goal.contract,acceptanceLevel:',`componentCheck:task.outputFile&&current(tree,goal).some(t=>t.plannedDependencies?.includes(task.id))?
     "If full node needs a downstream job, run pstack_check with suite node and componentFile pointing to a focused .test.mjs. Report scope and deferred wiring. Final review must run full node.":undefined,
     projectExports:goal.contract,acceptanceLevel:`])
@@ -105,6 +107,6 @@ export function delivery(dest,patch,stage){
         if(reason)return {isError:true,error:{message:reason,info:{code:"PSTACK_UNAVAILABLE"}},content:[{type:"text",text:reason}]}
       }
       const dispatch =`])
- patch('workspace-brief',['componentCheck:task.outputFile',`toolPolicy:"Use one simple relative glob at a time. No braces, brackets, groups, hidden files, parent paths or shell fallback. Correct a rejected pattern once. On missing write tool or unconfirmed write stop and report BLOCKED. Never repeat an uncertain write.",
+ patch('workspace-brief',['componentCheck:task.outputFile',`toolPolicy:goal.teamId?"One plain relative glob per call. Avoid braces, groups, hidden and parent paths. Correct once. Missing tools or uncertain writes: BLOCKED, no retry.":undefined,
     componentCheck:task.outputFile`])
 }
