@@ -5,7 +5,7 @@ import {pathToFileURL} from 'node:url'
 import {createHash} from 'node:crypto'
 
 export function edition(repo,dest,flags=[]){
- if(flags.some(k=>!['recovery'].includes(k)))throw Error('Unknown R option')
+ if(flags.some(k=>!['recovery','elastic'].includes(k)))throw Error('Unknown R option')
  const build=exportBuild(repo,'R',dest)
  const changes={}
  function patch(name,...edits){
@@ -45,6 +45,34 @@ export function edition(repo,dest,flags=[]){
       }
       return
     }`])
+ }
+ if(flags.includes('elastic')){
+   patch('settings',['teamElastic: merged.teamElastic === true && merged.persistentTeam === "standard"', 'teamElastic: merged.persistentTeam === "standard"'])
+   patch('workspace-tasks',
+     ['if (worker2) return native.step(payload, next);',`if(worker2){
+        const decision=await native.step(payload,next);
+        if(decision?.kind==="enter" && budget){
+          const session=payload.agent.session;
+          await budget.acquire("models",session.id);
+          if(native.get(session)!==worker2){budget.end(session.id);return {kind:"reject"}}
+        }
+        return decision;
+      }`],
+     ['ctx.on?.("agent/request-finish", (p, next) => {',`ctx.on?.("agent/request-finish", (p, next) => {
+      budget.end(p.agent.session.id,!["error","aborted"].includes(p.reason.kind));`],
+     ['function withCwdLock(cwd, action) {','function withCwdLock(cwd, action) { if(settings.teamElastic) cwd="global";'],
+     ['const tree = { budget, data, path, cwd, session,',`const tree = { budget, data, path, cwd, session,
+      outside:()=>settings.teamElastic?[...trees.values()].filter(other=>other.cwd!==cwd).flatMap(other=>other.data.tasks):[],`])
+   patch('workspace-scheduler',
+     ['const peerList = peers(tree);',`const peerList = peers(tree);
+        const elsewhere=elastic?[...trees.values()].filter(other=>other!==tree)
+          .flatMap(other=>other.data.tasks).filter(t=>LIVE.has(t.status)||holdsSlot(t)).length:0;`],
+     ['if (live.length >= concurrency) break;',`if (live.length >= concurrency) break;
+          if(elastic && live.length+elsewhere>=Math.min(elastic.max,tree.budget?.limits.workers??Infinity))break;`],
+     ['if (other.cwd === cwd) wake(other.session.id);','if (other.cwd === cwd || other.data.team?.elastic) wake(other.session.id);'])
+   patch('workspace-goals',[
+     'const writers = [...tree.data.tasks, ...cwdPeers]',
+     'const writers = [...tree.data.tasks, ...cwdPeers, ...(tree.outside?.()??[])]'])
  }
  return {...build,flags,changes}
 }

@@ -60,6 +60,40 @@ function scenario(t,flags,code,pattern='^R fixture'){
  const run=execFileSync(process.execPath,['--test','--test-reporter=tap','--test-name-pattern='+pattern,file],{cwd:runtime,encoding:'utf8',stdio:'pipe',env:{...process.env,NODE_TEST_CONTEXT:undefined}})
  assert.match(run,/# pass [1-9]/)
 }
+test('Elastic admission counts other projects, cancellation, contraction and release',async t=>{
+ const runtime=join(dir(t),'runtime')
+ edition('.',runtime,['elastic'])
+ const {createTaskScheduler}=await import(join(runtime,'lib/workspace-scheduler.mjs'))
+ const {normalizeConfig}=await import(join(runtime,'lib/settings.mjs'))
+ assert.equal(normalizeConfig({persistentTeam:'standard'}).teamElastic,true)
+ assert.equal(normalizeConfig({persistentTeam:'off'}).teamElastic,false)
+ const trees=new Map(),started=[]
+ const scheduler=createTaskScheduler({trees,signal:new AbortController().signal,concurrency:4,
+   lifecycle:{abortRequested:()=>false,launch:(_,task)=>started.push(task.id)},save:async()=>{},visible:()=>true})
+ const tree={session:{id:'a'},cwd:'a',budget:{limits:{workers:1}},data:{enabled:true,
+   team:{enabled:true,members:[],elastic:{min:0,max:4}},tasks:[{id:'next',status:'queued'}]}}
+ const peer={status:'cancelling'}
+ trees.set('a',tree)
+ trees.set('b',{cwd:'b',data:{tasks:[peer]}})
+ await scheduler.schedule(tree)
+ assert.deepEqual(started,[])
+ peer.status='cancelled'
+ await scheduler.schedule(tree)
+ await scheduler.schedule(tree)
+ assert.deepEqual(started,['next'])
+})
+for(const elastic of [false,true])test('Same preferred member backlog elastic='+elastic,t=>scenario(t,elastic?['elastic']:[],`
+test('R fixture compares independent work',async t=>{
+ const f=await fullFixture(t,{team:'standard',maxWorkers:2,concurrency:4})
+ const send=id=>teamBatch(f,id,[{id,prompt:id,memberId:'A',reassignable:true,readOnly:true}])
+ await f.started((await send('one')).tasks[0])
+ const second=(await send('two')).tasks[0]
+ await f.sync()
+ const job=await f.tasks.get(f.root,second.id)
+ assert.equal((${elastic}?await f.started(job):job).status,${JSON.stringify(elastic?'running':'queued')})
+})
+`))
+test('R Standard burst, sleep and bound identity',t=>scenario(t,['elastic','recovery'],'','Elastic members|Shared pool claims|sleep.*idle'))
 test('R recovery in actual scheduler',t=>scenario(t,['recovery'],`
 test('R fixture handles a delayed stop without duplicate dispatch',async t=>{
  const f=await fullFixture(t,{team:'lite'})
