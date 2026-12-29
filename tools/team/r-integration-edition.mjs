@@ -11,7 +11,12 @@ export function installIntegration(dest,patch){
     ['outputFile: { ...string, description: "Primary relative file',`integration:{type:"boolean",description:"Final integration job. Declare outputFile and earlier local dependencies. Shared outputs are composed in order."},
           outputFile: { ...string, description: "Primary relative file`])
   patch('workspace-full',
-    ['import {revoke,settle,fence}',"import {queueIntegration,replaceMissing} from './r-integration.mjs'\nimport {revoke,settle,fence}"],
+    ['import {revoke,settle,fence}',"import {queueIntegration,replaceMissing,migration} from './r-integration.mjs'\nimport {revoke,settle,fence}"],
+    ['const selected = new Set(args.taskIds ?? []);',`const integrationMove=migration(goal,current(tree,goal),key=>dependency(tree,key).id)
+        const selected = new Set(args.taskIds ?? []);`],
+    ['if ((!direct || fresh) && t.outputFile)', 'if ((!direct || fresh || integrationMove.members.has(t.id)) && t.outputFile)'],
+    ['record(goal, "revision", changes);',`if(integrationMove.queues.length)goal.integrations=integrationMove.queues
+        record(goal, "revision", changes);`],
     ['明确交付文件填 outputFile。','明确交付文件填 outputFile。多路合并必须派最终集成任务，填 integration=true 和 dependencies，验证所有分项经过同一入口。共享文件自动按派单顺序接续。'],
     ['goal.notifyParent = true;\n      if (purgeRequested(request))','if(parallel)queueIntegration(goal,tasks,parallel.tasks); goal.notifyParent = true;\n      if (purgeRequested(request))'],
     ['fence(tree.data)\n    await withCwdLock',`fence(tree.data)

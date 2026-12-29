@@ -30,6 +30,26 @@ export function queueIntegration(goal,tasks,rows){
   }
 }
 
+// Validate before cancelling any worker. The host remaps plannedDependencies
+// through replacements and expires the earlier proof during revise.
+export function migration(goal,group,dependency){
+  const active=queues(goal)
+  if(goal.integrations?.length&&!active.length)throw Error('Missing integration revision')
+  const members=new Set()
+  for(const q of active){
+    let prior
+    for(const job of q.jobs){
+      const matches=group.filter(t=>t.parallelId===job)
+      const t=matches[0]
+      if(matches.length!==1||t.revision!==goal.revision||t.outputFile!==q.file||
+        prior&&!t.plannedDependencies?.some(id=>dependency(id)===prior.id))
+        throw Error('Cannot rebuild integration')
+      members.add(t.id)
+      prior=t
+    }
+  }
+  return {members,queues:active.map(q=>({...q,revision:goal.revision+1}))}
+}
 export function queues(goal){
   return goal.integrations?.filter(q=>q.revision===goal.revision)??[]
 }
@@ -39,7 +59,7 @@ export function intermediate(goal,task){
 export function combined(goal,group){
   return queues(goal).map(q=>{
     const steps=q.jobs.map(job=>group.find(t=>t.parallelId===job))
-    if(steps.some((t,i)=>t?.status!=='completed'||t.report?.verdict!=='PASS'||
+    if(steps.some((t,i)=>t?.revision!==goal.revision||t.status!=='completed'||t.report?.verdict!=='PASS'||
         t.outputVersion?.file!==q.file||!t.outputVersion.digest||
         (i&&t.outputBefore!==steps[i-1].outputVersion.digest)))return {file:q.file,missing:true}
     return {file:q.file,steps:steps.map(t=>({id:t.id,job:t.parallelId,digest:t.outputVersion.digest}))}

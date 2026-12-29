@@ -8,6 +8,38 @@ import {tmpdir} from 'node:os'
 import {edition} from './r-edition.mjs'
 
 const scenarios=String.raw`
+test('R9 side revision keeps final queue and direct revision remaps dependencies',async t=>{
+ const f=await fullFixture(t,{team:'lite'})
+ const r=await teamBatch(f,'compose',[
+  {id:'final',prompt:'compose',integration:true,outputFile:'main.js'},
+  {id:'side',prompt:'other',outputFile:'side.js'},
+  {id:'finish',prompt:'finish',outputFile:'main.js'}])
+ for(const [i,revision] of [[1,2],[0,3]]){
+   await f.control(r.goalId,{action:'revise',taskIds:[r.tasks[i].id],prompt:'changed'},'user')
+   await f.sync()
+   const data=JSON.parse(await readFile(join(f.cwd,'.pstack/workspace-tasks/root.json')))
+   const goal=data.goals[0]
+   assert.equal(goal.revision,revision)
+   assert.deepEqual(goal.integrations.filter(q=>q.revision===revision),[{file:'main.js',jobs:['final','finish'],revision}])
+   const [first,last]=['final','finish'].map(job=>data.tasks.find(x=>x.parallelId===job&&x.revision===revision))
+   assert.equal(first.outputFile,'main.js')
+   assert.ok(last.plannedDependencies.includes(first.id))
+   assert.equal(goal.productVerdict,undefined)
+ }
+})
+test('R9 standard retry requests new approval',async t=>{
+ const f=await fullFixture(t,{team:'standard'})
+ const r=await teamBatch(f,'compose',[{id:'final',prompt:'combine',integration:true,outputFile:'main.js'}])
+ const a=(await f.view()).goals[0].approvals[0]
+ await f.control(r.goalId,{action:'decide',approvalId:a.id,answer:'approve'},'user')
+ f.stop(await f.started(await f.tasks.get(f.root,r.tasks[0].id)))
+ await f.sync()
+ const g=(await f.view()).goals[0]
+ assert.equal(g.tasks.length,2)
+ assert.equal(g.tasks[1].sessionId,undefined)
+ assert.equal(g.approvals.at(-1).status,'pending')
+ assert.notEqual(g.approvals.at(-1).id,a.id)
+})
 test('R9 queues writers, runs independent jobs and verifies only the composed version',async t=>{
  const f=await fullFixture(t,{team:'lite'})
  const path='entry.js'
