@@ -51,8 +51,9 @@ export function files(root,slots,record,old=[]){
      check()
      assert.ok(!signal?.aborted&&!tickets.has(op))
      assert.deepEqual(group.map(f=>version(root,f)),before,'external edit')
+     const original=group.length===1&&before[0]?readFileSync(join(root,group[0])):null
      record('dispatch',{...data,before})
-     tickets.set(op,{lease,release,data,id,check,before})
+     tickets.set(op,{lease,release,data,id,check,before,original})
    }catch(e){release?.('rejected');lease.finish();throw e}
  }
  function finish(op,ok){
@@ -62,6 +63,16 @@ export function files(root,slots,record,old=[]){
    const {lease,release,data,id,check}=ticket
    let after
    try{check();after=data.files.map(f=>version(root,f));if(after.includes(null))ok=false}catch{ok=false}
+   if(ok&&ticket.original){
+     const bytes=readFileSync(join(root,data.files[0]))
+     const old=ticket.original
+     if(checksum(old)===ticket.before[0]&&checksum(bytes)===after[0]&&bytes.subarray(0,old.length).equals(old)&&old.at(-1)===10){
+       const line=bytes.subarray(old.length).toString()
+       const match=/^([A-Z]+): ([^\r\n]+)\n$/.exec(line)
+       if(match&&match[2].trim().length>=8&&!old.toString().split('\n').some(x=>x.startsWith(match[1]+':')))
+         data.append={label:match[1],line:checksum(line),base:ticket.before[0]}
+     }
+   }
    if(ok)data.files.forEach((f,i)=>reads.set(id+f,after[i]))
    else data.files.forEach(f=>quarantine.add(f))
    record(ok?'confirmed':'unknown',{...data,after})

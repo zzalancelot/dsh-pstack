@@ -53,9 +53,10 @@ export async function exercise(root,send,offline){
        })
      })
      if(offline)await send.start?.(i)
-     await actor.run(t,[file],null,v=>matches(v[file],label)&&(i>=2||v[file].startsWith('Library\n')))
+     await actor.run(t,[file],null,v=>matches(v[file],label)&&(i>=2||v[file].startsWith('Library\n')),{contribution:i<2?label:undefined})
    })
    const results=await Promise.allSettled(jobs)
+   await rt.drainReviews()
    const snapshot=api.snapshot()
    const events=api.read().events
    const coverage={preemption:events.some(e=>e.type==='preempt'),wait:events.some(e=>e.type==='file-wait'),

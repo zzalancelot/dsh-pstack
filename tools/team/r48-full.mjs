@@ -82,6 +82,7 @@ export function full(file,root){
        let fresh=false
        try{fresh=(t.evidence.inputs??t.evidence.files).every(f=>!unsafe(s,f.file)&&version(root,f.file)===f.digest)}catch{}
        if(!fresh||!current(s,t)){
+         t.recheck=!!t.evidence.contribution&&current(s,t)&&s.pending.some(p=>p.files.includes(t.evidence.files[0].file)&&p.before?.[0]===t.evidence.files[0].digest)
          t.state='stale';t.reason='version changed'
          emit(s,'stale',{task:t.id,reason:t.reason})
        }
@@ -108,7 +109,7 @@ export function full(file,root){
      if(['confirmed','unknown'].includes(e.type))locks.delete(e.op)
      if(e.type==='reconciled')unknown.delete(e.file)
      if(e.type==='unknown')for(const f of e.files)unknown.add(f)
-     if(['read','confirmed','settle','submitted','blocked','stale'].includes(e.type))progress.set(e.task,e)
+     if(['read','confirmed','settle','submitted','revalidated','blocked','stale'].includes(e.type))progress.set(e.task,e)
    }
    return {cursor:events.length,todos:todos.map(t=>({...t,progress:progress.get(t.id),
      dependencies:t.deps.filter(id=>!['submitted','accepted'].includes(todos[id-1].state))})),
@@ -221,15 +222,40 @@ export function full(file,root){
      emit(s,state,{task:t.id,p:t.owner,reason})
    })
  }
- function submit(h,v,evidence){
+ // A contribution can move to another digest only through a gap-free
+ // chain of receipt-backed, single-line additions by distinct writers.
+ function lineage(s,t,file,digest,label){
+   const rows=s.events.filter(e=>['confirmed','unknown'].includes(e.type)&&e.files.includes(file))
+   const i=rows.findLastIndex(e=>e.task===t.id&&e.generation===t.generation&&e.revision===t.revision)
+   assert.ok(i>=0,'no contribution')
+   const chain=rows.slice(i)
+   for(const [n,e] of chain.entries()){
+     assert.ok(e.type==='confirmed'&&e.append&&e.files.length===1,'unproven change')
+     if(n)assert.ok(e.task!==t.id&&e.append.base===chain[n-1].after[0]&&e.append.label!==label,'incompatible')
+     else assert.equal(e.append.label,label)
+   }
+   assert.equal(chain.at(-1).after[0],digest,'unconfirmed digest')
+   return {label,source:chain[0].op,line:chain[0].append.line,ops:chain.map(e=>e.op)}
+ }
+ function submit(h,v,evidence,label,previous){
    refresh()
    return tx(s=>{
-     const t=valid(s,h,v)
+     const t=valid(s,h,v,previous?'stale':'running')
+     if(previous)assert.ok(label&&previous===t.submission&&t.evidence.contribution?.label===label&&t.recheck,'review fenced')
+     if(label){
+       assert.equal(evidence.files.length,1)
+       assert.equal(evidence.inputs.length,1)
+       const [{file,digest}]=evidence.files
+       const contribution=lineage(s,t,file,digest,label)
+       if(previous)assert.ok(contribution.source===t.evidence.contribution.source&&digest!==t.evidence.files[0].digest,'no new version')
+       evidence={...evidence,contribution}
+     }
      assert.ok(evidence?.passed&&evidence.inputs?.length&&evidence.inputs.every(x=>!unsafe(s,x.file)&&version(root,x.file)===x.digest)&&evidence.files?.length&&evidence.files.every(({file,digest})=>
-       s.events.some(e=>e.type==='confirmed'&&e.task===t.id&&e.generation===t.generation&&e.files.includes(file)&&e.after[e.files.indexOf(file)]===digest)),'unverified')
+       label||s.events.some(e=>e.type==='confirmed'&&e.task===t.id&&e.generation===t.generation&&e.files.includes(file)&&e.after[e.files.indexOf(file)]===digest)),'unverified')
      assert.ok(evidence.files.every(x=>evidence.inputs.some(v=>v.file===x.file&&v.digest===x.digest)),'incomplete scope')
      t.state='submitted';t.evidence=evidence;t.submission=randomUUID()
-     emit(s,'submitted',{task:t.id,p:t.owner,revision:t.revision,submission:t.submission,frozen:t.frozen,evidence})
+     delete t.reason;delete t.recheck
+     emit(s,previous?'revalidated':'submitted',{previous,task:t.id,p:t.owner,revision:t.revision,submission:t.submission,frozen:t.frozen,evidence})
    })
  }
  function reconcile(file,digest,reason){

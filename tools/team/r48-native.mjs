@@ -60,7 +60,7 @@ export async function native(dir,project,p,api,rt,gateway){
    assert.ok(c===current)
    if(!h)bind()
    if(!c.job){
-     c.job=rt.open(h,api.claim(h,c.t.id,c.t.revision,randomUUID()),c.scope)
+     c.job=rt.open(h,api.claim(h,c.t.id,c.t.revision,randomUUID()),c.scope,c.options.contribution)
      c.unpin=c.job.pin()
    }
    return c.job
