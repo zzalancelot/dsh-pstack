@@ -32,18 +32,64 @@ function profile(home,runtime,spec,broker,manifest){
  const path=join(home,'profiles/short'),tools=join(runtime,'tools/team')
  fs.mkdirSync(join(path,'node_modules'),{recursive:true})
  fs.mkdirSync(tools,{recursive:true})
- for(const name of ['observer','r458-observer','r45-safety','r45-audit'])fs.copyFileSync(local(name),join(tools,name+'.mjs'))
+ for(const name of ['r458-runner','observer','r458-observer','r45-safety','r45-audit'])fs.copyFileSync(local(name),join(tools,name+'.mjs'))
  fs.symlinkSync(runtime,join(path,'node_modules/ds-harness-pstack'))
  save(join(path,'package.json'),{...spec.profile.package,dependencies:{...spec.profile.package.dependencies,'ds-harness-pstack':'link:'+runtime}})
  fs.writeFileSync(join(path,'cordis.yml'),spec.profile.base)
  const settings=Object.entries(manifest.settings).map(([k,v])=>k+': '+v).join('\n    ')
- fs.writeFileSync(join(path,'cordis.patch.yml'),spec.profile.patch.replaceAll('@BROKER@',broker).replace('@OBSERVER@',join(tools,'r458-observer.mjs')).replace('@SETTINGS@',settings))
+ fs.writeFileSync(join(path,'cordis.patch.yml'),spec.profile.patch.replace('@NODE@',process.execPath).replace('@RUNNER@',join(tools,'r458-runner.mjs')).replaceAll('@BROKER@',broker).replace('@OBSERVER@',join(tools,'r458-observer.mjs')).replace('@SETTINGS@',settings))
+}
+export async function isolatedCheck(project,signal,ms){
+ assert.ok(ms>0&&fs.realpathSync(project)===project)
+ signal.throwIfAborted()
+ const sandbox=policy([project])+'(deny file-read-data (subpath '+JSON.stringify(join(project,'.git'))+') (subpath '+JSON.stringify(join(project,'.pstack'))+'))(deny signal (require-not (target self)))'
+ const end=clock()+BigInt(Math.floor(ms*1e6))
+ const test=spawn('/usr/bin/sandbox-exec',['-p',sandbox,process.execPath,'--test'],{
+   cwd:project,detached:true,env:{PATH:dirname(process.execPath)+':/usr/bin:/bin'},stdio:['ignore','pipe','pipe']})
+ const watch=spawn(process.execPath,[local('r458-watch'),String(test.pid),String(end)],{env:{},stdio:['pipe','ignore','ignore']})
+ const abort=()=>{try{process.kill(-test.pid,'SIGKILL')}catch{}}
+ const result={stdout:'',stderr:''}
+ let overflow=false
+ for(const key of ['stdout','stderr'])test[key].setEncoding('utf8').on('data',chunk=>{
+   if(result[key].length+chunk.length>256000){overflow=true;abort()}
+   else result[key]+=chunk
+ })
+ signal.addEventListener('abort',abort,{once:true})
+ watch.stdin.on('error',abort)
+ watch.on('error',abort)
+ watch.on('exit',abort)
+ const timer=setTimeout(abort,ms)
+ try{
+   const code=await new Promise((ok,no)=>test.once('error',no).once('close',ok))
+   assert.ok(!overflow&&Number.isInteger(code)&&clock()<end&&!signal.aborted)
+   return {...result,code}
+ }finally{
+   signal.removeEventListener('abort',abort)
+   clearTimeout(timer)
+   abort()
+   watch.stdin.end()
+ }
 }
 async function brokerFor(spec,meter,state,fault,fail,signal,remaining,journal,guard){
- let active=0
+ let active=0,checks=0
  const route='/'+randomUUID()
  const server=createServer(async(req,res)=>{
+   let reserved=false
    try{
+     if(req.method==='POST'&&req.url===route+'/node-check'){
+       assert.ok((spec.native||spec.endpoint)&&checks<2&&remaining()>0)
+       guard()
+       checks++
+       const abort=new AbortController()
+       res.once('close',()=>abort.abort())
+       try{
+         const result=await isolatedCheck(state.identity[4][0],AbortSignal.any([signal,abort.signal]),Math.min(remaining(),120000))
+         ;(state.sandboxChecks??=[]).push({code:result.code,hash:digest(result)})
+         res.end(JSON.stringify(result))
+       }finally{checks--}
+       return
+     }
+     reserved=true
      assert.ok(++active<=4&&req.method==='POST'&&req.url===route+'/chat/completions')
      let raw=''
      for await(const buf of req){raw+=buf;assert.ok(raw.length<=8000000)}
@@ -79,7 +125,7 @@ async function brokerFor(spec,meter,state,fault,fail,signal,remaining,journal,gu
      journal()
      res.setHeader('content-type',body.stream?'text/event-stream':'application/json')
      res.end(text)
-   }catch(e){fail(e);res.destroy()}finally{active--}
+   }catch(e){fail(e);res.destroy()}finally{if(reserved)active--}
  })
  await new Promise((ok,no)=>server.once('error',no).listen(0,'127.0.0.1',ok))
  return {server,route}
@@ -200,7 +246,9 @@ async function observe(row,spec,meter,fault,scale){
      assert.equal(state.events.filter(e=>['assistant','attemptUsage'].includes(e.kind)).reduce((n,e)=>n+e.tokens,0),meter.arm.tokens,'native meter mismatch')
    }
    assert.deepEqual(identity(row),state.identity)
-   state.failedChecks=[...new Set(state.events.filter(e=>e.kind==='saved').flatMap(e=>e.checks?.filter(c=>c[1]===false).map(c=>c[0])??[]))]
+   // The host persists a false placeholder before the terminal receipt for the same attempt.
+   const attempts=new Map(state.events.filter(e=>e.kind==='saved').flatMap(e=>e.checks??[]))
+   state.failedChecks=[...attempts].filter(([,pass])=>pass!==true).map(([id])=>id)
    state.elapsed=600
  }catch(e){
    fail(e)

@@ -17,7 +17,8 @@ export function edition(repo,dest,flags=[]){
  if(stages.length>1)throw Error('Select one R stage')
  const stage=Number(stages[0]?.slice(1))
  if(stage)flags=[...new Set([...flags,'integration','reconcile','waits'])]
- if(flags.some(k=>!stages.includes(k)&&!['recovery','elastic','waits','fresh','withdraw','integration','reconcile'].includes(k)))throw Error('Unknown R option')
+ if(flags.includes('isolated-node')&&stage!==45)throw Error('Requires R45')
+ if(flags.some(k=>!stages.includes(k)&&!['recovery','elastic','waits','fresh','withdraw','integration','reconcile','isolated-node'].includes(k)))throw Error('Unknown R option')
  const withdrawal=flags.includes('reconcile')||flags.includes('withdraw')||flags.includes('integration')
  const build=exportBuild(repo,'R',dest)
  const changes={}
@@ -120,6 +121,9 @@ function recordDeliveries(data) {
  if(stage>=25)delivery(dest,patch,stage)
  if(stage>=31)upgrade(dest,patch,stage)
  if(stage>=38)todoEdition(dest,patch,stage)
+ if(flags.includes('isolated-node'))patch('workspace-full',
+   ['if((task.todoOwner||task.todoChild)&&/^(apply_patch|bash|shell|rename|delete|move|remove|exec|terminal)/i.test(name))',
+    'if((task.todoOwner||task.todoChild)&&/^(apply_patch|bash|shell|rename|delete|move|remove|exec|terminal)/i.test(name)&&!(isCheck(exec)&&exec.arguments.command.endsWith(" node --test")))'])
  return {...build,flags,changes}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)console.log(edition('.',resolve(process.argv[2]),process.argv.slice(3)))

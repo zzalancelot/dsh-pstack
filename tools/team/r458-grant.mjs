@@ -58,7 +58,13 @@ export function nativeDigest(root){
    assert.equal(r.failedChecks.length,0,'Native isolated checks failed')
    if(i){
      assert.equal(r.events.filter(e=>e.kind==='upgrade').length,1)
-     assert.ok(r.events.some(e=>e.kind==='saved'&&e.mode==='standard'&&e.checks?.some(c=>c[1]===true)))
+     const tasks=new Map(r.events.filter(e=>e.kind==='saved').map(e=>[e.task,e]))
+     for(const role of ['worker','acceptance']){
+       const task=[...tasks.values()].find(t=>t.role===role)
+       assert.ok(task?.mode==='standard'&&task.status==='completed'&&task.report==='PASS'&&task.checks?.some(c=>c[1]===true),'Missing terminal '+role)
+     }
+     assert.ok(tasks.size===2&&new Set([...tasks.values()].map(t=>t.session)).size===2&&[...tasks.values()].every(t=>t.session&&t.state==='verified'),'Goal not verified')
+     assert.ok(r.sandboxChecks?.length===2&&r.sandboxChecks.every(c=>c.code===0&&hex(c.hash)))
    }
    return {...r,quality}
  })
@@ -102,6 +108,8 @@ export function authorize(file){
  assert.ok(s.isFile()&&s.nlink===1&&s.uid===(system?0:process.getuid())&&!(s.mode&(system?0o022:0o077)))
  const trust=JSON.parse(readFileSync(registry))
  const spec=verifyEnvelope(trust,JSON.parse(readFileSync(file)),'r45.8-close')
+ const q=spec.quote
+ assert.ok(q.currency==='USD'&&q.armTokens<=4000000&&q.totalTokens<=12000000&&q.armMoney<=2000000&&q.totalMoney<=6000000,'Outside the agreed USD or token ceiling')
  assert.equal(spec.nativeDigest,nativeDigest(spec.nativeRoot))
  assert.deepEqual(spec.profile,profile)
  assert.equal(spec.preflightDigest,preflightDigest(spec.preflight))
