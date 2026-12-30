@@ -1,3 +1,4 @@
+import {EventEmitter} from 'node:events'
 import fs from 'node:fs'
 import {spawn,spawnSync} from 'node:child_process'
 import {join,dirname} from 'node:path'
@@ -6,16 +7,17 @@ import {createServer} from 'node:http'
 import {randomUUID} from 'node:crypto'
 import {setTimeout as wait} from 'node:timers/promises'
 import assert from 'node:assert/strict'
-import {timeline,arms,pins,prepare} from './r45.mjs'
+import {timeline,prepare} from './r45.mjs'
 import {identity,isolation} from './r45-audit.mjs'
 import {sourceId,validateUpgrade} from './r45-safety.mjs'
 import {digest} from './r-business.mjs'
 import {writes} from './r458-writes.mjs'
 import {profile as nativeProfile,stream} from './r458-native.mjs'
-import {authorize,personalOnce} from './r458-grant.mjs'
+import {authorize,personalOnce,selection} from './r458-grant.mjs'
 import {readFileSync,lstatSync,realpathSync} from 'node:fs'
 import {userInfo} from 'node:os'
 import {preflightDigest,nativeDigest} from './r458-grant.mjs'
+import {boundary} from './r458-boundary.mjs'
 import {transport,recover,provedUnsent} from './r458-connect.mjs'
 import {applyGuidance,guidance} from './r458-guidance.mjs'
 import {wallet,model,completion} from './r458-meter.mjs'
@@ -96,11 +98,15 @@ export async function receiveOnce(request,body,signal){
    throw Error('provider '+stage+' '+(signal.aborted?'aborted':known.includes(code)?code:'unknown'))
  }
 }
-function liveSession(file,personal){
- const spec=personal?personalOnce(file):authorize(file)
+function liveSession(file,personal,todo){
+ const spec=personal?personalOnce(file,todo):authorize(file)
  const key=spec.credentialSource==='dsh-deeptime'?resolve(true):process.env.PSTACK_R458_TOKEN
  if(!key||spec.endpoint!==endpoint)throw Error('No bound credential')
- const request=transport(endpoint,key)
+ const send=transport(endpoint,key)
+ const request=(body,signal)=>{
+   if(JSON.stringify(body).includes(key))throw Error('blocked authentication material')
+   return send(body,signal)
+ }
  return {...spec,request}
 }
 const local=name=>fileURLToPath(new URL(name+'.mjs',import.meta.url))
@@ -181,7 +187,7 @@ async function brokerFor(spec,meter,state,fault,fail,signal,remaining,journal,gu
      assert.ok(++active<=4&&req.method==='POST'&&req.url===route+'/chat/completions')
      let raw=''
      for await(const buf of req){raw+=buf;assert.ok(raw.length<=8000000)}
-     const body=JSON.parse(raw)
+     let body=JSON.parse(raw)
      if(spec.native)state.format={model:body.model,keys:Object.keys(body),stream_options:body.stream_options}
      assert.ok(body.model===model.split('/')[1]&&Array.isArray(body.messages)&&!body.max_completion_tokens&&(!body.n||body.n===1))
      if(spec.native||spec.endpoint){
@@ -192,6 +198,7 @@ async function brokerFor(spec,meter,state,fault,fail,signal,remaining,journal,gu
      if(spec.endpoint)assert.ok(body.stream===true&&body.stream_options?.include_usage===true)
      body.max_tokens=spec.native?4096:spec.quote.completion
      if(body.stream)body.stream_options={include_usage:true}
+     if(spec.native||spec.endpoint)body=boundary(body,state)
      assert.ok(!signal.aborted&&remaining()>0&&(!spec.endpoint||spec.expires>Date.now()))
      if(spec.endpoint)assert.ok(remaining()>100,'closing')
      guard()
@@ -200,6 +207,15 @@ async function brokerFor(spec,meter,state,fault,fail,signal,remaining,journal,gu
      journal()
      const deadline=AbortSignal.any([signal,AbortSignal.timeout(Math.max(1,Math.min(60*state.scale,Math.ceil(remaining()))))])
      let text
+     if(fault==='local'&&state.inputs.length===11){
+       // Local fault injection before any external connection.
+       const unavailable=transport(endpoint,'local',()=>{
+         const req=new EventEmitter()
+         queueMicrotask(()=>req.emit('error',Object.assign(Error(),{code:'ECONNREFUSED'})))
+         return req
+       })
+       try{await unavailable({},deadline)}catch(e){settle.unsent(e);journal();throw Error('connection unavailable before send')}
+     }
      if(spec.endpoint){
        assert.ok(remaining()>0&&!signal.aborted)
        guard()
@@ -366,40 +382,51 @@ async function observe(row,spec,meter,fault,scale){
    if(child?.pid&&child.exitCode===null&&!child.signalCode)await Promise.race([new Promise(ok=>child.once('exit',ok)),wait(500)])
    state.signal=child?.signalCode
    state.stoppedAt=performance.now()
-   state.uncertain=meter.calls.some(c=>c.status!=='settled')
+   state.uncertain=meter.calls.some(c=>c.status==='reserved')
    if(state.signal!=='SIGKILL'&&!state.aborted){state.aborted=true;state.stopReason='unconfirmed termination'}
+   if(state.aborted){
+     let clear=false
+     try{readEvents();monitor.check(true);clear=true}catch{}
+     state.stopScope=clear&&!state.uncertain&&state.signal==='SIGKILL'&&state.stopReason==='connection unavailable before send'?'arm':'global'
+   }
    save(join(dir,'evidence/window.json'),state)
  }
  state.quality=audit(dir,manifest)
  save(join(dir,'evidence/audit458.json'),state.quality)
  return state
 }
-export async function run({grant,personal=false,fault,native=false,scale=native?10:5}={}){
+export async function run({grant,personal=false,todo=false,fault,native=false,scale=native?10:5}={}){
  process.umask(0o077)
- if(grant)assert.ok(!native&&!fault,'incompatible flags')
- const spec=grant?liveSession(grant,personal):native?{native:true,profile:nativeProfile,quote:{...fake,context:128000,completion:4096,armTokens:4000000,totalTokens:12000000,armMoney:8000000,totalMoney:24000000}}:{quote:fake,profile:{base:'',patch:'@BROKER@\\n@OBSERVER@\\n    @SETTINGS@',package:{}}}
+ const selected=selection(todo),labels=Object.keys(selected)
+ if(grant)assert.ok(!native&&!fault&&(!todo||personal),'incompatible flags')
+ const spec=grant?liveSession(grant,personal,todo):native?{native:true,profile:nativeProfile,quote:{...fake,context:128000,completion:4096,armTokens:4000000,totalTokens:12000000,armMoney:8000000,totalMoney:24000000}}:{quote:fake,profile:{base:'',patch:'@BROKER@\\n@OBSERVER@\\n    @SETTINGS@',package:{}}}
  if(grant){assert.ok(!native);assert.ok(spec.endpoint&&!fault&&spec.request);scale=1000}
  assert.ok(Number.isSafeInteger(scale)&&scale>=2&&scale<=1000)
  const root=fs.mkdtempSync('/private/tmp/r458-')
  console.log(root)
  const account=wallet(spec.quote),rows=[],results=[]
- for(const arm of arms){
+ for(const arm of labels){
    const build=await prepare(root,arm)
    rows.push({...build,arm,series:sourceId(),runId:randomUUID(),home:join(root,arm,'home'),project:join(root,arm,'project')})
  }
  const identities=rows.map(identity)
- save(join(root,'manifest.json'),{identities,pins,scale,simulation:!grant,quote:spec.quote})
+ const binding=digest([identities,selected,timeline,spec.nonce??'simulation',spec.quote])
+ save(join(root,'manifest.json'),{identities,pins:selected,scale,simulation:!grant,quote:spec.quote,binding})
  for(const row of rows){
    assert.ok(isolation(rows))
    assert.deepEqual(rows.map(identity),identities)
-   const state=await observe(row,spec,account.arm(),fault,scale)
+   const meter=account.arm()
+   meter.binding=digest([binding,identity(row)])
+   const state=await observe(row,spec,meter,fault==='local'&&row.arm!=='single'?undefined:fault,scale)
    save(join(root,row.arm,'evidence/receipts.json'),{identity:state.identity,receipts:state.inputs.map(x=>x.receipt),window:digest(state)})
    results.push(state)
-   if(state.aborted||!state.quality.executed||state.quality.exit===null)break
+   if(state.stopScope==='global'||!state.quality.executed||state.quality.exit===null)break
+   assert.ok(!state.uncertain&&!state.unresolved&&state.signal==='SIGKILL')
+   if(grant&&spec.expires<=Date.now())break
  }
- save(join(root,'summary.json'),{total:account.total,eligible:false,completed:results.filter(x=>!x.aborted).length})
- if(native&&results.length===3)console.log('native capture',digest(results),'failed checks',results.map(r=>r.failedChecks?.length))
- if(!native&&!grant&&!fault&&results.length===3&&!results.some(r=>r.aborted))console.log('preflight',preflightDigest(root))
+ save(join(root,'summary.json'),{total:account.total,binding,eligible:false,completeArms:results.filter(r=>!r.aborted&&r.quality.executed&&r.quality.exit!==null).map(r=>r.identity[2]),comparisonComplete:results.length===3&&results.every(r=>!r.aborted&&r.quality.executed&&r.quality.exit!==null),completed:results.filter(x=>!x.aborted).length})
+ if(native&&results.length===labels.length)console.log('native capture',digest(results),'failed checks',results.map(r=>r.failedChecks?.length))
+ if(!native&&!grant&&!fault&&results.length===labels.length&&!results.some(r=>r.aborted))console.log('preflight',preflightDigest(root,todo))
  Object.defineProperty(results,'root',{value:root})
  return results
 }
@@ -409,13 +436,14 @@ if(process.argv[1]===fileURLToPath(import.meta.url)){
    console.log(routeStatus())
    process.exit()
  }
- const native=args.length===1&&args[0]==='--native-local'
- assert.ok(native||!args.length||args.length===2&&['--authorized-once','--personal-once'].includes(args[0])&&args[1])
- const results=await run({grant:args[1],personal:args[0]==='--personal-once',native})
+ const todo=args[0]==='--todo-once'||args[0]==='--native-todo'||args[0]==='--local-todo'
+ const native=args.length===1&&['--native-local','--native-todo'].includes(args[0])
+ assert.ok(native||!args.length||args.length===1&&args[0]==='--local-todo'||args.length===2&&['--authorized-once','--personal-once','--todo-once'].includes(args[0])&&args[1])
+ const results=await run({grant:args[1],personal:args[0]==='--personal-once'||args[0]==='--todo-once',native,todo})
  for(const r of results)console.log(r.identity[2],r.stopReason??r.elapsed,r.outbound,r.quality)
- if(results.length!==3||results.some(r=>r.aborted||!r.quality.executed))process.exitCode=1
+ if(results.length!==(todo?1:3)||results.some(r=>r.aborted||!r.quality.executed))process.exitCode=1
  else if(native){
-   try{console.log('native admission',nativeDigest(results.root))}
+   try{console.log('native admission',nativeDigest(results.root,todo))}
    catch(e){console.error('BLOCKED',e.message);process.exitCode=2}
  }
 }

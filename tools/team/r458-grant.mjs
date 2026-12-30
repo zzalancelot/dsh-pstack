@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto'
 import {userInfo} from 'node:os'
+import {identity,isolation} from './r45-audit.mjs'
 import {profile} from './r458-native.mjs'
 import {realpathSync,lstatSync,readFileSync,writeFileSync} from 'node:fs'
 import {authenticated} from './r-proof.mjs'
@@ -8,12 +9,32 @@ import {tariff,model} from './r458-meter.mjs'
 import assert from 'node:assert/strict'
 import {sourceId} from './r45-safety.mjs'
 import {pins,timeline,verifyPins} from './r45.mjs'
+export function selection(todo){
+ assert.equal(typeof todo,'boolean')
+ return todo?{todo:pins.todo}:pins
+}
+function bound(manifest,todo,root){
+ const selected=selection(todo)
+ assert.deepEqual(manifest.pins,selected)
+ assert.deepEqual(manifest.identities.map(r=>r[2]),Object.keys(selected))
+ const rows=manifest.identities.map(([series,runId,arm,fingerprint])=>({series,runId,arm,fingerprint,project:root+'/'+arm+'/project',home:root+'/'+arm+'/home'}))
+ assert.ok(isolation(rows))
+ assert.deepEqual(rows.map(identity),manifest.identities)
+ assert.equal(manifest.binding,digest([manifest.identities,selected,timeline,'simulation',manifest.quote]))
+ for(const row of rows){
+   const dir=root+'/'+row.arm+'/evidence/'
+   const ledger=readFileSync(dir+'ledger','utf8').trim().split('\n').map(x=>JSON.parse(x))
+   assert.ok(ledger.every(x=>x.binding===digest([manifest.binding,identity(row)])))
+   assert.deepEqual(ledger.at(-1),JSON.parse(readFileSync(dir+'window.json')).meter)
+ }
+ return Object.keys(selected)
+}
 // Independent supervisor artifacts. The signed operator digest is the trust anchor.
-export function preflightDigest(root){
+export function preflightDigest(root,todo=false){
  const json=path=>JSON.parse(readFileSync(root+'/'+path+'.json'))
  const manifest=json('manifest')
  assert.equal(manifest.simulation,true)
- const rows=Object.keys(pins).map((arm,i)=>{
+ const rows=bound(manifest,todo,root).map((arm,i)=>{
    const window=json(arm+'/evidence/window'),audit=json(arm+'/evidence/audit458')
    const [series,id,label,build]=window.identity
    assert.deepEqual(manifest.identities[i],window.identity)
@@ -42,11 +63,11 @@ export function faultsDigest(paths){
    return row
  }))
 }
-export function nativeDigest(root){
+export function nativeDigest(root,todo=false){
  const read=path=>JSON.parse(readFileSync(root+'/'+path+'.json'))
  const manifest=read('manifest')
  assert.equal(manifest.simulation,true)
- const results=Object.keys(pins).map((arm,i)=>{
+ const results=bound(manifest,todo,root).map((arm,i)=>{
    const r=read(arm+'/evidence/window')
    const quality=read(arm+'/evidence/audit458')
    assert.deepEqual(r.identity,manifest.identities[i])
@@ -56,7 +77,10 @@ export function nativeDigest(root){
    assert.equal(r.inputs.length,11)
    assert.equal(r.writes.filter(w=>w.phase==='confirmed').length,2)
    assert.equal(r.failedChecks.length,0,'Native isolated checks failed')
-   if(i){
+   assert.equal(r.guidedRequests,r.meter.calls.length)
+   assert.equal(r.boundary.length,r.guidedRequests)
+   assert.ok(r.boundary.every(x=>x.clean===true&&hex(x.digest)))
+   if(arm!=='single'){
      assert.equal(r.events.filter(e=>e.kind==='upgrade').length,1)
      const tasks=new Map(r.events.filter(e=>e.kind==='saved').map(e=>[e.task,e]))
      for(const role of ['worker','acceptance']){
@@ -120,7 +144,7 @@ export function authorize(file){
 }
 
 // Explicit local operator invocation only. Never fall back from a signed run.
-export function personalOnce(file){
+export function personalOnce(file,todo=false){
  verifyPins()
  for(const registry of ['/etc/pstack-r458.json',userInfo().homedir+'/.pstack-r458']){
    try{lstatSync(registry);throw Error('Use the registered signed channel')}catch(e){if(e.code!=='ENOENT')throw e}
@@ -130,6 +154,7 @@ export function personalOnce(file){
  const plan=JSON.parse(readFileSync(file))
  const {nativeRoot,nativeDigest:proof,preflight,preflightDigest:fast,faults,faultReport,cli,app,issued}=plan
  const scope={mode:'local-once',series:sourceId(),pins,model,arms:['single','old','todo'],seconds:600,upgrade:'isolated-task-only',armTokens:4000000,totalTokens:12000000,armMoney:2000000,totalMoney:6000000}
+ if(todo)Object.assign(scope,{mode:'todo-once',pins:selection(true),arms:['todo'],totalTokens:4000000,totalMoney:2000000,inputs:digest(timeline)})
  assert.deepEqual(plan.scope,scope)
  assert.ok(Number.isSafeInteger(issued)&&issued<=Date.now()&&issued>Date.now()-600000)
  privateDir(nativeRoot)
@@ -139,14 +164,14 @@ export function personalOnce(file){
  const quote={...scope,input:476600,output:476600,currency:'USD',context:128000,completion:4096,expires,estimate:true}
  const spec={nativeRoot,nativeDigest:proof,preflight,preflightDigest:fast,faults,faultReport,cli,app,profile,quote,expires,
    endpoint:'https://tokenapi.deeptimetoken.com/v1/chat/completions',credentialSource:'dsh-deeptime',nonce:digest(['local-once',proof])}
- checkEvidence(spec)
+ checkEvidence(spec,todo)
  consume(nativeRoot,spec)
  return spec
 }
-function checkEvidence(spec){
- assert.equal(spec.nativeDigest,nativeDigest(spec.nativeRoot))
+function checkEvidence(spec,todo=false){
+ assert.equal(spec.nativeDigest,nativeDigest(spec.nativeRoot,todo))
  assert.deepEqual(spec.profile,profile)
- assert.equal(spec.preflightDigest,preflightDigest(spec.preflight))
+ assert.equal(spec.preflightDigest,preflightDigest(spec.preflight,todo))
  assert.equal(spec.faultReport,faultsDigest(spec.faults))
  assert.ok(hex(spec.cli)&&hex(spec.app))
  assert.equal(spec.app,createHash('sha256').update(readFileSync('/Applications/DeepSeek Harness.app/Contents/Resources/app.asar')).digest('hex'))
