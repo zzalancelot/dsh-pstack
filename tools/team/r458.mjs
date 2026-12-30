@@ -75,6 +75,7 @@ function resolve(send){
  const value=result.output[3]
  try{return value.toString()}finally{value.fill(0)}
 }
+export function installed47(){return resolve(false)}
 export function routeStatus(){
  const result={archive:route(archive),installed:route(installedProfile),credentialAvailable:false}
  try{result.credentialAvailable=resolve(false)}catch{}
@@ -97,6 +98,18 @@ export async function receiveOnce(request,body,signal){
    const known=['EPIPE','ECONNRESET','ECONNREFUSED','ENOTFOUND','EAI_AGAIN','ETIMEDOUT','ENETUNREACH','EHOSTUNREACH','UND_ERR_SOCKET','UND_ERR_CONNECT_TIMEOUT','UND_ERR_HEADERS_TIMEOUT','UND_ERR_BODY_TIMEOUT','CERT_HAS_EXPIRED','UNABLE_TO_VERIFY_LEAF_SIGNATURE']
    throw Error('provider '+stage+' '+(signal.aborted?'aborted':known.includes(code)?code:'unknown'))
  }
+}
+// Keep the installed secret inside this module. Only the fixed R47 driver
+// can consume its single local receipt; no generic credential export.
+export async function launch47(){
+ const {consume47,exercise}=await import('./r47-once.mjs')
+ const root=consume47()
+ const key=resolve(true)
+ const send=transport(endpoint,key)
+ return exercise(root,(body,signal)=>{
+   if(JSON.stringify(body).includes(key))throw Error('blocked authentication material')
+   return receiveOnce(send,body,signal)
+ })
 }
 function liveSession(file,personal,todo){
  const spec=personal?personalOnce(file,todo):authorize(file)

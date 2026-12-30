@@ -11,13 +11,14 @@ export function bridge(pool,capacity){
      const value=await agent.turn(text,actions)
      return pool.turn(agent.handle,operation,todo,instruction,value)
    })
-   const response=JSON.parse(output)
+   const response=JSON.parse(output.trim().replace(/^\x60{3}(?:json)?\s*|\s*\x60{3}$/g,''))
+   if(instruction?.allowed&&!instruction.allowed.includes(response.action))throw Error('unexpected decision')
    const send=(action,extra={},suffix=action)=>pool.run(agent.handle,{action,id,revision,
      operation:operation+'-'+suffix,...extra})
    switch(response.action){
      case 'offer':
        if(!Array.isArray(response.items)||!response.items.length||response.items.length>16)throw Error('items')
-       return response.items.map((title,i)=>send('offer',{title},'offer'+i))
+       return send('batch',{items:response.items})
      case 'claim':case 'wait':return send(response.action)
      case 'ready':
        send('verify')

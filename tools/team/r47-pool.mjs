@@ -33,7 +33,7 @@ function evidence(s,p,t,stage,verifier){
  const deps=kids.map(current)
  const proof=verifier(p,structuredClone(t),stage,stage==='review'?structuredClone(current(t)):null,structuredClone(deps))
  require(proof&&typeof proof.passed==='boolean','missing check')
- return {proof,children:deps.map(c=>c.submissionId),revision:t.revision,actor:p.id,id:t.id}
+ return {proof,children:deps.map(c=>c.submissionId),revision:t.revision,actor:p.id,id:t.id,...stage==='review'?{session:p.session??null}:{}}
 }
 function wake(s){
  for(const t of s.todos.filter(t=>t.waiting)){
@@ -55,8 +55,12 @@ function change(s,p,x,verifier){
    require(t.state!=='cancelled','cancelled')
    require(!chain(s,t).some(c=>c.paused&&!(c===t&&['resume','cancel','revise'].includes(action))),'inactive')
  }
+ if(action==='batch'){
+   require(Array.isArray(x.items)&&x.items.length>0&&x.items.length<=16,'items')
+   return x.items.map(title=>change(s,p,{...x,title,action:'offer'},verifier))
+ }
  if(action==='offer'){
-   require(human?id===null:t?.executor===actor&&t.state==='working','executor')
+   require(human?id===null:t?.executor===actor&&['working','changes_requested','stale'].includes(t.state),'executor')
    require(typeof title==='string'&&title.trim()&&title.length<=4096,'title')
    const item={id:s.todos.length+1,parent:id,parentRevision:t?.revision??null,requester:actor,
      executor:null,title,priority,revision:1,state:'open',history:[]}
@@ -66,7 +70,7 @@ function change(s,p,x,verifier){
  }
  require(t,'unknown')
  if(action==='wait'){
-   require(actor===t.executor&&t.state==='working'&&!t.waiting&&children(s,t).length,'wait')
+   require(actor===t.executor&&['working','changes_requested','stale'].includes(t.state)&&!t.waiting&&children(s,t).length,'wait')
    t.waiting=true
    t.waitRevision=t.revision
    t.waitCount=children(s,t).length
@@ -100,7 +104,7 @@ function change(s,p,x,verifier){
      if(action==='review'){
        t.review={...evidence(s,p,t,'review',verifier),submissionId:t.current}
      }else{
-       require(t.review?.submissionId===t.current,'review required')
+       require(t.review?.session===(p.session??null)&&t.review?.submissionId===t.current,'review required')
        if(action==='return'){
          require(typeof x.reason==='string'&&x.reason.trim()&&x.reason.length<2048,'reason')
          t.state='changes_requested'
@@ -145,7 +149,7 @@ export function pool(file,registry,verifier=()=>{throw Error("missing check")}){
    const s=read()
    return {cursor:s.events.length,todos:s.todos.map(t=>({id:t.id,title:t.title,parent:t.parent,
      requester:t.requester,executor:t.executor,revision:t.revision,priority:t.priority,state:t.state,
-     paused:chain(s,t).some(c=>!!c.paused),waiting:!!t.waiting,submissionId:t.current}))}
+     paused:chain(s,t).some(c=>!!c.paused),waiting:!!t.waiting,current:t.current,submissionId:t.current}))}
  }
  function subscribe(cursor,listener){
    require(Number.isSafeInteger(cursor)&&cursor>=0&&cursor<=read().events.length,'cursor')

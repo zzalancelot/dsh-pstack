@@ -169,6 +169,28 @@ test('non-function project gate, missing proof, aliases, drift and Human confirm
 })
 
 import {bridge} from './r47-bridge.mjs'
+test('rework can delegate and resume, reviews remain session bound, invalid batch is atomic',async t=>{
+ const {api,ps:[a,b],registry,dir}=start(t)
+ const send=(p,action,id,extra={})=>api.run(p,op(action,id,{...extra,operation:crypto.randomUUID()}))
+ const agent={handle:a,turn:async()=>JSON.stringify({action:'offer',items:['valid',' ']})}
+ await assert.rejects(bridge(api,capacity(1))(agent,api.read().todos[0],'batch',[]),/title/)
+ assert.equal(api.snapshot().todos.length,1)
+ send(a,'offer',1,{title:'chapter'});send(b,'claim',2)
+ writeFileSync(join(dir,'2P','result.txt'),'draft')
+ send(b,'verify',2)
+ const submissionId=send(b,'submit',2).current
+ send(a,'review',2,{submissionId})
+ registry.detach(a)
+ const next=registry.bind('1P',join(dir,'1P'),{primary:true,kind:'input',session:'replacement'})
+ assert.throws(()=>send(next,'accept',2,{submissionId}),/review required/)
+ send(next,'review',2,{submissionId})
+ send(next,'return',2,{submissionId,reason:'fix'})
+ const snap=api.snapshot().todos[1]
+ assert.equal(snap.current,submissionId)
+ api.turn(b,'repair',snap,'repair')
+ api.turn(b,'repair',snap,'repair','response')
+ assert.equal(send(b,'offer',2,{title:'correct section'}).requester,'2P')
+})
 test('lost reply quarantined across takeover, no model replay or late mutations',async t=>{
  const {api,open,ps:[a,b,c]}=start(t)
  const root=api.read().todos[0]
