@@ -8,7 +8,9 @@ export function todoEdition(dest,patch,stage){
  patch('workspace-full',
  ['let guidance = phase === "live"',`if(teamOn(settings.persistentTeam))return "Todo Full. Keep accepting Human inputs. For new delivery call pstack_task_parallel once with a single owner and original request. No engineering decomposition. Handle queries and controls directly. Do not write, poll or wait. Report only verified outcomes."
     let guidance = phase === "live"`],
- ['const { data, goal, tasks } = parallel ?',`if(tree.data.team?.enabled&&parallel){
+ ['const { data, goal, tasks } = parallel ?',`if(tree.data.team?.enabled&&!args&&!parallel)parallel={tasks:[{}]}
+      if(tree.data.team?.enabled&&parallel){
+        if(!parallel.tasks.length||parallel.tasks.some(t=>t.readOnly)&&!parallel.tasks.every(t=>t.readOnly))throw Error("Specify one uniform owner policy")
         if(!request?.trim())throw Error("Original input required")
         const priority=Math.max(...parallel.tasks.map(t=>t.priority??0))
         parallel={tasks:[{id:"owner-"+tree.data.nextId,readOnly:parallel.tasks.every(t=>t.readOnly===true),prompt:request,title:request.slice(0,70),priority,
@@ -107,7 +109,7 @@ import { postKinds }`],
 import { registerWorkerTools }`],
  ['if (["post", "inbox", "wait-message"].includes(args.action))',`if(args.action==="assist"||args.action==="join")return locked(id,async()=>{
       const tree=await open(id),task=active(tree),goal=lookup(tree,task.goalId)
-      if(!goal.todo||!task.todoOwner||task.todoChild||task.report||task.approvalId||task.pendingWrite||task.stopReason||task.pauseRequested||goal.withdrawal||task.revision!==goal.revision||args.revision!==goal.revision)throw Error('Inactive owner or revision')
+      if(!goal.todo||task.boardWait||task.park||task.replan||!task.todoOwner||task.todoChild||task.report||task.approvalId||task.pendingWrite||task.stopReason||task.pauseRequested||goal.withdrawal||task.revision!==goal.revision||args.revision!==goal.revision)throw Error('Inactive owner or revision')
       const rows=tree.data.tasks.filter(t=>t.todoChild===task.id&&!t.retriedBy)
       if(args.action==="join"){
         if(!Array.isArray(args.to)||!args.to.length||!args.to.every(x=>rows.some(t=>t.id===x))||task.resourceLease||task.resourcePools?.length||task.holdSlot||task.replan)throw Error('Invalid child wait or held resources')
@@ -125,12 +127,13 @@ import { registerWorkerTools }`],
         wake(id)
         return {parked:true}
       }
-      if(job.context?.policy.readOnly||!/^[a-z0-9_.-]{1,48}$/i.test(args.key??'')||!args.message?.trim()||args.message.length>512||task.parentReadOnly||task.taskType!=='development')throw Error('Invalid collaboration request')
+      if(job.context?.policy.readOnly||job.context?.policy.noDelegation||!/^[a-z0-9_.-]{1,48}$/i.test(args.key??'')||!args.message?.trim()||args.message.length>512||task.parentReadOnly||task.taskType!=='development')throw Error('Invalid collaboration request')
       const prior=rows.find(t=>t.helpKey===args.key)
       if(prior){
         if(prior.prompt!==args.message)throw Error('Request key reused')
         return {taskId:prior.id,duplicate:true}
       }
+      if(task.resourceLease)throw Error('Release resource leases before collaboration')
       if(rows.length>=7)throw Error('Helper limit')
       const child=newTask(tree.data,goal,{title:args.message.slice(0,64),prompt:args.message,criteria:[args.message],taskType:'development'},'worker',capabilities(tree.cwd,tools(),{session:tree.session}))
       Object.assign(child,{helpKey:args.key,todoChild:task.id,parallelId:'helper-'+child.id,delivery:'complete',priority:task.priority})
@@ -177,5 +180,5 @@ import { registerWorkerTools }`],
  ['if (owner.inputs) fix.inputs',`if(owner.todoOwner)fix.todoOwner=true
       if(owner.todoChild)fix.todoChild=owner.todoChild
       if (owner.inputs) fix.inputs`])
- patch('workspace-brief',['joinResult:task.joinResult,',`joinResult:task.joinResult,ownerTask:task.todoChild,collaboration:task.todoOwner?"Use assist with key, message and revision when needed. Integrate and rerun checks after helpers finish. Report blockers on failure.":undefined,`])
+ patch('workspace-brief',['const rule = reportOnly(task) ?',`const rule = (task.todoOwner||task.todoChild)&&!policy.readOnly&&!reportOnly(task) ? "Read current files first. Native write/edit automatically requests exact files. Register explicit restrictions when required. On reread, read and regenerate. Never replay uncertain writes. Run appropriate isolated checks before reporting. No writes via checks. Release resource pools before waiting." : reportOnly(task) ?`],['joinResult:task.joinResult,',`joinResult:task.joinResult,ownerTask:task.todoChild,collaboration:task.todoOwner?"Use assist with key, message and revision when needed. Integrate and rerun checks after helpers finish. Report blockers on failure.":undefined,`])
 }

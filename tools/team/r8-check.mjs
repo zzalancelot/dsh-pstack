@@ -67,8 +67,17 @@ async function host(fixed=false){
   await run('workspace'+suffix,process.execPath,['--test','scripts/workspace-tasks.test.mjs'],runtime)
   if(process.argv.includes('--desktop')){
     const app='/Applications/DeepSeek Harness.app/Contents'
+    // Sibling fixture for DSH's versioned write API. Preserve runtime bytes.
+    let testPath='scripts/workspace-tasks.test.mjs'
+    if(process.argv.includes('--write-options')){
+      const fixture=readFileSync(join(runtime,testPath),'utf8')
+      const guard="expected: version ? { kind: 'replaceIfVersion', version } : { kind: 'createIfAbsent' }"
+      if(fixture.split(guard).length!==2)throw Error('Unexpected DSH guard fixture')
+      testPath='scripts/offline-write-options.mjs'
+      writeFileSync(join(runtime,testPath),fixture.replace(guard,'options: { createMode: 0o600, '+guard+' }'),{flag:'wx'})
+    }
     await run('native-file'+suffix,process.env.DSH_TEST_EXECUTABLE??join(app,'MacOS/DeepSeek Harness'),
-      ['--expose-internals','--test','--test-name-pattern=installed DSH publishes','scripts/workspace-tasks.test.mjs'],runtime,
+      ['--expose-internals','--test','--test-name-pattern=installed DSH publishes',testPath],runtime,
       {ELECTRON_RUN_AS_NODE:'1',DSH_HOST_MODULE_ROOT:process.env.DSH_HOST_MODULE_ROOT??join(app,'Resources/app.asar/dsh/node_modules/@deepseek-ai')})
     if(!fixed)await run('desktop',process.execPath,['scripts/acceptance-desktop.mjs'],runtime)
   }
