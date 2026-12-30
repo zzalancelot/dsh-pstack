@@ -105,3 +105,33 @@ test('nested requester only, rework, immutable history, integration and stale',t
  assert.deepEqual(api.read().todos.map(t=>t.state),['stale','stale','stale'])
  assert.throws(()=>decide(h,1,api.read().todos[0].current,'accept'),/submission/)
 })
+
+import {capacity} from './r47-capacity.mjs'
+test('wait survives restart, Full intake remains live, no duplicate wake',async t=>{
+ const {api,open,h,ps:[a,b],registry}=start(t)
+ api.run(a,op('offer',1,{title:'page'}))
+ const slots=capacity(1)
+ await slots.turn(a,()=>api.run(a,op('wait',1)))
+ assert.equal(slots.active,0)
+ const cursor=api.snapshot().cursor
+ const next=open()
+ t.after(next.close)
+ const seen=[]
+ const stop=next.subscribe(cursor,e=>seen.push(e))
+ next.run(h,op('offer',null,{operation:'urgent',title:'other',priority:10}))
+ next.run(b,op('claim',2))
+ writeFileSync(join(registry.who(b).path,'result.txt'),'body')
+ await slots.turn(b,()=>next.run(b,op('verify',2)))
+ next.run(b,op('submit',2))
+ next.run(b,op('submit',2))
+ stop()
+ assert.equal(seen.filter(e=>e.type==='wake').length,1)
+ assert.equal(seen[0].type,'offer')
+ const replay=[]
+ next.subscribe(cursor,e=>replay.push(e))()
+ assert.deepEqual(seen,replay)
+ assert.equal(next.snapshot().todos[0].waiting,false)
+ await Promise.all([slots.turn(a,()=>1),slots.turn(b,()=>2)])
+ assert.equal(slots.peak,1)
+ assert.equal(slots.active,0)
+})

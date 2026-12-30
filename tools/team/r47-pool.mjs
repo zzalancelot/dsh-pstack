@@ -35,6 +35,16 @@ function evidence(s,p,t,stage,verifier){
  require(proof&&typeof proof.passed==='boolean','missing check')
  return {proof,children:deps.map(c=>c.submissionId),revision:t.revision,actor:p.id,id:t.id}
 }
+function wake(s){
+ for(const t of s.todos.filter(t=>t.waiting)){
+   const group=children(s,t)
+   const cancelled=t.state==='cancelled'||t.waitRevision!==t.revision
+   if(!cancelled&&chain(s,t).some(c=>c.paused))continue
+   if(!cancelled&&group.length===t.waitCount&&group.some(c=>!['accepted','submitted','stale'].includes(c.state)))continue
+   t.waiting=false
+   emit(s,t,cancelled?'wait_cancelled':'wake',t.executor)
+ }
+}
 function change(s,p,x,verifier){
  const actor=p.id,human=actor==='Human'
  const {action,id,title,priority=0}=x
@@ -55,7 +65,12 @@ function change(s,p,x,verifier){
    return item
  }
  require(t,'unknown')
- if(['verify','submit'].includes(action)){
+ if(action==='wait'){
+   require(actor===t.executor&&t.state==='working'&&!t.waiting&&children(s,t).length,'wait')
+   t.waiting=true
+   t.waitRevision=t.revision
+   t.waitCount=children(s,t).length
+ }else if(['verify','submit'].includes(action)){
    require(actor===t.executor,'executor')
    if(action==='verify'){
      require(['working','changes_requested','stale'].includes(t.state),'state')
@@ -121,14 +136,36 @@ export function pool(file,registry,verifier=()=>{throw Error("missing check")}){
  chmodSync(file,0o600)
  db.exec('CREATE TABLE IF NOT EXISTS pool(id INTEGER PRIMARY KEY, data TEXT)')
  const read=()=>JSON.parse(db.prepare('SELECT data FROM pool WHERE id=1').get()?.data??'{"todos":[],"events":[],"ops":{}}')
+ const listeners=new Set()
+ function snapshot(){
+   const s=read()
+   return {cursor:s.events.length,todos:s.todos.map(t=>({id:t.id,title:t.title,parent:t.parent,
+     requester:t.requester,executor:t.executor,revision:t.revision,priority:t.priority,state:t.state,
+     paused:chain(s,t).some(c=>!!c.paused),waiting:!!t.waiting,submissionId:t.current}))}
+ }
+ function subscribe(cursor,listener){
+   require(Number.isSafeInteger(cursor)&&cursor>=0&&cursor<=read().events.length,'cursor')
+   const deliver=events=>{
+     for(const e of events)if(e.seq>cursor){
+       cursor=e.seq
+       const {review,...safe}=e
+       listener(JSON.parse(JSON.stringify(safe)))
+     }
+   }
+   listeners.add(deliver)
+   try{deliver(read().events)}catch(e){listeners.delete(deliver);throw e}
+   return ()=>listeners.delete(deliver)
+ }
  function tx(fn,boot=false){
    db.exec('BEGIN IMMEDIATE')
    try{
      const s=read()
      require(boot||s.epoch===epoch,'fenced')
      const out=fn(s)
+     wake(s)
      db.prepare('INSERT OR REPLACE INTO pool VALUES(1,?)').run(JSON.stringify(s))
      db.exec('COMMIT')
+     for(const deliver of listeners)try{deliver(s.events)}catch{listeners.delete(deliver)}
      return structuredClone(out)
    }catch(e){db.exec('ROLLBACK');throw e}
  }
@@ -153,7 +190,7 @@ export function pool(file,registry,verifier=()=>{throw Error("missing check")}){
    return tx(s=>{
      const key=digest([p.id,x.operation]),prior=s.ops[key]
      if(prior){require(prior.hash===digest(x),'operation collision');return prior.result}
-     const result=structuredClone(change(s,p,x,verifier))
+     const result=JSON.parse(JSON.stringify(change(s,p,x,verifier)))
      s.ops[key]={hash:digest(x),result}
      return result
    })
@@ -163,5 +200,5 @@ export function pool(file,registry,verifier=()=>{throw Error("missing check")}){
    return s.todos.filter(t=>t.state==='open'&&!chain(s,t).some(c=>c.paused||c.executor===id))
      .sort((a,b)=>b.priority-a.priority||a.id-b.id)
  }
- return {read,run,refresh,available,close:()=>db.close()}
+ return {read,run,refresh,available,subscribe,snapshot,close:()=>db.close()}
 }
