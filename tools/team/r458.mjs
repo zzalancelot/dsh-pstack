@@ -77,6 +77,23 @@ export function routeStatus(){
  try{result.credentialAvailable=resolve(false)}catch{}
  return result
 }
+// Keep failure telemetry bounded. Never serialize an upstream exception, URL or body.
+export async function receiveOnce(request,body,signal){
+ let stage='headers'
+ try{
+   const response=await request(body,signal)
+   stage='body'
+   if(!response.ok){
+     stage='HTTP '+response.status
+     throw Error()
+   }
+   return await response.text()
+ }catch(error){
+   const code=error?.cause?.code??error?.code
+   const known=['EPIPE','ECONNRESET','ECONNREFUSED','ENOTFOUND','EAI_AGAIN','ETIMEDOUT','ENETUNREACH','EHOSTUNREACH','UND_ERR_SOCKET','UND_ERR_CONNECT_TIMEOUT','UND_ERR_HEADERS_TIMEOUT','UND_ERR_BODY_TIMEOUT','CERT_HAS_EXPIRED','UNABLE_TO_VERIFY_LEAF_SIGNATURE']
+   throw Error('provider '+stage+' '+(signal.aborted?'aborted':known.includes(code)?code:'unknown'))
+ }
+}
 function liveSession(file,personal){
  const spec=personal?personalOnce(file):authorize(file)
  const key=spec.credentialSource==='dsh-deeptime'?resolve(true):process.env.PSTACK_R458_TOKEN
@@ -185,9 +202,7 @@ async function brokerFor(spec,meter,state,fault,fail,signal,remaining,journal,gu
        assert.ok(remaining()>0&&!signal.aborted)
        guard()
        state.outbound++
-       const response=await spec.request(body,deadline)
-       assert.ok(response.ok,'provider HTTP '+response.status)
-       text=await response.text()
+       text=await receiveOnce(spec.request,body,deadline)
      }else{
        if(['timeout','pending','unknown','late','concurrent'].includes(fault))await wait(60000,null,{signal:deadline})
        text=spec.native?stream(body,state):JSON.stringify({usage:fault==='missing'?undefined:{prompt_tokens:7,completion_tokens:2,total_tokens:9}})
