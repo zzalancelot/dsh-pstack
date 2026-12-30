@@ -1,0 +1,136 @@
+import {hostCases} from './r-host-tests.mjs'
+hostCases('r45',5,`
+const db=async f=>JSON.parse(await readFile(join(f.cwd,'.pstack/workspace-tasks/root.json')))
+test('r45 host cold-reloads 100 pending Todos without granting or redispatching',async t=>{
+ const f=await fullFixture(t,{team:'standard'})
+ for(let i=0;i<100;i++)await teamBatch(f,'request'+i,[{id:'one',prompt:'request'+i}])
+ await f.sync()
+ const before=await db(f)
+ assert.equal(before.todoBoard.todos.length,100)
+ await f.unload()
+ const service=f.make()
+ const list=await service.list(f.root)
+ const cold=await db(f)
+ assert.equal(list.length,100,'list')
+ assert.equal(cold.todoBoard.sequence,before.todoBoard.sequence,JSON.stringify([before.todoBoard.todos[0],cold.todoBoard.todos[0]]))
+ assert.deepEqual(cold.tasks.map(x=>[x.id,x.approvalId]),before.tasks.map(x=>[x.id,x.approvalId]))
+ assert.equal(f.calls.filter(([k])=>k==='create').length,0)
+})
+test('r45 hung writer releases only contending session slot',async t=>{
+ const f=await fullFixture(t,{team:'lite',concurrency:2})
+ await f.unload()
+ Object.assign(f.settings,{teamGovernance:true,teamModels:2})
+ f.tasks=f.make()
+ await f.tasks.setEnabled('root',true)
+ const start=async id=>f.started((await teamBatch(f,id,[{id,prompt:id}])).tasks[0],f.tasks)
+ const a=await start('alpha'),b=await start('beta'),c=await start('gamma')
+ assert.equal(c.status,'queued')
+ const step=x=>f.ctx.hooks.get('agent/pre-step')({agent:f.agents.get(x.sessionId),step:2,turn:1},async()=>({kind:'enter',messages:[]}))
+ const events=[]
+ const channel=(await import('node:diagnostics_channel')).channel('pstack.capacity')
+ const log=e=>events.push(e)
+ channel.subscribe(log);t.after(()=>channel.unsubscribe(log))
+ await step(a);await step(b)
+ const put=(x,p,fn)=>f.tasks.withWriteLease(f.agents.get(x.sessionId).session,f.cwd,{path:p},fn)
+ const latch=deferred(),entered=deferred()
+ await put(a,'unit',()=>writeFile(join(f.cwd,'unit'),'A'))
+ const held=put(a,'unit',async()=>{entered.resolve();await latch.promise;await writeFile(join(f.cwd,'unit'),'AA')})
+ await Promise.race([entered.promise,held])
+ assert.equal(events.filter(e=>e.action==='release').length,0)
+ const waiting=put(b,'unit',()=>assert.fail('stale replay'))
+ const started=await new Promise((resolve,reject)=>{
+   const timer=setTimeout(()=>reject(Error('no independent progress')),2000)
+   const ctl=f.services.sessionController,original=ctl.prompt
+   ctl.prompt=arg=>{clearTimeout(timer);resolve(arg);return original(arg)}
+ })
+ const other=await f.started(f.tasks.get(f.root,c.id),f.tasks)
+ assert.equal(other.status,'running')
+ assert.ok(started)
+ await step(other)
+ assert.equal(events.filter(e=>e.action==='release'&&e.id===b.sessionId).length,1)
+ assert.equal(Math.max(...events.map(e=>e.models)),2)
+ const board=(await db(f)).todoBoard
+ assert.equal(board.todos[1].tasks[0].wait,'file')
+ await put(other,'other',()=>writeFile(join(f.cwd,'other'),'C'))
+ latch.resolve();await held
+ await f.tasks.full.control('root',{goalId:(await db(f)).goals[2].id,action:'cancel',taskId:c.id},'user')
+ await f.tasks.list(f.root)
+ assert.equal((await waiting).value.state,'reread')
+ assert.equal(f.calls.filter(([k])=>k==='wait').length,0)
+ assert.equal((await db(f)).tasks[1].fileWaits,undefined)
+})
+test('r45 interrupted live waiter, old service and unknown write remain fenced',async t=>{
+ const f=await fullFixture(t,{team:'lite',concurrency:2})
+ const start=async id=>f.started((await teamBatch(f,id,[{id,prompt:id}])).tasks[0])
+ const a=await start('alpha'),b=await start('beta')
+ const entered=deferred(),gate=deferred(),parked=deferred()
+ const commits=(await import('node:diagnostics_channel')).channel('pstack.persist')
+ const observe=({data})=>{if(data.tasks[1]?.fileWaits?.length)parked.resolve()}
+ commits.subscribe(observe);t.after(()=>commits.unsubscribe(observe))
+ const put=(x,fn)=>f.tasks.withWriteLease(f.agents.get(x.sessionId).session,f.cwd,{path:'held'},fn)
+ const hung=put(a,async()=>{entered.resolve();await gate.promise;return {isError:false}})
+ await Promise.race([hung,entered.promise])
+ const waiting=put(b,()=>assert.fail('replayed'))
+ const failed=assert.rejects(waiting,/cancelled|abort/i)
+ await Promise.race([parked.promise,waiting])
+ await f.unload()
+ await failed
+ gate.resolve();await assert.rejects(hung,/Host stopped/)
+ f.states.get(b.sessionId).running=false
+ f.states.get(a.sessionId).running=false
+ const service=f.make()
+ await service.list(f.root)
+ const d=await db(f)
+ assert.equal(d.tasks[0].pendingWrite.file,'held')
+ assert.notEqual(d.tasks[1].status,'running')
+ assert.equal(d.tasks[1].fileWaits,undefined)
+ await assert.rejects(put(b,()=>assert.fail('late')),/Stale|Inactive|unload|Unconfirmed|grant/)
+})
+test('r45 cancel queued request without unlocking writer',async t=>{
+ const f=await fullFixture(t,{team:'lite'})
+ const start=async id=>f.started((await teamBatch(f,id,[{id,prompt:id}])).tasks[0])
+ const a=await start('alpha'),b=await start('beta')
+ const entered=deferred(),gate=deferred(),cancel=new AbortController()
+ const held=f.tasks.withWriteLease(f.agents.get(a.sessionId).session,f.cwd,{path:'unit'},async()=>{entered.resolve();await gate.promise;await writeFile(join(f.cwd,'unit'),'A')})
+ await Promise.race([held,entered.promise])
+ const other=f.agents.get(b.sessionId)
+ const waiting=f.tasks.withWriteLease(other.session,f.cwd,{path:'unit'},()=>assert.fail('cancelled'),undefined,{name:'edit',agent:other,signal:cancel.signal})
+ cancel.abort()
+ await assert.rejects(waiting,/cancelled|stale/i)
+ assert.ok((await db(f)).tasks[0].pendingWrite)
+ gate.resolve();await held
+ assert.equal(await readFile(join(f.cwd,'unit'),'utf8'),'A')
+})
+test('r45 two model slots held by owners transferred to helpers',async t=>{
+ const f=await fullFixture(t,{team:'lite',concurrency:2})
+ await f.unload()
+ Object.assign(f.settings,{teamGovernance:true,teamModels:2})
+ f.tasks=f.make()
+ await f.tasks.setEnabled('root',true)
+ const events=[]
+ const channel=(await import('node:diagnostics_channel')).channel('pstack.capacity')
+ const track=e=>events.push(e)
+ channel.subscribe(track);t.after(()=>channel.unsubscribe(track))
+ const step=x=>f.ctx.hooks.get('agent/pre-step')({agent:f.agents.get(x.sessionId),step:2,turn:1},async()=>({kind:'enter',messages:[]}))
+ const children=[],parents=[]
+ for(const id of ['alpha','beta']){
+   const p=await f.started((await teamBatch(f,id,[{id,prompt:id}])).tasks[0],f.tasks)
+   parents.push(p)
+   await step(p)
+ }
+ for(const p of parents)children.push((await f.work(p,{action:'assist',key:'key',message:'build',revision:1})).taskId)
+ for(const [i,p] of parents.entries()){
+   await f.work(p,{action:'join',revision:1,condition:'all-completed',to:[children[i]]})
+   f.stop(p)
+ }
+ await f.tasks.list(f.root)
+ for(const id of children){
+   const child=await f.started(f.tasks.get(f.root,id),f.tasks)
+   assert.equal(child.status,'running')
+   await step(child)
+ }
+ assert.deepEqual(events.filter(x=>x.action==='release').map(e=>e.id),parents.map(p=>p.sessionId))
+ assert.equal(events.filter(e=>e.action==='acquire').length,4)
+ assert.equal(Math.max(...events.map(e=>e.models)),2)
+})
+`)

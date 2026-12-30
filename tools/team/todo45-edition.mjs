@@ -100,4 +100,44 @@ export function outcome`])
     joinResult:task.joinResult,
     toolPolicy:`])
 
+ include('todo45-turns')
+ patch('todo-locks',['JSON.stringify([o.coordinator,o.task','JSON.stringify([o.workspace,o.coordinator,o.task'])
+ patch('workspace-tasks',['const owner={agent:exec?.agent.session.id','const owner={workspace:cwd,agent:exec?.agent.session.id'])
+ patch('workspace-tasks',
+ ['import { remember, witnessed',`import { enterFile,signalTurns,restoreTurns } from './todo45-turns.mjs'
+import { remember, witnessed`],
+ ['recover(data); fence(data);','recover(data); fence(data);const restoredTurns=await restoreTurns(data,stateOf)'],
+ ['let recoveredQueue = repairedDelivery','let recoveredQueue = restoredTurns || repairedDelivery'],
+ ['await persist(tree);','await persist(tree);signalTurns(data.tasks)'],
+ ['if(fileLocks.level(key))tree.budget?.end(owner.agent)\n      const lease=await fileLocks.acquire(cwd,[path],owner,exec?.signal)',`const lease=await enterFile(tree,t,path,file,owner,exec,shutdown.signal,concurrency,locked,save,schedule)`],
+ ['const t=tree?.data.tasks.find(x=>x.id===job.taskId)','if(shutdown.signal.aborted)throw Error("Stale host");const t=tree?.data.tasks.find(x=>x.id===job.taskId)'],
+ ['const stale=()=>exec?.signal?.aborted','const stale=()=>shutdown.signal.aborted||exec?.signal?.aborted'],
+ ['if(t.fileLease?.token===lease.token)','if(!shutdown.signal.aborted&&t.fileLease?.token===lease.token)'],
+ ['journal?.ready();','if(handoff&&shutdown.signal.aborted)throw Error("Stale host");journal?.ready();'],
+ ['journal.finish()','if(handoff&&shutdown.signal.aborted)throw Error("Host stopped during write");journal.finish()'])
+ patch('workspace-scheduler',
+ ['import { sleepIdle,',`import { yielding } from './todo45-turns.mjs'
+import { sleepIdle,`],
+ ['const live = data.tasks.filter((task) => LIVE.has(task.status) || holdsSlot(task));',`const occupants=data.tasks.filter(t=>LIVE.has(t.status)||holdsSlot(t))
+        const live = occupants.filter(t=>!yielding(t));`],
+ ['live.some((peer) => conflicts(peer, task))','occupants.some(peer=>yielding(peer)&&conflicts(peer,task)) || live.some((peer) => conflicts(peer, task))'])
+ patch('todo-board',
+ ['wait:t.approvalId?',`fileWaits:t.fileWaits?.map(w=>({...w})),wait:t.fileWaits?.length?'file':t.approvalId?`],
+ ['if(t.resourceLease||t.pendingWrite||t.granted)b.resources.push({task:t.id,','if(t.resourceLease||t.pendingWrite||t.granted||t.fileWaits?.length)b.resources.push({task:t.id,queue:t.fileWaits?.map(w=>({...w})),'])
+
+ patch('todo-board',
+ ['lease:t.fileLease?.lease,expires:t.fileLease?.expires','lease:t.fileLease?.lease,token:t.fileLease?.token,expires:t.fileLease?.expires'],
+ ['if(b)return structuredClone({...b,events:b.events.slice(-10)})',`if(b){
+   const view=structuredClone({...b,events:b.events.slice(-10)})
+   for(const r of view.resources)if(r.token&&![...locks.active.values()].some(l=>l.token===r.token&&(l.busy||l.expires>Date.now()))){
+     r.grant=[];delete r.token;delete r.lease;delete r.expires
+   }
+   return view
+ }`])
+ patch('workspace-tasks',
+ ['const key=canonical(cwd,path)','canonical(cwd,path)'],
+ ['const selected = payload.modelSelection','if(task?.fileWaits?.some(w=>w.agent===payload.agent.session.id))return {kind:"reject"};const selected = payload.modelSelection'])
+ patch('workspace-goals',
+ ['t !== task && t.granted && unfinished(t) && t.writeScopes.length','t !== task && t.granted && unfinished(t) && t.writeScopes.length && !t.fileWaits?.some(w=>w.yielded)'])
+
 }
