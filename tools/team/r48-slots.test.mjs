@@ -1,0 +1,41 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {slots} from './r48-slots.mjs'
+const p=(id,priority=0)=>({id,owner:id+'P',priority})
+test('safe-point preemption, FIFO, reprioritization and cancellation',async()=>{
+ const events=[],s=slots((type,row)=>events.push({type,...row}))
+ const a=await s.acquire('model',p(1)),b=await s.acquire('model',p(2))
+ const resume=s.acquire('model',p(3)),urgent=s.acquire('model',p(4))
+ s.adjust(4,10)
+ a()
+ const release=await urgent
+ assert.equal(events.at(-1).task,4)
+ assert.ok(events.some(e=>e.type==='preempt'&&e.by===4))
+ release();(await resume)();b()
+ const c=await s.acquire('check',p(1))
+ const ctrl=new AbortController()
+ const wait=s.acquire('check',p(2),ctrl.signal)
+ ctrl.abort()
+ await assert.rejects(wait,/cancelled/)
+ s.adjust(4,0)
+ const order=[]
+ const jobs=[3,4].map(i=>s.use('check',p(i),()=>order.push(i)))
+ c()
+ await Promise.all(jobs)
+ assert.deepEqual(order,[3,4])
+ assert.equal(s.residual,0)
+})
+test('starvation bound and global stop retain in-flight accounting',async()=>{
+ const order=[],s=slots(()=>{},3)
+ const release=await s.acquire('check',p(1))
+ const jobs=[2,3,4,5,6,7].map(i=>s.use('check',p(i,i===2?0:10),()=>order.push(i)))
+ release()
+ await Promise.all(jobs)
+ assert.equal(order.indexOf(2),3)
+ const end=await s.acquire('write',p(3))
+ s.stop()
+ await assert.rejects(s.acquire('write',p(4)),/stopped/)
+ assert.equal(s.residual,1)
+ end()
+ assert.equal(s.residual,0)
+})
