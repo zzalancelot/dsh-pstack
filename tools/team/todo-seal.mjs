@@ -1,5 +1,6 @@
 import {watch,lstatSync} from 'node:fs'
 import {join,dirname,basename} from 'node:path'
+import {closure} from './r467-project.mjs'
 import {inspect} from './r-journal.mjs'
 
 function version(root,file){
@@ -23,6 +24,7 @@ export function sealCandidate(tree,g,review){
      sources.set(src?.goalId,dep.revision)
    }
  }
+ closure(tree.cwd,baseline,files)
  const records=[]
  for(const file of files){
    const v=version(tree.cwd,file)

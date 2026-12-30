@@ -35,6 +35,7 @@ function stage2(patch,include){
  patch('worker-tools',['For an atomic set, read current files','Ordinary work: read and use native edit/write directly within the approved scope. No file commands required. Only for an optional atomic reservation, read current files'])
 }
 function stage3(patch,include){
+ include('r467-project')
  include('r46-version')
  patch('worker-checks',['import {bindComponent}',"import {stamp,archive} from './r46-version.mjs'\nimport {bindComponent}"],
  ['t.checks.push(attempt);',`if(suite==='node'&&lookup(tree,t.goalId)?.todo)attempt.version=await stamp(tree,t)
