@@ -80,4 +80,10 @@ import { begin, recover, inspect } `],
     async nativeWrite(session, cwd, args, execute, probe) {`],
  ['!task?.granted || task.checkpoint || task.park || !task.writeScopes.length',`!task || (!(task.todoOwner||task.todoChild)||task.writeScopes.length)&&(!task.granted||!task.writeScopes.length) || task.checkpoint || task.park`],
  ['job.writeScopes.length && !job.writeScopes.some','!task?.autoFiles && job.writeScopes.length && !job.writeScopes.some'])
+ if(stage<41)return
+ include('todo-board')
+ patch('workspace-tasks',['import { locks as fileLocks',`import { projectTodos, boardView } from './todo-board.mjs'
+import { locks as fileLocks`],
+ ['recordDeliveries(data);capture(data);','recordDeliveries(data);capture(data);projectTodos(data);'],
+ ['delivery:overview(tree.data)','todo:boardView(tree.data),delivery:overview(tree.data)'])
 }
