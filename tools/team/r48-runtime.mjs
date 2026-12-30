@@ -51,7 +51,7 @@ export function runtime(root,api,max=200){
        return result
      },signal)
    }
-   async function deliver(checker){
+   async function deliver(checker,outputs=scope){
      check()
      assert.ok(![...io.tickets.values()].some(r=>r.data.task===t.id),'pending write')
      const evidence=await resources.use('check',t,async()=>{
@@ -61,7 +61,8 @@ export function runtime(root,api,max=200){
        const contents=Object.fromEntries(scope.map(f=>[f,readFileSync(join(root,f),'utf8')]))
        assert.equal(await checker(contents),true,'check failed')
        assert.deepEqual(stamps(),before)
-       return {passed:true,files:before}
+       assert.ok(outputs.every(f=>scope.includes(f)))
+       return {passed:true,files:before.filter(v=>outputs.includes(v.file)),inputs:before}
      },signal)
      check()
      api.submit(h,t,evidence)

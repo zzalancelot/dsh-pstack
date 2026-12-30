@@ -55,7 +55,7 @@ export function full(file,root){
    tx(s=>{
      for(const t of s.todos)if(['submitted','accepted'].includes(t.state)){
        let fresh=false
-       try{fresh=t.evidence.files.every(f=>version(root,f.file)===f.digest)}catch{}
+       try{fresh=(t.evidence.inputs??t.evidence.files).every(f=>version(root,f.file)===f.digest)}catch{}
        if(!fresh||t.deps.some(d=>!['submitted','accepted'].includes(s.todos[d-1].state))){
          t.state='stale';t.reason='version changed'
          emit(s,'stale',{task:t.id,reason:t.reason})
@@ -180,7 +180,7 @@ export function full(file,root){
  function submit(h,v,evidence){
    return tx(s=>{
      const t=valid(s,h,v)
-     assert.ok(evidence?.passed&&evidence.files?.length&&evidence.files.every(({file,digest})=>
+     assert.ok(evidence?.passed&&evidence.inputs?.every(x=>version(root,x.file)===x.digest)&&evidence.files?.length&&evidence.files.every(({file,digest})=>
        s.events.some(e=>e.type==='confirmed'&&e.task===t.id&&e.generation===t.generation&&e.files.includes(file)&&e.after[e.files.indexOf(file)]===digest)),'unverified')
      t.state='submitted';t.evidence=evidence
      emit(s,'submitted',{task:t.id,p:t.owner,revision:t.revision,evidence})

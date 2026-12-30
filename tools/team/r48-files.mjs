@@ -51,7 +51,7 @@ export function files(root,slots,record,old=[]){
      assert.ok(!signal?.aborted&&!tickets.has(op))
      assert.deepEqual(group.map(f=>version(root,f)),before,'external edit')
      record('dispatch',{...data,before})
-     tickets.set(op,{lease,release,data,id,check})
+     tickets.set(op,{lease,release,data,id,check,before})
    }catch(e){release?.('rejected');lease.finish();throw e}
  }
  function finish(op,ok){

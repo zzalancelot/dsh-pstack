@@ -1,7 +1,8 @@
 // Copied into the private CLI profile only. No dispatch from chat text.
+import {registerPublicTool} from '../../lib/tool-surface.mjs'
 import {apply as install} from './r458-observer.mjs'
 export const name='shared-project-guard'
-export const inject=['agents','subagents']
+export const inject=['agents','subagents','tools']
 export function apply(ctx){
  const endpoint=new URL(process.env.BROKER+'/tool')
  if(endpoint.protocol!=='http:'||endpoint.hostname!=='127.0.0.1')throw Error('offline only')
@@ -13,6 +14,16 @@ export function apply(ctx){
    if(!result.ok)throw Error('dispatch unavailable')
    return result.json()
  }
+ registerPublicTool(ctx.get('tools'),{
+   name:'pstack_delivery',description:'Report only your current assignment. Submission requires an independent host check.',
+   parameters:{type:'object',additionalProperties:false,required:['status','reason'],properties:{
+     status:{type:'string',enum:['submit','blocked']},reason:{type:'string',minLength:1,maxLength:500}}},
+   output:{schema:{type:'object',additionalProperties:true},render:(_,v)=>[{type:'text',text:JSON.stringify(v)}]},
+   async execute({status,reason},exec){
+     if(!root||exec.agent?.session?.id!==root)throw Error('not primary')
+     return post({stage:'report',root,status,reason})
+   }
+ },agent=>!agent.session.header?.parentSession)
  ctx.on('session/event',(s,{type,data})=>{
    if(type==='user/message'&&!s.header?.parentSession)root??=s.id
    if(type!=='tool/result')return
@@ -25,6 +36,7 @@ export function apply(ctx){
    const s=exec.agent?.session,a=exec.arguments??{}
    if(!root||!s||!exec.callId)return deny('missing session')
    // No escape through shell, patch, filesystem management, custom checks or jobs.
+   if(exec.name==='pstack_delivery'&&s.id===root)return next()
    if(['todo_write','list_agents','wait_agent','subagent','subagent_fork'].includes(exec.name))return next()
    if(!['write','read','edit'].includes(exec.name))return deny('unsupported in shared experiment')
    const file=a.file_path??a.path
