@@ -27,4 +27,19 @@ export function upgrade(dest,patch,stage){
    return 'Missing or stale export receipt for '+file
  }
  return`])
+ if(stage<32)return
+ include('r-lineage')
+ patch('workspace-goals',
+ ['async function changedInput(tree, task, beforeStart = false) {',`import {ordered,regressions} from './r-lineage.mjs'
+async function changedInput(tree, task, beforeStart = false) {`],
+ ['const versions = (task.plannedDependencies ?? []).flatMap((id) => dependency(tree, id).outputVersion ?? []).filter',`const selected=ordered(tree.data,task,(task.plannedDependencies??[]).map(id=>dependency(tree,id)))
+  if(!selected)return "Changed prerequisite output: unproven succession"
+  const versions=selected.filter`],
+ ['acceptance.criteria.push(...routing(goal,deliverables));',`const prior=regressions(tree.data,goal,deliverables)
+    if(prior.length){
+      acceptance.regressions=prior
+      acceptance.criteria.push("Recheck previous behavior through the current entry; retain withdrawals. "+JSON.stringify(prior))
+      acceptance.mandatorySuites=["node"]
+    }
+    acceptance.criteria.push(...routing(goal,deliverables));`])
 }
