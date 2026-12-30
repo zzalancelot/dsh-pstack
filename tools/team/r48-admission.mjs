@@ -72,7 +72,7 @@ export function audit(root){
  assert.ok(total.tokens<=scope.totalTokens&&total.money<=scope.totalMoney)
  const hosts=events.filter(e=>e.type==='host')
  const states=state.todos.map(t=>t.state)
- const common={auditConsistent:true,stopped,reason:ledger.failure,unresolved:accounting.unresolved,
+ const common={auditConsistent:true,stopped,reason:ledger.failure??null,unresolved:accounting.unresolved,
    businessSuccess:!stopped&&states.length===4&&states.every(x=>x==='submitted')&&summary.business.every(Boolean)}
  if(stopped)return {...common,digest,offline:ledger.offline,requests:ledger.calls.length,outbound:ledger.outbound,total,states,
    receipts:accounting.result.map(r=>r.status)}
@@ -123,7 +123,9 @@ export async function preflight(){
  const report=audit(root)
  eligible(report)
  fs.writeFileSync(join(root,'proof.json'),JSON.stringify({issued:Date.now(),version,report}),{flag:'wx',mode:0o600})
+ verifyAdmission(root,version.commit)
  console.log(report)
+ return root
 }
 export function eligible(report){
  assert.ok(report.auditConsistent&&report.offline===true&&report.outbound===0&&!report.stopped&&
@@ -131,26 +133,35 @@ export function eligible(report){
 }
 export function validatePlan(plan,version,now){
  assert.deepEqual(plan.version,version)
- assert.ok(plan.issued<=now&&plan.issued>now-600000&&plan.report.offline===true&&plan.report.outbound===0)
+ assert.ok(Number.isSafeInteger(plan.issued)&&plan.issued<=now&&plan.issued>now-600000&&plan.report.offline===true&&plan.report.outbound===0)
 }
-// The proof is not authorization. Only a separately approved operator launch
-// can enter this code. No history, fallback route or reusable run token.
-export function consume(){
- const [,,action,proof,commit]=process.argv
- assert.equal(fs.realpathSync(process.argv[1]),new URL('./r48-release.mjs',import.meta.url).pathname)
- assert.equal(action,'--approved-r488')
+const marker='/private/tmp/r488-bf446053-b573-4805-9af1-a51ee27cf27f.used'
+// Read-only. Never accept a caller-supplied build, audit, clock or marker.
+export function verifyAdmission(proof,commit){
  assert.match(proof,/^\/private\/tmp\/r488-check-[A-Za-z0-9]{6}$/)
  const dir=fs.lstatSync(proof)
  assert.ok(dir.isDirectory()&&dir.uid===process.getuid()&&!(dir.mode&0o077))
- const plan=JSON.parse(fs.readFileSync(join(proof,'proof.json')))
+ const path=join(proof,'proof.json'),stat=fs.lstatSync(path)
+ assert.ok(stat.isFile()&&stat.uid===process.getuid()&&!(stat.mode&0o077)&&stat.nlink===1)
+ const plan=JSON.parse(fs.readFileSync(path))
  const current=build()
  validatePlan(plan,current,Date.now())
  assert.equal(commit,current.commit)
  assert.deepEqual(plan.report,audit(proof))
  eligible(plan.report)
+ assert.equal(fs.lstatSync(marker,{throwIfNoEntry:false}),undefined,'already consumed')
+ return {current,plan}
+}
+// Identity and the exclusive write belong only to the release path.
+export function consume(){
+ assert.equal(process.argv.length,5)
+ const [,,action,proof,commit]=process.argv
+ assert.equal(fs.realpathSync(process.argv[1]),new URL('./r48-release.mjs',import.meta.url).pathname)
+ assert.equal(action,'--approved-r488')
+ const {current,plan}=verifyAdmission(proof,commit)
  const root=fs.mkdtempSync('/private/tmp/r488-run-')
  const record=JSON.stringify({root,current,issued:Date.now(),proof,digest:hash(plan)})
- fs.writeFileSync('/private/tmp/r488-bf446053-b573-4805-9af1-a51ee27cf27f.used',record,{flag:'wx',mode:0o600})
+ fs.writeFileSync(marker,record,{flag:'wx',mode:0o600})
  fs.writeFileSync(join(root,'plan.json'),record,{flag:'wx',mode:0o600})
  console.log(root)
  return root
