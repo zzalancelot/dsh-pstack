@@ -91,4 +91,17 @@ async function changedInput(tree, task, beforeStart = false) {`],
    ready(){try{guard?.ready()`],
    ['entry.after=after','if(entry.dispatch)entry.receipt=task.lastTool={...entry.dispatch,phase:"returned",at:Date.now()};entry.after=after'])
  patch('r-close',['waiting:t.resumeTicket',`tool:t.lastTool,unconfirmed:!!t.pendingWrite,waiting:t.resumeTicket`])
+ if(stage<34)return
+ include('r-scope')
+ patch('worker-checks',
+ ['import {safePath as safeComponent}',"import {bindComponent} from './r-scope.mjs'\nimport {safePath as safeComponent}"],
+ ['attempt.componentFile=file',`attempt.componentFile=file
+        attempt.binding=bindComponent(tree.cwd,t,file)`],
+ ['Object.assign(record, evidence);',`if(file&&record.binding!==bindComponent(tree.cwd,t,file))throw Error("Component inputs changed")
+        Object.assign(record, evidence);`])
+ patch('workspace-full',
+ ['import {arm,ready,closeout}',"import {componentIssue} from './r-scope.mjs'\nimport {arm,ready,closeout}"],
+ ['const stale = await changedInput(tree, task);\n        if (stale) return { accepted: false, reason: stale };',`const stale = await changedInput(tree, task)??componentIssue(tree.cwd,task)
+        if (stale) return { accepted: false, reason: stale };`])
+ patch('workspace-brief',['pointing to a focused .test.mjs.', 'using the assigned test itself or a .test.mjs directly importing your output. Retry the same failing component.'])
 }

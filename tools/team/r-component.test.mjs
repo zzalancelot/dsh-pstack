@@ -11,6 +11,7 @@ test('r26 scoped evidence releases successor but never replaces aggregate review
  await publish(first,'part.mjs')
  const check=(task,componentFile)=>f.definitions.get('pstack_check').definition.execute({suite:'node',componentFile},{agent:f.agents.get(task.sessionId),signal:new AbortController().signal})
  await assert.rejects(check(first,'../escape.test.mjs'),/component/)
+ await writeFile(join(f.cwd,'part.test.mjs'),"import './part.mjs'")
  const normal=f.services.tools.execute
  f.services.tools.execute=async req=>{
    assert.ok(JSON.parse(req.calls[0].arguments).command.endsWith('node --test --test-reporter=tap ./part.test.mjs'))
