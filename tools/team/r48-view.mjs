@@ -1,0 +1,23 @@
+import {lstatSync} from 'node:fs'
+import {join} from 'node:path'
+
+// Flat synthetic project. Never resolve an untrusted path through a parent.
+export function target(root,path){
+ if(typeof path!=='string'||path.length>128)return 'unsafe'
+ if(/^\.(?:\/\.)*\/?$/.test(path))return 'directory'
+ if(!/^[a-z][a-z0-9_-]*\.txt$/.test(path)||
+   /secret|private|credential|password|passwd|token|key|auth|sensitive|cookie|cert|wallet|session|config|dotenv|(^|[-_])env[._-]/.test(path))return 'unsafe'
+ try{
+   const st=lstatSync(join(root,path),{throwIfNoEntry:false})
+   if(!st)return 'missing'
+   return st.isFile()&&st.nlink===1&&st.size<=65536?'file':'unsafe'
+ }catch{return 'unsafe'}
+}
+export function view(root,scope){
+ const files=[]
+ for(const name of new Set(scope)){
+   if(target(root,name)==='file')files.push(name)
+   if(files.length===32)break
+ }
+ return {directory:'.',files}
+}

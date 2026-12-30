@@ -9,6 +9,7 @@ import assert from 'node:assert/strict'
 import {edition} from './r-edition.mjs'
 import {profile} from './r458-native.mjs'
 import {standIn} from './r47-standin.mjs'
+import {target,view} from './r48-view.mjs'
 import {version} from './r48-files.mjs'
 import {physical} from './r48-full.mjs'
 
@@ -27,7 +28,7 @@ function install(dir,home,broker){
  fs.writeFileSync(join(dir,'build.json'),JSON.stringify(build))
  fs.mkdirSync(join(base,'node_modules'),{recursive:true})
  fs.mkdirSync(tools,{recursive:true})
- for(const name of ['r48-hook','observer','r458-observer','r45-safety','r45-audit'])fs.copyFileSync(local(name),join(tools,name+'.mjs'))
+ for(const name of ['r48-view','r48-hook','observer','r458-observer','r45-safety','r45-audit'])fs.copyFileSync(local(name),join(tools,name+'.mjs'))
  fs.symlinkSync(runtime,join(base,'node_modules/ds-harness-pstack'))
  fs.writeFileSync(join(base,'package.json'),JSON.stringify({...profile.package,dependencies:{'ds-harness-pstack':'link:'+runtime}}))
  fs.writeFileSync(join(base,'cordis.yml'),profile.base)
@@ -67,7 +68,7 @@ export async function native(dir,project,p,api,rt,gateway){
  }
  async function tool(c,args){
    const {op,agent,file,stage,tool}=args
-   if(stage==='security'||stage==='begin'&&(!c.scope.includes(file)||!(/^[a-z][a-z0-9_-]*\.txt$/).test(file)))deny()
+   if(stage==='security')deny()
    if(stage!=='finish')gateway?.check()
    const j=ensure(c)
    if(stage==='report'){
@@ -88,7 +89,16 @@ export async function native(dir,project,p,api,rt,gateway){
      }else if(args.ok)rt.io.observe(j.t,ticket.agent,ticket.file,ticket.before)
      return {ok:true}
    }
-   if(args.root!==session||!op.startsWith(agent+'/')||tool!=='read'&&!(c.options.outputs??j.scope).includes(file))deny()
+   if(stage!=='begin'||args.root!==session||!op.startsWith(agent+'/'))deny()
+   const kind=target(project,file)
+   if(kind==='directory'&&tool==='read'){
+     j.check()
+     assert.ok(!c.report)
+     const listing=view(project,c.scope)
+     api.record('browse',{task:j.t.id,p,op,count:listing.files.length})
+     return {ok:true,listing}
+   }
+   if(kind==='unsafe'||!c.scope.includes(file)||tool!=='read'&&!(c.options.outputs??j.scope).includes(file))deny()
    assert.ok(!c.report,'post-report tool')
    try{version(project,file)}catch{deny()}
    j.check()

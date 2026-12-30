@@ -47,3 +47,22 @@ test('external edit and aliases never granted',async t=>{
  assert.equal(fs.readFileSync(x,'utf8'),'Human')
  assert.equal(s.residual,0)
 })
+
+import {target,view} from './r48-view.mjs'
+test('bounded task view excludes aliases, hidden and unassigned entries and never counts as a read',async t=>{
+ const {root,f,begin}=setup(t)
+ for(const path of ['.','./','././.'])assert.equal(target(root,path),'directory')
+ for(const path of ['..','./../','/','./x.txt','x.txt/','.env','secret.txt','key.txt',null])
+   assert.equal(target(root,path),'unsafe')
+ const put=name=>fs.writeFileSync(join(root,name),'fixture')
+ for(const name of ['x.txt','other.txt','.hidden','secret.txt','a.txt'])put(name)
+ fs.symlinkSync('other.txt',join(root,'b.txt'))
+ fs.linkSync(join(root,'a.txt'),join(root,'c.txt'))
+ assert.deepEqual(view(root,['.hidden','secret.txt','b.txt','a.txt','c.txt','x.txt','missing.txt']),{directory:'.',files:['x.txt']})
+ const many=Array.from({length:40},(_,i)=>'f'+i+'.txt')
+ many.forEach(put)
+ assert.equal(view(root,many).files.length,32)
+ assert.equal(f.locks.active.size,0)
+ await assert.rejects(begin(1,['x.txt']),/regenerate/)
+ assert.equal(f.tickets.size,0)
+})

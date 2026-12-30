@@ -1,4 +1,5 @@
 // Copied into the private CLI profile only. No dispatch from chat text.
+import {target} from './r48-view.mjs'
 import {registerPublicTool} from '../../lib/tool-surface.mjs'
 import {apply as install} from './r458-observer.mjs'
 export const name='shared-project-guard'
@@ -7,7 +8,18 @@ export function apply(ctx){
  const endpoint=new URL(process.env.BROKER+'/tool')
  if(endpoint.protocol!=='http:'||endpoint.hostname!=='127.0.0.1')throw Error('offline only')
  install({get:k=>k==='userQuestions'?undefined:ctx.get(k),provide:ctx.provide.bind(ctx),effect:ctx.effect.bind(ctx),on:ctx.on.bind(ctx)})
- const open=new Map()
+ const open=new Map(),views=new Map()
+ ctx.on('tools/execute',async(exec,next)=>{
+   const op=exec.agent.session.id+'/'+exec.callId
+   if(!views.has(op)){
+     if(exec.name==='read'&&target(process.cwd(),exec.arguments.file_path??exec.arguments.path)==='directory')
+       throw Error('missing authorized view')
+     return next()
+   }
+   const value=views.get(op)
+   views.delete(op)
+   return {isError:false,value,content:[{type:'text',text:JSON.stringify(value)}]}
+ },{prepend:true})
  let root
  const post=async data=>{
    const result=await fetch(endpoint,{method:'POST',redirect:'error',body:JSON.stringify(data),signal:AbortSignal.timeout(15000)})
@@ -28,6 +40,7 @@ export function apply(ctx){
    if(type==='user/message'&&!s.header?.parentSession)root??=s.id
    if(type!=='tool/result')return
    const op=s.id+'/'+data.message?.toolCallId
+   views.delete(op)
    if(!open.delete(op))return
    post({op,stage:'finish',ok:data.message.isError===false}).catch(()=>process.exit(74))
  })
@@ -48,7 +61,8 @@ export function apply(ctx){
    const op=s.id+'/'+exec.callId
    const result=await post({stage:'begin',op,agent:s.id,file,tool:exec.name,root})
    if(!result.ok)return deny(result.reason)
-   open.set(op,true)
+   if(result.listing)views.set(op,result.listing)
+   else open.set(op,true)
    return next()
  },{prepend:true})
 }
