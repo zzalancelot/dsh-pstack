@@ -36,7 +36,7 @@ function install(dir,home,broker){
  fs.writeFileSync(join(base,'cordis.patch.yml'),patch)
  return runtime
 }
-export async function native(dir,project,p,api,rt){
+export async function native(dir,project,p,api,rt,gateway){
  const home=join(dir,'home'),events=join(home,'events'),inputs=join(home,'inputs')
  fs.mkdirSync(home,{recursive:true,mode:0o700})
  for(const name of [events,inputs,join(home,'experiment')])fs.writeFileSync(name,'',{flag:'wx'})
@@ -118,6 +118,10 @@ export async function native(dir,project,p,api,rt){
      assert.equal(req.url,route+'/chat/completions')
      const j=ensure(c)
      await settled(c)
+     if(gateway&&c.step>0){
+       const observed=read().slice(c.offset).filter(e=>e.kind==='assistant').reduce((n,e)=>n+e.tokens,0)
+       if(observed!==c.tokens){gateway.stop('meter');throw Error('meter')}
+     }
      const names=body.tools.map(t=>t.function.name)
      assert.ok(['pstack_pill','todo_write','subagent','pstack_delivery'].every(n=>names.includes(n)),names.join(','))
      // request/context is a session event, not a per-request receipt.
@@ -127,12 +131,17 @@ export async function native(dir,project,p,api,rt){
      const step=c.step++
      const id=randomUUID()
      const result=await j.model(id,async()=>{
+       if(gateway){
+         assert.ok(!c.plan)
+         return gateway.request(p,id,body)
+       }
        await c.options.before?.(step)
        const action=await c.plan(step,body.messages)
        assert.ok(action,'no more fixture replies')
        const chunk=standIn(body,action)
        return {tokens:9,chunk,terminal:!action.tool}
      },sessions.size===1?session:null)
+     c.tokens+=result.tokens
      res.writeHead(200,{'content-type':'text/event-stream'})
      res.end(result.chunk)
    }catch(e){
@@ -159,14 +168,15 @@ export async function native(dir,project,p,api,rt){
      detached:true,cwd:project,stdio:['pipe',fd,fd],env:{LOCAL_ONLY_KEY:'isolated-placeholder',DSH_DISABLE_TELEMETRY:'1',PATH:dirname(process.execPath)+':/usr/bin:/bin',HOME:home,DSH_HOME:home,TMPDIR:home,ARM:'r48',BROKER:broker,PSTACK_TRIAL_PARENT:dir}})
    fs.closeSync(fd)
    child.on('exit',exit);child.on('error',exit);child.stdin.on('error',exit)
-   watch=spawn(process.execPath,[local('r458-watch').pathname,String(child.pid),String(process.hrtime.bigint()+120000000000n)],{env:{},stdio:['pipe','ignore','ignore']})
+   watch=spawn(process.execPath,[local('r458-watch').pathname,String(child.pid),String(gateway?.end??process.hrtime.bigint()+120000000000n)],{env:{},stdio:['pipe','ignore','ignore']})
    watch.on('exit',exit);watch.stdin.on('error',exit)
    child.stdin.end('/pstack '+text)
  }
  async function run(t,scope,plan,checker,options={}){
    assert.ok(!current&&!closing)
-   const c=current={t,scope,plan,options,step:0}
-   const offset=read().length,deadline=Date.now()+30000
+   const c=current={t,scope,plan,options,step:0,tokens:0}
+   const offset=read().length,deadline=Date.now()+(gateway?600000:30000)
+   const started=performance.now()
    c.offset=offset
    const text=t.inputs.join('\n')
    try{
@@ -174,13 +184,25 @@ export async function native(dir,project,p,api,rt){
      fs.appendFileSync(inputs,JSON.stringify({id:randomUUID(),text})+'\n')
      if(!child)launch(text)
      while(Date.now()<deadline){
+       gateway?.check()
        if(c.error)throw c.error
        const rows=read().slice(offset)
-       if(rows.some(e=>e.kind==='failed'||e.kind==='scopeDenied'||e.outside))throw Error('unsafe host')
+       if(gateway){
+         const beat=rows.findLast(e=>e.kind==='beat')
+         if((beat?Number(process.hrtime.bigint())/1e6-beat.mono:performance.now()-started)>10000){
+           gateway.stop('lost telemetry')
+           throw Error('lost telemetry')
+         }
+       }
+       if(rows.some(e=>e.kind==='failed'||e.kind==='scopeDenied'||e.outside)){
+         gateway?.stop('unsafe host')
+         throw Error('unsafe host')
+       }
        if(rows.some(e=>e.kind==='end'&&e.primary)){
          await settled(c)
          const tokens=rows.filter(e=>e.kind==='assistant').reduce((n,e)=>n+e.tokens,0)
-         if(tokens!==9*c.step){rt.stop('meter');throw Error('meter')}
+         gateway?.reconcile(p,tokens)
+         if(tokens!==c.tokens){rt.stop('meter');throw Error('meter')}
          api.record('usage',{task:t.id,p,tokens,requests:c.step})
          assert.equal(rows.find(e=>e.kind==='end'&&e.primary).reason,'completed')
          if(c.job.signal.aborted){api.record('discarded',{task:t.id,generation:c.job.t.generation});return}
@@ -203,7 +225,7 @@ export async function native(dir,project,p,api,rt){
      throw Error('timeout')
    }catch(e){
      close()
-     c.job?.fail(e.message)
+     c.job?.fail(gateway?'local execution stopped':e.message)
      throw e
    }finally{c.unpin?.();current=null}
  }

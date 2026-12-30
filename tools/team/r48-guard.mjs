@@ -1,0 +1,91 @@
+import {writeFileSync,renameSync} from 'node:fs'
+import {join} from 'node:path'
+import assert from 'node:assert/strict'
+import {scope as historical} from './r47-gateway.mjs'
+import {wallet,completion} from './r458-meter.mjs'
+import {applyGuidance} from './r458-guidance.mjs'
+import {boundary} from './r458-boundary.mjs'
+
+export const scope=Object.freeze({...historical,workers:4,slots:2,writers:2,checks:1,
+ endpoint:'https://tokenapi.deeptimetoken.com/v1/chat/completions',scenario:'shared48.7-v1'})
+
+// No route fallback. Only an explicitly supplied transport can answer.
+export function guard(root,project,rt,send,offline){
+ const start=process.hrtime.bigint(),end=start+BigInt(scope.seconds)*1000000000n
+ const elapsed=()=>Number(process.hrtime.bigint()-start)/1e6
+ const quote={...scope,expires:Date.now()+600000}
+ const meter=wallet(quote).arm(),controller=new AbortController()
+ const state={quote,offline,usage:meter.arm,calls:meter.calls,rows:{},outbound:0,peak:0}
+ let active=0,stopped=false
+ const flush=()=>{
+   state.elapsed=elapsed()
+   writeFileSync(join(root,'ledger.next'),JSON.stringify(state),{mode:0o600})
+   renameSync(join(root,'ledger.next'),join(root,'ledger.json'))
+ }
+ function stop(reason){
+   if(stopped)return
+   stopped=true
+   state.failure=reason
+   controller.abort()
+   rt.stop(reason)
+   flush()
+ }
+ function check(){
+   if(elapsed()>=600000)stop('deadline')
+   if(rt.stats().stopped)stop('runtime')
+   assert.ok(!stopped,'stopped')
+ }
+ const timer=setTimeout(()=>stop('deadline'),600000)
+ async function request(p,id,body){
+   let entered=false,stage='boundary'
+   try{
+     check()
+     assert.match(p,/^[1-4]P$/)
+     assert.ok(active<2&&body.model===scope.model.split('/')[1]&&body.stream===true&&body.stream_options?.include_usage===true)
+     const row=state.rows[p]??={identity:[p,null,null,null,[project]],requests:[],tokens:0}
+     body.tools=body.tools.filter(t=>['read','write','edit','pstack_delivery'].includes(t.function.name))
+     body.max_tokens=scope.completion
+     applyGuidance(body.messages)
+     const safe=boundary(body,row)
+     check()
+     stage='budget'
+     const settle=meter.reserve()
+     const call={id,start:elapsed(),n:meter.calls.length}
+     row.requests.push(call)
+     entered=true
+     state.peak=Math.max(state.peak,++active)
+     stage='delivery uncertain'
+     if(!offline)state.outbound++
+     flush()
+     check()
+     const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(Math.max(1,Math.min(60000,Math.floor(600000-elapsed()))))])
+     const chunk=await send(safe,signal,p,row.requests.length)
+     stage='usage'
+     assert.ok(chunk.trimStart().startsWith('data:'))
+     const usage=completion(chunk)
+     settle(usage)
+     call.end=elapsed()
+     row.tokens+=usage.total_tokens
+     flush()
+     check()
+     return {tokens:usage.total_tokens,chunk}
+   }catch{stop(stage);throw Error('gateway stopped: '+stage)}
+   finally{if(entered)active--}
+ }
+ function reconcile(p,tokens){
+   const row=state.rows[p]
+   if(!row||tokens!==row.tokens){stop('host mismatch');throw Error('host mismatch')}
+   row.reported=tokens
+   flush()
+ }
+ return {request,end,check,stop,reconcile,state,
+   finish(){
+     check()
+     if(active||meter.calls.some(c=>c.status!=='settled')||Object.values(state.rows).some(r=>r.tokens!==r.reported)){
+       stop('incomplete accounting');throw Error('incomplete accounting')
+     }
+     state.reconciled=true
+     flush()
+   },
+   close(){clearTimeout(timer);controller.abort();flush()}}
+}

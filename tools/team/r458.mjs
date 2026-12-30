@@ -111,6 +111,23 @@ export async function launch47(){
    return receiveOnce(send,body,signal)
  })
 }
+// Separate release entry. The offline R48 module graph never imports this adapter.
+export async function launchApproved48(){
+ const {consume}=await import('./r48-admission.mjs')
+ const {exercise}=await import('./r48-exercise.mjs')
+ const {scope}=await import('./r48-guard.mjs')
+ assert.equal(scope.endpoint,endpoint)
+ for(const file of ['/etc/pstack-r458.json',userInfo().homedir+'/.pstack-r458']){
+   try{lstatSync(file);throw Error('signed channel required')}catch(e){if(e.code!=='ENOENT')throw e}
+ }
+ const root=consume()
+ const key=resolve(true)
+ const send=transport(endpoint,key)
+ await exercise(root,(body,signal)=>{
+   if(JSON.stringify(body).includes(key))throw Error('blocked authentication material')
+   return receiveOnce(send,body,signal)
+ },false)
+}
 function liveSession(file,personal,todo){
  const spec=personal?personalOnce(file,todo):authorize(file)
  const key=spec.credentialSource==='dsh-deeptime'?resolve(true):process.env.PSTACK_R458_TOKEN

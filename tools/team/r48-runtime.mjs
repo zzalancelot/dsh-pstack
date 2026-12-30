@@ -4,7 +4,7 @@ import {join} from 'node:path'
 import {files,version} from './r48-files.mjs'
 import {slots} from './r48-slots.mjs'
 
-export function runtime(root,api,max=200){
+export function runtime(root,api,max=200,dynamic=false){
  const record=api.record,resources=slots(record),io=files(root,resources,record,api.read().events)
  const active=new Map(),seen=new Set()
  let stopped=false,reserved=0,used=0
@@ -59,7 +59,8 @@ export function runtime(root,api,max=200){
        let result
        try{
          result=await fn()
-         assert.equal(result.tokens,9,'synthetic meter')
+         if(dynamic)assert.ok(Number.isSafeInteger(result.tokens)&&result.tokens>0,'dynamic meter')
+         else assert.equal(result.tokens,9,'synthetic meter')
        }catch(e){stop('meter');throw e}
        reserved--;used++
        record('settle',{id,task:t.id,p:t.owner,tokens:result.tokens,session:t.session,revision:t.revision,generation:t.generation})
