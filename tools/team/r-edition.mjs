@@ -1,3 +1,4 @@
+import {isolateChecks} from './todo-isolated.mjs'
 import {todoEdition} from './todo-edition.mjs'
 import {upgrade} from './r-upgrade.mjs'
 import {delivery} from './r-delivery-edition.mjs'
@@ -121,6 +122,7 @@ function recordDeliveries(data) {
  if(stage>=25)delivery(dest,patch,stage)
  if(stage>=31)upgrade(dest,patch,stage)
  if(stage>=38)todoEdition(dest,patch,stage)
+ if(flags.includes('isolated-node'))isolateChecks(dest,patch)
  if(flags.includes('isolated-node'))patch('workspace-full',
    ['if((task.todoOwner||task.todoChild)&&/^(apply_patch|bash|shell|rename|delete|move|remove|exec|terminal)/i.test(name))',
     'if((task.todoOwner||task.todoChild)&&/^(apply_patch|bash|shell|rename|delete|move|remove|exec|terminal)/i.test(name)&&!(isCheck(exec)&&exec.arguments.command.endsWith(" node --test")))'])
