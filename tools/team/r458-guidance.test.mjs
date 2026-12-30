@@ -12,9 +12,11 @@ test('sandbox playbooks supplement trusted instructions only',()=>{
    assert.deepEqual(messages.slice(1),history)
    assert.ok(JSON.stringify(messages[0]).includes('Pause safely'))
    assert.equal(messages[0].role,first?.role??'system')
-   if(first)assert.equal(typeof first.content==='string'?messages[0].content.split('\\n')[0]:messages[0].content[0].text,'role')
+   if(first)assert.equal(typeof first.content==='string'?messages[0].content.split('\n')[0]:messages[0].content[0].text,'role')
  }
  assert.ok(guidance.includes('No checkpoint files'))
+ assert.match(guidance,/only executable suite here is "node"/)
+ assert.match(guidance,/pstack_closeout must be the final tool call/)
  assert.throws(()=>applyGuidance([{role:'system',content:null}]))
 })
 test('runtime skill reads and writes remain forbidden',()=>{

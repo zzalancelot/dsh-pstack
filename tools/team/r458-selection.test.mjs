@@ -10,7 +10,7 @@ test('only synthetic content, with local paths stripped across roles and tool sc
  const messages=['system','assistant','user','tool'].map(role=>({role,content:project+'/sample.js'}))
  const body=boundary({messages,tools:[{description:project+' details'}]},s)
  assert.ok(!JSON.stringify(body).includes(project))
- for(const secret of ['/Users/example/personal','Bearer fixture','host.log','file:///Users/private','DEEPSEEK_API_KEY','127.0.0.1:8000','/custom/secret','%2FUsers%2Fexample','/private/tmp/artifacts/v5/runs/old']){
+ for(const secret of ['/Users/example/personal','Bearer fixture','host.log',"file://' + process.env.PROJ + '/module.mjs",'file:///Users/private','DEEPSEEK_API_KEY','127.0.0.1:8000','/custom/secret','%2FUsers%2Fexample','/private/tmp/artifacts/v5/runs/old']){
    assert.throws(()=>boundary({messages,tools:[{description:secret}]},s),/blocked/)
    assert.throws(()=>boundary({messages:[{role:'tool',content:secret}]},s),/blocked/)
  }
