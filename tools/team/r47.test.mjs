@@ -135,3 +135,35 @@ test('wait survives restart, Full intake remains live, no duplicate wake',async 
  assert.equal(slots.peak,1)
  assert.equal(slots.active,0)
 })
+
+import {textChecks} from './r47-checks.mjs'
+import {symlinkSync} from 'node:fs'
+test('non-function project gate, missing proof, aliases, drift and Human confirmation',t=>{
+ const {dir,registry,h,ps:[a]}=fixture(t)
+ const policy={'1/1':{file:'guide.txt',required:['Safety'],review:['Read first']}}
+ const api=pool(join(dir,'project.db'),registry,textChecks(policy))
+ t.after(api.close)
+ const send=api.run,path=join(dir,'1P','guide.txt')
+ send(h,op('offer',null,{title:'guide'}))
+ send(a,op('claim',1))
+ assert.throws(()=>send(a,op('submit',1)),/verification/)
+ assert.throws(()=>send(a,op('verify',1)),/ENOENT/)
+ writeFileSync(join(dir,'other'),'Safety')
+ symlinkSync(join(dir,'other'),path)
+ assert.throws(()=>send(a,op('verify',1)),/ELOOP/)
+ rmSync(path)
+ writeFileSync(path,'Safety')
+ send(a,op('verify',1))
+ const submissionId=send(a,op('submit',1)).current
+ send(h,op('review',1,{submissionId}))
+ assert.throws(()=>send(h,op('accept',1,{submissionId})),/review failed/)
+ writeFileSync(path,'Safety: Read first')
+ assert.throws(()=>send(h,op('accept',1,{submissionId})),/submission/)
+ send(a,op('verify',1,{operation:'again'}))
+ const next=send(a,op('submit',1,{operation:'again2'})).current
+ send(h,op('review',1,{operation:'again3',submissionId:next}))
+ assert.equal(api.snapshot().todos[0].state,'submitted')
+ assert.equal(send(h,op('accept',1,{submissionId:next})).state,'accepted')
+ send(h,op('revise',1,{title:'guide updated'}))
+ assert.throws(()=>send(a,op('verify',1,{revision:2,operation:'v2'})),/missing policy/)
+})
