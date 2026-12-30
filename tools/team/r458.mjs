@@ -345,7 +345,15 @@ async function observe(row,spec,meter,fault,scale){
    const accepted=state.events.filter(e=>e.kind==='accepted'&&e.accepted===true)
    for(const input of state.inputs.slice(native?1:0))assert.equal(accepted.filter(e=>e.id===input.id).length,1)
    if(native){
-     const inputs=state.events.filter(e=>e.kind==='input'&&e.primary)
+     const inputs=state.events.filter(e=>e.kind==='input'&&e.primary||e.kind==='deferred')
+     for(const e of inputs.filter(x=>x.kind==='deferred')){
+       const index=state.inputs.findIndex(x=>x.id===e.rpcId)
+       assert.ok(arm==='todo'&&timeline[index]?.id==='pause'&&timeline[index].input===e.text&&e.status==='paused')
+       const session=state.events.find(x=>x.kind==='input'&&x.primary).session
+       assert.ok(/^[\w-]+$/.test(session))
+       const data=JSON.parse(load(join(project,'.pstack/workspace-tasks',session+'.json')))
+       assert.ok(data.todoHolds.some(h=>h.id===e.subject&&h.text===e.text&&h.inputs.includes(e.rpcId)))
+     }
      const expected=state.inputs.slice(1).map(e=>e.id)
      assert.deepEqual(inputs.filter(e=>expected.includes(e.rpcId)).map(e=>e.rpcId),expected)
      assert.equal(inputs.filter(e=>!e.rpcId).length,1)

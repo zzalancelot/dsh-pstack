@@ -56,4 +56,43 @@ import { interrupted, recoveryChecks }`],
             task.updatedAt=Date.now()
             return
           }`])
+ include('todo-holds')
+ patch('workspace-full',
+ ['import { controlReceipt }',`import { holdAction,handleHold,requestText } from './todo-holds.mjs'
+import { controlReceipt }`],
+ ['const priorControl=controlReceipt',`const pendingHold=holdAction(tree.data,identity(agent.session,raw),requestText(raw))
+      if(pendingHold&&pendingHold.type!=='resume')return handleHold(tree,pendingHold,save)
+      const priorControl=controlReceipt`],
+ ['const request = command && isCommand(command)', 'const request = pendingHold?.type==="resume"?pendingHold.prompt:command && isCommand(command)'],
+ ['goal.todo=true',`goal.todo=true
+        if(pendingHold?.type==="resume"){
+          data.todoHolds=structuredClone(tree.data.todoHolds)
+          const held=data.todoHolds.find(h=>h.id===pendingHold.id)
+          held.status="resumed";held.goal=goal.id;held.resumeInput=rpcId;held.revision++
+        }`],
+ ['return { subscribeProgress:',`return { async deferInput(agent,claimed){
+      const session=agent.session
+      const raw=claimed?{type:"user/message",data:claimed}:session.snapshotEvents?.().findLast(requestBoundary)
+      const input=claimed?.source?.kind==="user"?claimed.source.rpcId:identity(session,raw)
+      if(!input||!teamOn(settings.persistentTeam)||!visible(agent))return false
+      return locked(session.id,async()=>{
+        const tree=await open(session.id)
+        const action=holdAction(tree.data,input,requestText(raw))
+        if(!action||action.type==="resume"||action.type==="query")return false
+        if(action.type==="clarify")return false
+        const result=await handleHold(tree,action,save)
+        channel("pstack.deferred").publish({session:session.id,input,text:requestText(raw),...result})
+        return true
+      })
+    }, subscribeProgress:`],
+ ['if(actor==="parent"&&args.action==="revise"){',`if(actor==="parent"){
+        const raw=tree.session.snapshotEvents?.().findLast(requestBoundary)
+        const held=holdAction(tree.data,identity(tree.session,raw),requestText(raw))
+        if(held&&held.type!=="resume")return handleHold(tree,held,save)
+      }
+      if(actor==="parent"&&args.action==="revise"){`])
+ patch('workspace-tasks',['const goals = trees.get(root.id)?.data.goals;',`if(!job&&payload.step===1&&payload.messages?.length===1&&await full.deferInput(payload.agent,payload.messages[0]))return {kind:"enter",messages:[]}
+        const goals = trees.get(root.id)?.data.goals;`])
+ patch('todo-board',['const goals=data.goals?.filter(g=>g.todo)',`const goals=[...(data.goals??[]).filter(g=>g.todo),...(data.todoHolds??[])]`],['const todo={id:g.id,','const todo={id:g.id,heldSubject:g.subject,resumedGoal:g.goal,'])
+ patch('r-ledger',['inputs.filter(x=>!x.links.length)','inputs.filter(x=>!x.links.length&&!x.deferred)'])
 }

@@ -77,6 +77,12 @@ export function nativeDigest(root,todo=false){
    assert.equal(r.inputs.length,11)
    assert.equal(r.writes.filter(w=>w.phase==='confirmed').length,2)
    assert.equal(r.failedChecks.length,0,'Native isolated checks failed')
+   if(arm==='todo'){
+     const deferred=r.events.filter(e=>e.kind==='deferred')
+     assert.equal(deferred.length,1)
+     assert.equal(deferred[0].rpcId,r.inputs[timeline.findIndex(t=>t.id==='pause')].id)
+     assert.ok(!r.events.some(e=>e.kind==='input'&&e.rpcId===deferred[0].rpcId))
+   }
    assert.equal(r.guidedRequests,r.meter.calls.length)
    assert.equal(r.boundary.length,r.guidedRequests)
    assert.ok(r.boundary.every(x=>x.clean===true&&hex(x.digest)))

@@ -41,6 +41,11 @@ export function apply(ctx){
      pending.delete(op)
    }
  }
+ const deferred=e=>{
+   if(process.env.ARM==='todo'&&latest?.coordinatorSessionId===e.session&&latest.todoHolds?.some(h=>h.id===e.deferred&&h.inputs.includes(e.input)&&h.status===e.status))
+     write('deferred',{rpcId:e.input,subject:e.deferred,status:e.status,text:e.text})
+ }
+ channel('pstack.deferred').subscribe(deferred)
  channel('pstack.persist').subscribe(save)
  const timer=setInterval(()=>write('beat'),500)
  if(ask)questions.ask=function(input){
@@ -83,5 +88,5 @@ export function apply(ctx){
  }}
  ctx.provide?.('sessionController',controller)
  intake({get:key=>key==='sessionController'?controller:ctx.get(key),on:ctx.on.bind(ctx),effect:ctx.effect.bind(ctx)})
- ctx.effect(()=>()=>{clearInterval(timer);channel('pstack.persist').unsubscribe(save);if(ask)questions.ask=ask})
+ ctx.effect(()=>()=>{clearInterval(timer);channel('pstack.deferred').unsubscribe(deferred);channel('pstack.persist').unsubscribe(save);if(ask)questions.ask=ask})
 }

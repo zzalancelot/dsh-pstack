@@ -1,6 +1,6 @@
 const listeners=new WeakMap()
 export function currentProgress(board){
- return JSON.stringify(board?.todos.map(g=>[g.id,g.revision,g.status,g.tasks.map(t=>[t.id,t.status,t.phase,t.wait,t.report])])??[])
+ return JSON.stringify(board?.todos.map(g=>[g.id,g.revision,g.status,g.heldSubject,g.resumedGoal,g.tasks.map(t=>[t.id,t.status,t.phase,t.wait,t.report])])??[])
 }
 export function subscribe(tree,listener,cursor){
  const set=listeners.get(tree)??new Set()
