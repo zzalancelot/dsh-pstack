@@ -5,6 +5,13 @@ const personal=[userInfo().username,hostname(),process.cwd()].filter(x=>x.length
 const reject=reason=>{throw Error('blocked payload: '+reason)}
 const fields=['model','messages','stream','stream_options','store','max_tokens','tools']
 export function boundary(body,state){
+ try{return inspect(body,state)}catch(e){
+   const reason=/^blocked payload: ([a-z ]+)$/.exec(e.message)?.[1]??'invalid'
+   state.denial={source:'broker',field:'payload',reason}
+   throw e
+ }
+}
+function inspect(body,state){
  if(Object.keys(body).some(k=>!fields.includes(k))||body.store===true)reject('metadata')
  const project=state.identity[4][0],root=dirname(project)
  let substitutions=0
