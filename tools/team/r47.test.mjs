@@ -167,3 +167,27 @@ test('non-function project gate, missing proof, aliases, drift and Human confirm
  send(h,op('revise',1,{title:'guide updated'}))
  assert.throws(()=>send(a,op('verify',1,{revision:2,operation:'v2'})),/missing policy/)
 })
+
+import {bridge} from './r47-bridge.mjs'
+test('lost reply quarantined across takeover, no model replay or late mutations',async t=>{
+ const {api,open,ps:[a,b,c]}=start(t)
+ const root=api.read().todos[0]
+ const offer=api.run(a,op('offer',1,{title:'appendix'}))
+ api.turn(b,'lost',offer,'claim')
+ const next=open()
+ t.after(next.close)
+ assert.throws(()=>api.turn(b,'lost',offer,'claim','{}'),/fenced/)
+ assert.throws(()=>next.turn(b,'lost',offer,'claim'),/unconfirmed/)
+ assert.throws(()=>next.turn(b,'new',offer,'claim'),/unconfirmed/)
+ let calls=0
+ const dispatch=bridge(next,capacity(1))
+ const agent={handle:c,turn:async()=>{calls++;return '{"action":"claim"}'}}
+ const first=await dispatch(agent,offer,'claim',[],'stable')
+ assert.deepEqual(await dispatch(agent,offer,'claim',[],'stable'),first)
+ assert.equal(calls,1)
+ await assert.rejects(dispatch(agent,offer,'other',[],'stable'),/collision/)
+ next.run(a,op('cancel',2))
+ await assert.rejects(dispatch(agent,first,'write',[],'late'),/inactive/)
+ assert.equal(calls,1)
+ assert.throws(()=>next.turn(c,'foreign',root,'write'),/authority/)
+})

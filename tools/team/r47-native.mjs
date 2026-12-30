@@ -35,8 +35,9 @@ export async function standard(root,id,registry){
      const {tools,model,stream,messages}=JSON.parse(raw)
      assert.ok(stream&&busy&&frames.length<64)
      const names=tools.map(x=>x.function.name)
-     assert.ok(names.some(n=>n.startsWith('pstack_')),names.join(','))
+     assert.ok(['pstack_pill','subagent','todo_write'].every(n=>names.includes(n)),names.join(','))
      const action=script.shift()
+     if(action?.gate)await action.gate()
      assert.ok(action,'unexpected inference')
      const msg={role:'assistant',content:action.text??''}
      if(action.tool){

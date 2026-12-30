@@ -76,6 +76,8 @@ function change(s,p,x,verifier){
      require(['working','changes_requested','stale'].includes(t.state),'state')
      const result=evidence(s,p,t,'execute',verifier)
      require(result.proof.passed,'check failed')
+     delete t.current
+     delete t.review
      t.verification=result
      t.state='verified'
    }else{
@@ -123,6 +125,8 @@ function change(s,p,x,verifier){
      t.title=title
      t.state=t.executor?'working':'open'
      delete t.current
+     delete t.review
+     delete t.verification
    }else throw Error('unknown action')
  }
  emit(s,t,action,actor,{submissionId:t.current})
@@ -190,9 +194,34 @@ export function pool(file,registry,verifier=()=>{throw Error("missing check")}){
    return tx(s=>{
      const key=digest([p.id,x.operation]),prior=s.ops[key]
      if(prior){require(prior.hash===digest(x),'operation collision');return prior.result}
+     require(!Object.values(s.turns??{}).some(r=>r.idP===p.id&&r.response===undefined),'unconfirmed turn')
      const result=JSON.parse(JSON.stringify(change(s,p,x,verifier)))
      s.ops[key]={hash:digest(x),result}
      return result
+   })
+ }
+ // Durable turn boundary. A missing primary response is never a retry signal.
+ function turn(handle,operation,{id,revision,current},instruction,response){
+   const p=registry.who(handle)
+   require(p.id!=='Human'&&typeof operation==='string'&&operation.length>0&&operation.length<120,'turn operation')
+   const key=digest([p.id,operation]),hash=digest([id,revision,current,instruction])
+   return tx(s=>{
+     s.turns??={}
+     const row=s.turns[key]
+     if(row){
+       require(row.hash===hash,'turn collision')
+       if(row.response!==undefined)return row.response
+       require(typeof response==='string'&&response.length<=8192&&row.session===p.session,'unconfirmed turn')
+       row.response=response
+       return response
+     }
+     require(response===undefined,'missing dispatch')
+     require(!Object.values(s.turns).some(r=>r.idP===p.id&&r.response===undefined),'unconfirmed turn')
+     const t=find(s,id)
+     require(t&&t.revision===revision&&t.current===current&&t.state!=='cancelled'&&
+       !chain(s,t).some(c=>c.paused)&&!t.waiting,'inactive turn')
+     require(t.executor===p.id||t.requester===p.id||t.state==='open'&&!chain(s,t).some(c=>c.executor===p.id),'turn authority')
+     s.turns[key]={hash,idP:p.id,session:p.session,id,revision}
    })
  }
  function available(handle){
@@ -200,5 +229,5 @@ export function pool(file,registry,verifier=()=>{throw Error("missing check")}){
    return s.todos.filter(t=>t.state==='open'&&!chain(s,t).some(c=>c.paused||c.executor===id))
      .sort((a,b)=>b.priority-a.priority||a.id-b.id)
  }
- return {read,run,refresh,available,subscribe,snapshot,close:()=>db.close()}
+ return {read,run,turn,refresh,available,subscribe,snapshot,close:()=>db.close()}
 }
