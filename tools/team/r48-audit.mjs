@@ -9,7 +9,7 @@ import {limits} from './r48-slots.mjs'
 function audit(dir){
  const read=name=>fs.readFileSync(join(dir,name),'utf8')
  const lines=name=>read(name).trim().split('\n').map(x=>JSON.parse(x))
- const {snapshot,stats,project,locks,unknown}=JSON.parse(read('summary.json'))
+ const {snapshot,stats,project,locks,unknown,pause}=JSON.parse(read('summary.json'))
  const db=new DatabaseSync(join(dir,'state.db'),{readOnly:true})
  const state=JSON.parse(db.prepare('select body from state where id=1').get().body)
  db.close()
@@ -23,7 +23,7 @@ function audit(dir){
  const one=(...args)=>{const rows=all(...args);assert.equal(rows.length,1,args.join('/'));return rows[0]}
  const order=(...es)=>es.slice(1).forEach((e,i)=>assert.ok(e.seq>es[i].seq,es.map(x=>x.seq).join(',')))
  assert.deepEqual(snapshot.todos.map(({progress,dependencies,...x})=>x),state.todos)
- assert.deepEqual(state.todos.map(t=>t.state),['stale','submitted','submitted','submitted','cancelled','submitted','cancelled','blocked','blocked',...unknown?['blocked']:[],'submitted'])
+ assert.deepEqual(state.todos.map(t=>t.state),['stale','submitted','submitted','submitted','cancelled','submitted','cancelled','blocked','blocked',...unknown?['blocked']:[],'submitted',...pause?['submitted']:[]])
  assert.deepEqual(snapshot.quarantine,unknown?['unknown.txt']:[])
  assert.equal(locks.length,Number(unknown))
  if(unknown)assert.ok(locks[0].unknown&&locks[0].paths[0].endsWith('/unknown.txt'))
@@ -100,7 +100,20 @@ function audit(dir){
  assert.deepEqual(one('confirmed',1).after,[checksum('seed\nalpha\n')])
  assert.deepEqual(one('dispatch',2).before,one('confirmed',1).after)
  assert.equal(one('session-exit',9).signal,'SIGKILL')
- const last=state.todos.length
+ const last=state.todos.length-Number(!!pause)
+ if(pause){
+   const id=last+1,claims=all('claim',id),requests=all('request',id)
+   assert.equal(claims.length,2)
+   assert.equal(claims[0].session,claims[1].session)
+   assert.notEqual(claims[0].generation,claims[1].generation)
+   const first=requests[0]
+   const settled=all('settle',id).find(e=>e.id===first.id)
+   assert.equal(first.generation,claims[0].generation)
+   assert.equal(settled.generation,first.generation)
+   order(claims[0],first,one('pause',id),one('resume',id),settled,one('discarded',id),one('drained',id),claims[1],requests[1],one('dispatch',id),one('confirmed',id),one('submitted',id))
+   assert.equal(one('dispatch',id).generation,claims[1].generation)
+   assert.ok(!state.todos.some(t=>t.draining))
+ }
  order(one('blocked',6),one('blocked',8),one('blocked',9),one('resume',6),one('submitted',6),all('request',last)[0],one('submitted',last))
  if(unknown)order(one('unknown',10),one('blocked',10),all('request',last)[0])
  assert.equal(all('unknown').length,Number(unknown))
@@ -111,6 +124,7 @@ function audit(dir){
    if(e.task!==1)for(const x of e.evidence.inputs)assert.equal(version(project.root,x.file),x.digest)
  }
  const expected={'shared.txt':'seed\nalpha\nbeta\n','urgent.txt':'urgent\n','seed.txt':'reference\n','independent.txt':'parallel\n','resolved.txt':'resolved\n','after.txt':'survived\n'}
+ if(pause)expected['resumed.txt']='once\n'
  if(unknown)expected['unknown.txt']='unconfirmed\n'
  assert.deepEqual(fs.readdirSync(project.root).sort(),Object.keys(expected).sort())
  const hashes={}
@@ -118,7 +132,7 @@ function audit(dir){
    assert.equal(read('project/'+name),value)
    hashes[name]=version(project.root,name)
  }
- return {dir,project,events:events.length,byP,peak,elapsed:events.at(-1).at-events[0].at,
+ return {dir,project,pause,events:events.length,byP,peak,elapsed:events.at(-1).at-events[0].at,
    urgentMs:started.at-urgent.at,fromSafePointMs:started.at-boundary.at,fileWaitMs:wake.at-wait.at,
    calls:requests.length,tokens:requests.length*9,fullCalls:requests.filter(e=>e.p==='Full').length,
    realEgressAllowed:false,quarantine:snapshot.quarantine,hashes}

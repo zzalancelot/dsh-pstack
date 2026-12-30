@@ -191,6 +191,23 @@ test('old B cannot submit after A changes during B check',async t=>{
  }
  assert.equal(api.read().events.filter(e=>e.task===2&&e.type==='submitted').length,0)
 })
+test('pending same-content overwrite blocks submission before snapshot and survives restart',async t=>{
+ const {api,open,rt,root}=setup(t)
+ const a=open(1),b=open(2),file=a.scope[0]
+ await rt.io.begin(a.t,a.t.session,'a',[file],[file],a.check,a.signal)
+ fs.writeFileSync(join(root,file),'same')
+ rt.io.finish('a',true)
+ rt.io.observe(b.t,b.t.session,file,version(root,file))
+ await rt.io.begin(b.t,b.t.session,'b',[file],[file],b.check,b.signal)
+ await assert.rejects(a.deliver(()=>true),/unverified/)
+ assert.equal(api.read().events.filter(e=>e.type==='submitted').length,0)
+ const next=full(join(root,'..','db'),root)
+ t.after(()=>next.close())
+ assert.deepEqual(next.snapshot().quarantine,[file])
+ assert.equal(next.read().todos.some(t=>t.state==='running'),false)
+ assert.throws(()=>api.check(a.h,a.t),/fenced/)
+ assert.throws(()=>next.record('confirmed',{op:'b',files:[file]}),/late receipt/)
+})
 for(const reason of ['meter','budget','external'])test('no new requests after '+reason,async t=>{
  const {rt,open}=setup(t,1)
  const p=open(1),q=open(2)
