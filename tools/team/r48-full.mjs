@@ -36,7 +36,11 @@ export function full(file,root){
      assert.deepEqual(s.project,project)
      assert.deepEqual(physical(root),project)
      if(!boot)assert.equal(s.epoch,epoch,'fenced')
+     s.pending??=[]
+     s.unknown??=[]
+     invalidate(s)
      const value=fn(s)
+     invalidate(s)
      db.prepare('INSERT OR REPLACE INTO state VALUES(1,?)').run(JSON.stringify(s))
      db.exec('COMMIT')
      for(const fn of listeners)try{fn(s.events)}catch{listeners.delete(fn)}
@@ -45,6 +49,8 @@ export function full(file,root){
  }
  tx(s=>{
    s.epoch=epoch;s.sessions={}
+   for(const entry of s.pending)s.unknown.push(...entry.files)
+   s.pending=[]
    emit(s,'boot')
    for(const t of s.todos)if(['claimed','running'].includes(t.state)||t.draining){
      delete t.draining
@@ -53,17 +59,19 @@ export function full(file,root){
      emit(s,'blocked',{task:t.id,reason:t.reason})
    }
  },true)
- function refresh(){
-   tx(s=>{
+ function unsafe(s,file){
+   return s.unknown.includes(file)||s.pending.some(e=>e.files.includes(file))
+ }
+ function refresh(){tx(()=>{})}
+ function invalidate(s){
      for(const t of s.todos)if(['submitted','accepted'].includes(t.state)){
        let fresh=false
-       try{fresh=(t.evidence.inputs??t.evidence.files).every(f=>version(root,f.file)===f.digest)}catch{}
+       try{fresh=(t.evidence.inputs??t.evidence.files).every(f=>!unsafe(s,f.file)&&version(root,f.file)===f.digest)}catch{}
        if(!fresh||t.deps.some(d=>!['submitted','accepted'].includes(s.todos[d-1].state))){
          t.state='stale';t.reason='version changed'
          emit(s,'stale',{task:t.id,reason:t.reason})
        }
      }
-   })
  }
  function snapshot(){
    refresh()
@@ -84,6 +92,7 @@ export function full(file,root){
      if(['file-wake','file-drop'].includes(e.type))waits.delete(e.op)
      if(e.type==='dispatch')locks.set(e.op,e)
      if(['confirmed','unknown'].includes(e.type))locks.delete(e.op)
+     if(e.type==='reconciled')unknown.delete(e.file)
      if(e.type==='unknown')for(const f of e.files)unknown.add(f)
      if(['read','confirmed','settle','submitted','blocked','stale'].includes(e.type))progress.set(e.task,e)
    }
@@ -136,7 +145,7 @@ export function full(file,root){
        if(action==='priority')t.priority=priority
        else if(action==='confirm'){assert.equal(t.state,'submitted');t.state='accepted'}
        else{
-         if(action==='resume')assert.ok(['paused','blocked'].includes(t.state),'explicit hold required')
+         if(action==='resume')assert.ok(['paused','blocked','stale'].includes(t.state),'explicit hold required')
          else if(action==='append'||action==='revise'){
            t.inputs=action==='append'?[...t.inputs,text]:[text]
            t.revision++
@@ -200,14 +209,39 @@ export function full(file,root){
  function submit(h,v,evidence){
    return tx(s=>{
      const t=valid(s,h,v)
-     assert.ok(evidence?.passed&&evidence.inputs?.every(x=>version(root,x.file)===x.digest)&&evidence.files?.length&&evidence.files.every(({file,digest})=>
+     assert.ok(evidence?.passed&&evidence.inputs?.length&&evidence.inputs.every(x=>!unsafe(s,x.file)&&version(root,x.file)===x.digest)&&evidence.files?.length&&evidence.files.every(({file,digest})=>
        s.events.some(e=>e.type==='confirmed'&&e.task===t.id&&e.generation===t.generation&&e.files.includes(file)&&e.after[e.files.indexOf(file)]===digest)),'unverified')
+     assert.ok(evidence.files.every(x=>evidence.inputs.some(v=>v.file===x.file&&v.digest===x.digest)),'incomplete scope')
      t.state='submitted';t.evidence=evidence
      emit(s,'submitted',{task:t.id,p:t.owner,revision:t.revision,evidence})
    })
  }
- return {read,snapshot,subscribe,control,bind,claim,activate,release,report,submit,check:(h,v)=>{
+ function reconcile(file,digest,reason){
+   return tx(s=>{
+     assert.ok(reason?.trim()&&s.unknown.includes(file)&&!s.pending.some(e=>e.files.includes(file)),'not quarantined')
+     assert.equal(version(root,file),digest,'inspection changed')
+     s.unknown=s.unknown.filter(f=>f!==file)
+     emit(s,'reconciled',{file,digest,reason})
+   })
+ }
+ function record(type,data){
+   return tx(s=>{
+     if(type==='dispatch'){
+       assert.ok(data.op&&data.files.every(f=>!unsafe(s,f))&&!s.events.some(e=>e.type==='dispatch'&&e.op===data.op),'unsafe dispatch')
+       s.pending.push(data)
+     }
+     if(['confirmed','unknown'].includes(type)){
+       const index=s.pending.findIndex(v=>v.op===data.op)
+       assert.ok(index>=0,'late receipt')
+       const [item]=s.pending.splice(index,1)
+       for(const field of ['files','task','agent','generation','revision'])assert.deepEqual(data[field],item[field])
+       if(type==='unknown')s.unknown.push(...item.files)
+     }
+     emit(s,type,data)
+   })
+ }
+ return {read,snapshot,subscribe,control,bind,claim,activate,release,report,submit,reconcile,check:(h,v)=>{
    const s=read();assert.equal(s.epoch,epoch,'fenced');return valid(s,h,v)
  },
-   record:(type,data)=>tx(s=>emit(s,type,data)),close:()=>db.close()}
+   record,close:()=>db.close()}
 }

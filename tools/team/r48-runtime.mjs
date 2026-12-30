@@ -89,6 +89,7 @@ export function runtime(root,api,max=200){
  }
  io.onEnd=task=>active.get(task)?.retire()
  const unsubscribe=api.subscribe(api.read().events.length,e=>{
+   if(e.type==='reconciled')io.inspected(e.file)
    if(e.type==='priority')resources.adjust(e.task,e.priority)
    if(['pause','cancel','revise','append'].includes(e.type)){
      const j=active.get(e.task)

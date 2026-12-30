@@ -15,6 +15,7 @@ export function version(root,file){
 export function files(root,slots,record,old=[]){
  const locks=new Locks(),reads=new Map(),tickets=new Map(),quarantine=new Set()
  for(const e of old){
+   if(e.type==='reconciled')quarantine.delete(e.file)
    if(e.type==='dispatch')for(const file of e.files)quarantine.add(file)
    if(e.type==='confirmed')for(const file of e.files)quarantine.delete(file)
  }
@@ -69,7 +70,12 @@ export function files(root,slots,record,old=[]){
    result.onEnd?.(data.task)
    return ok
  }
- const result={observe,begin,finish,quarantine,tickets,locks,
+ function inspected(file){
+   quarantine.delete(file)
+   const lock=locks.active.get(canonical(root,file))
+   if(lock?.unknown)locks.active.delete(canonical(root,file))
+ }
+ const result={observe,begin,finish,quarantine,tickets,locks,inspected,
    lost(task){for(const [op,r] of tickets)if(r.data.task===task)finish(op,false)}}
  return result
 }
