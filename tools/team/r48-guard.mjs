@@ -41,7 +41,7 @@ export function guard(root,project,rt,send,offline){
    assert.ok(!stopped,'stopped')
  }
  const timer=setTimeout(()=>stop('deadline'),600000)
- async function request(p,id,body){
+ async function request(p,id,body,offset){
    let entered=false,stage='boundary'
    try{
      check()
@@ -55,7 +55,7 @@ export function guard(root,project,rt,send,offline){
      check()
      stage='budget'
      const settle=meter.reserve()
-     const call={id,start:elapsed(),n:meter.calls.length}
+     const call={id,offset,start:elapsed(),n:meter.calls.length}
      row.requests.push(call)
      entered=true
      state.peak=Math.max(state.peak,++active)
@@ -73,6 +73,7 @@ export function guard(root,project,rt,send,offline){
      assert.ok(chunk.trimStart().startsWith('data:'))
      const usage=completion(chunk)
      settle(usage)
+     call.provider={input:usage.prompt_tokens,output:usage.completion_tokens,total:usage.total_tokens}
      call.end=elapsed()
      row.tokens+=usage.total_tokens
      flush()

@@ -7,6 +7,7 @@ import {DatabaseSync} from 'node:sqlite'
 import {physical,hash} from './r48-full.mjs'
 import {version} from './r48-files.mjs'
 import {scope} from './r48-guard.mjs'
+import {account} from './r48-account.mjs'
 import {exercise} from './r48-exercise.mjs'
 
 function build(){
@@ -25,13 +26,41 @@ export function audit(root){
  const events=read('events.jsonl').trim().split('\n').map(s=>JSON.parse(s))
  assert.deepEqual(state.events,events)
  assert.equal(summary.snapshot.cursor,events.length)
- assert.equal(state.pending.length+state.unknown.length,0)
- assert.equal(summary.stats.residual+summary.stats.reserved+summary.stats.active,0)
+ const digest=hash([summary,ledger,state])
+ assert.equal(JSON.parse(read('seal.json')).digest,digest,'artifact changed')
+ const accounting=account(root,ledger,state)
+ assert.deepEqual(JSON.parse(JSON.stringify(accounting)),summary.accounting)
+ const stopped=!!ledger.failure
+ const stops=events.filter(e=>e.type==='global-stop')
+ assert.equal(stops.length,Number(stopped))
+ assert.equal(summary.stats.stopped,stopped)
+ assert.equal(summary.stats.cause,ledger.failure)
+ assert.equal(stops[0]?.reason,ledger.failure)
+ if(stopped){
+   assert.equal(ledger.sendsAtStop,ledger.sends)
+   assert.ok(events.slice(stops[0].seq).every(e=>!['dispatch','request','submitted','revalidated'].includes(e.type)))
+ }
+ assert.deepEqual(summary.snapshot.todos.map(({progress,dependencies,...t})=>t),state.todos)
+ assert.deepEqual([...new Set(state.unknown)].sort(),summary.snapshot.quarantine.sort())
+ assert.equal(state.pending.length,summary.snapshot.locks.length)
+ assert.equal(summary.stats.residual,summary.snapshot.queue.length+summary.snapshot.slots.length)
+ assert.equal(summary.stats.used,events.filter(e=>e.type==='settle').length)
+ assert.equal(summary.stats.reserved,events.filter(e=>e.type==='request').length-summary.stats.used)
+ assert.equal(summary.stats.residual+summary.stats.active,0)
+ assert.equal(ledger.sends,Object.values(ledger.rows).flatMap(row=>row.requests).filter(r=>r.sent!==undefined).length)
  const {expires,...actual}=ledger.quote
  assert.deepEqual(actual,scope)
- assert.ok(ledger.reconciled&&!ledger.failure&&ledger.elapsed<=600000&&ledger.peak<=2)
- assert.equal(ledger.offline?0:ledger.calls.length,ledger.outbound)
+ assert.ok(ledger.peak<=2)
+ if(!stopped)assert.ok(ledger.reconciled&&ledger.elapsed<=600000&&!accounting.unresolved)
+ assert.equal(ledger.offline?0:ledger.sends,ledger.outbound)
  const total=ledger.calls.reduce((acc,c)=>{
+   if(c.status==='reserved'){
+     assert.ok(stopped)
+     assert.equal(c.tokens,scope.context+scope.completion)
+     assert.equal(c.money,Math.ceil((scope.context*scope.input+scope.completion*scope.output)/1000000))
+     acc.tokens+=c.tokens;acc.money+=c.money
+     return acc
+   }
    assert.equal(c.status,'settled')
    acc.tokens+=c.i+c.o
    const money=Math.ceil((c.i*scope.input+c.o*scope.output)/1000000)
@@ -42,6 +71,12 @@ export function audit(root){
  assert.deepEqual(ledger.usage,total)
  assert.ok(total.tokens<=scope.totalTokens&&total.money<=scope.totalMoney)
  const hosts=events.filter(e=>e.type==='host')
+ const states=state.todos.map(t=>t.state)
+ const common={auditConsistent:true,stopped,reason:ledger.failure,unresolved:accounting.unresolved,
+   businessSuccess:!stopped&&states.length===4&&states.every(x=>x==='submitted')&&summary.business.every(Boolean)}
+ if(stopped)return {...common,digest,offline:ledger.offline,requests:ledger.calls.length,outbound:ledger.outbound,total,states,
+   receipts:accounting.result.map(r=>r.status)}
+ assert.equal(state.pending.length+state.unknown.length+summary.stats.reserved,0)
  assert.equal(hosts.length,4)
  assert.equal(new Set(hosts.map(h=>h.home.ino)).size,4)
  assert.equal(new Set(Object.values(state.sessions)).size,4)
@@ -76,7 +111,7 @@ export function audit(root){
      assert.ok(read('project/'+file+'.txt').includes(label+': '))
    }
  }
- return {digest:hash([summary,ledger,state]),offline:ledger.offline,requests:ids.size,outbound:ledger.outbound,total,
+ return {...common,digest,offline:ledger.offline,requests:ids.size,outbound:ledger.outbound,total,
    coverage:summary.coverage,business:summary.business,states:state.todos.map(t=>t.state)}
 }
 export async function preflight(){

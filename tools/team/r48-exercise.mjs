@@ -3,7 +3,8 @@ import {join} from 'node:path'
 import {randomUUID} from 'node:crypto'
 import assert from 'node:assert/strict'
 import {native} from './r48-native.mjs'
-import {full,physical} from './r48-full.mjs'
+import {account} from './r48-account.mjs'
+import {full,physical,hash} from './r48-full.mjs'
 import {runtime} from './r48-runtime.mjs'
 import {guard} from './r48-guard.mjs'
 
@@ -57,16 +58,24 @@ export async function exercise(root,send,offline){
    })
    const results=await Promise.allSettled(jobs)
    await rt.drainReviews()
+   clearInterval(monitor)
+   await Promise.all(actors.map(p=>p.drain()))
+   const preliminary=api.snapshot()
+   if(preliminary.quarantine.length||preliminary.locks.length||rt.stats().residual||rt.stats().active)gateway.stop('unresolved')
+   const accounting=account(root,gateway.state,api.read())
+   if(accounting.unresolved)gateway.stop('receipt mismatch')
+   try{gateway.finish()}catch{gateway.stop('incomplete accounting')}
+   gateway.close()
    const snapshot=api.snapshot()
    const events=api.read().events
    const coverage={preemption:events.some(e=>e.type==='preempt'),wait:events.some(e=>e.type==='file-wait'),
      reread:events.some(e=>e.type==='reread'),overlap:events.some(e=>e.type==='start'&&e.kind==='write'&&e.active===2)}
    const business=tasks.map(([file,label])=>fs.existsSync(join(project,file))&&matches(fs.readFileSync(join(project,file),'utf8'),label))
-   const summary={project:physical(project),snapshot,coverage,business,stats:rt.stats(),outcomes:results.map(x=>x.status)}
+   const summary={accounting,project:physical(project),snapshot,coverage,business,stats:rt.stats(),outcomes:results.map(x=>x.status)}
    fs.writeFileSync(join(root,'summary.json'),JSON.stringify(summary))
-   if(snapshot.quarantine.length||snapshot.locks.length||rt.stats().residual||rt.stats().active)gateway.stop('unresolved')
-   gateway.finish()
-   if(offline){
+   fs.writeFileSync(join(root,'seal.json'),JSON.stringify({digest:hash([summary,gateway.state,api.read()])}),{flag:'wx'})
+   if(gateway.state.failure)throw Error(gateway.state.failure)
+   if(offline&&!send.observe){
      assert.ok(results.every(x=>x.status==='fulfilled')&&business.every(Boolean))
      assert.equal(events.filter(e=>e.type==='submitted').length,4)
    }
@@ -74,7 +83,7 @@ export async function exercise(root,send,offline){
    clearInterval(monitor)
    stopWatch()
    for(const p of actors)p.close()
-   gateway.close()
+   if(!fs.existsSync(join(root,'seal.json')))gateway.close()
    rt.unsubscribe()
    api.close()
  }

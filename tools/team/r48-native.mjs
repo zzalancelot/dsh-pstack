@@ -117,7 +117,9 @@ export async function native(dir,project,p,api,rt,gateway){
    if(c.error)throw c.error
    assert.equal(ops.size,0,'receipt timeout')
  }
+ let handling=0
  const server=createServer(async(req,res)=>{
+   handling++
    const c=current
    try{
      assert.ok(req.method==='POST'&&c)
@@ -147,7 +149,7 @@ export async function native(dir,project,p,api,rt,gateway){
      const result=await j.model(id,async()=>{
        if(gateway){
          assert.ok(!c.plan)
-         return gateway.request(p,id,body)
+         return gateway.request(p,id,body,read().length)
        }
        await c.options.before?.(step)
        const action=await c.plan(step,body.messages)
@@ -164,7 +166,7 @@ export async function native(dir,project,p,api,rt,gateway){
      if(unsafe())gateway?.stop('unsafe tool')
      if(c)c.error=e
      res.destroy()
-   }
+   }finally{handling--}
  })
  server.listen(0,'127.0.0.1')
  await once(server,'listening')
@@ -247,5 +249,9 @@ export async function native(dir,project,p,api,rt,gateway){
      throw e
    }finally{c.unpin?.();current=null}
  }
- return {run,close,terminate:()=>process.kill(-child.pid,'SIGKILL')}
+ async function drain(){
+   close()
+   while(handling||child?.pid&&child.exitCode===null&&child.signalCode===null)await sleep(10)
+ }
+ return {run,close,drain,terminate:()=>process.kill(-child.pid,'SIGKILL')}
 }
