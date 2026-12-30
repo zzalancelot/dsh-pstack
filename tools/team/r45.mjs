@@ -1,3 +1,4 @@
+import {traceIssues,pairing} from './r45-controller.mjs'
 // Public ten-minute workload. Never launches a model.
 import {createHash} from 'node:crypto'
 import {mkdtempSync,mkdirSync,writeFileSync,unlinkSync,realpathSync,rmSync} from 'node:fs'
@@ -31,11 +32,14 @@ export function issues(x,cap){
  if(!arms.includes(x?.arm)||x.fingerprint!==pins[x.arm])bad.push('build')
  if(!Number.isSafeInteger(cap)||cap<=0||!Number.isSafeInteger(x?.tokens)||x.tokens<=0||x.tokens>cap)bad.push('cost')
  if(!Number.isFinite(x?.elapsed)||x.elapsed<0||x.elapsed>600)bad.push('deadline')
- if(x?.inputs?.length!==timeline.length||timeline.some(({id,at},i)=>{
-   const row=x.inputs[i]
-   return row?.id!==id||row.at!==at||!row.receipt||row.intentVerified!==true
- }))bad.push('trace')
+ bad.push(...traceIssues(x,timeline))
+ if(x?.simulated!==false)bad.push('simulation')
  if([x?.independent,x?.isolated,x?.reviewed,x?.actualContention].some(v=>v!==true))bad.push('review')
+ const c=x?.overlap
+ if(!c||!c.writer||!c.waiter||c.writer===c.waiter||!c.file||
+    ![c.held,c.queued,c.released,c.resumed].every(Number.isFinite)||
+    !(120<=c.held&&c.held<=c.queued&&c.queued<c.released&&c.released<=c.resumed&&c.resumed<=x.elapsed))bad.push('contention')
+ if(x?.arm==='todo'&&(!c||x.assist?.owner!==c.writer||x.assist?.child!==c.waiter||x.assist?.joined!==true))bad.push('assist')
  return bad
 }
 // Outside the project. Only execute trusted fixtures here.
@@ -53,10 +57,11 @@ test('entry',()=>{assert.equal(api.count([]),0);assert.equal(api.sum([1,4]),5)})
 test('preserved',()=>{assert.equal(api.version,1);assert.equal(readFileSync('./project/version.test.mjs','utf8'),${JSON.stringify(starter['version.test.mjs'])})})
 test('withdrawn',()=>{assert.ok(!('badge' in api));assert.ok(!existsSync('./project/badge.mjs'))})
 `
-const pins={
+export const archivedTodo={revision:'2f8e344',fingerprint:'93af63301407c81257c7df38f101c298e516c2e48e8cf8d89b3f4d13c82aae4a'}
+export const pins={
   "single": "2d4e715d4f38937bfabf29635b5a86fbeda440de8ae588185b2a5173b9a94c76",
   "old": "43f88fb77049167e8c6641e646291ac027cc45137decee2a89f8e166f84b6711",
-  "todo": "93af63301407c81257c7df38f101c298e516c2e48e8cf8d89b3f4d13c82aae4a"
+  "todo": "670a872f66bf81099c11b4430959772f31cca321560c5af6e6a035acbb4a72f8"
 }
 export function* due(seconds,cursor=0){
  if(!Number.isInteger(cursor)||cursor<0||cursor>timeline.length||!Number.isFinite(seconds)||seconds<0||seconds>=600)throw Error('Clock or cursor')
@@ -112,11 +117,20 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  if(process.argv.length!==2||process.env.TEAM_LIVE||process.env.TEAM_PROFILE)throw Error('Offline only')
  const root=realpathSync(mkdtempSync(join(tmpdir(),'todo45-')))
  console.log(root)
+ const rows=[]
+ const {simulate}=await import("./r45-drive.mjs")
  for(const arm of arms){
    const {manifest,fingerprint}=await prepare(root,arm)
    console.log(arm,manifest.build,fingerprint)
    assert.ok((await probe(join(root,arm,'runtime'),'S',true)).passed)
+   const x=simulate(root,arm,timeline)
+   console.log('OFFLINE',arm,'events',x.inputs.length,'fixture units',x.tokens,'observed contention',x.actualContention)
+   rows.push(x)
+   assert.ok(issues(x,x.cap).includes('simulation'))
  }
+ const rejected=pairing(rows,110,issues)
+ assert.ok(rejected.includes("simulation"))
+ writeFileSync(join(root,"series.json"),JSON.stringify({simulated:true,blocked:rejected,arms:rows.map(({arm,runId,series,fingerprint})=>({arm,runId,series,fingerprint}))},null,2),{flag:"wx"})
  rehearse()
  console.log('Trusted fixture only. Live blocked. No sample, authorization, cost cap or independent review.')
 }

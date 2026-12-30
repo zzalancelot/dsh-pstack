@@ -9,6 +9,8 @@ export function signalTurns(tasks){
 }
 function available(tree,t,limit){
  const live=tree.data.tasks.filter(p=>p!==t&&(!yielding(p)&&LIVE.has(p.status)||holdsSlot(p)))
+ const writers=tree.data.tasks.filter(p=>p!==t&&!yielding(p)&&p.granted&&p.writeScopes?.length&&!['completed','cancelled','failed'].includes(p.status))
+ if(t.granted&&t.writeScopes?.length&&writers.length>=(tree.budget?.limits.writers??Infinity))return false
  return live.length<limit&&live.filter(p=>p.goalId&&p.role!=='acceptance').length<(tree.budget?.limits.workers??Infinity)&&
    live.filter(p=>p.memberId).length<(tree.data.team?.elastic?.max??Infinity)
 }
