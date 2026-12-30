@@ -43,7 +43,9 @@ export function stream(body,state){
  const model=body.model
  const tools=body.tools?.map(t=>t.function.name)??[]
  state.frames??=[]
- state.frames.push({model,tools,stream:body.stream,usage:body.stream_options})
+ const context=JSON.stringify(body.messages)
+ const facts=context.includes('PSTACK_FACTS ')&&context.includes('conclusion')&&context.includes('execution')&&context.includes('recovery')
+ state.frames.push({model,tools,stream:body.stream,usage:body.stream_options,facts})
  const last=body.messages.at(-1)
  let receipt
  if(last?.role==='tool'){

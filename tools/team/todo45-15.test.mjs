@@ -46,6 +46,7 @@ test('r45 qa4514 worker message only',async t=>{
  const summary=packets.at(-1).rows.at(-1).tasks[0].progress
  assert.equal(summary.done,'component')
  assert.equal(summary.current,'investigation')
+ assert.ok(f.tasks.full.notice(f.root,[]).includes(JSON.stringify(summary)))
  assert.ok(!JSON.stringify(packets).includes(txt))
  assert.equal(packets.length,n+1)
  await f.check(a)

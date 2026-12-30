@@ -1,6 +1,17 @@
 const listeners=new WeakMap()
 export function currentProgress(board){
- return JSON.stringify(board?.todos.map(g=>[g.id,g.revision,g.status,g.heldSubject,g.resumedGoal,g.tasks.map(t=>[t.id,t.status,t.phase,t.wait,t.report])])??[])
+ const rows=[],todos=board?.todos??[]
+ const order=new Map(board?.events.map(e=>[e.id,e.seq]))
+ for(const g of [...todos].sort((a,b)=>(order.get(b.id)??0)-(order.get(a.id)??0))){
+   const row={goal:g.id,revision:g.revision,status:g.status,conclusion:g.delivery?.conclusion,
+     held:g.heldSubject?.slice(0,64),owner:g.owner,tasks:g.tasks.slice(-8).map(t=>({
+       facts:g.delivery?.evidence.find(e=>e.task===t.id),phase:t.phase,progress:t.progress,wait:t.wait,
+       granted:t.files?.grant.length,queued:t.files?.waiting.length,unconfirmed:t.pending
+     })),omitted:Math.max(0,g.tasks.length-8)}
+   if(JSON.stringify([...rows,row]).length>6000)break
+   rows.push(row)
+ }
+ return 'PSTACK_FACTS '+JSON.stringify({sequence:board?.sequence??0,rows,omitted:todos.length-rows.length})
 }
 export function subscribe(tree,listener,cursor){
  const set=listeners.get(tree)??new Set()

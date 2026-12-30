@@ -78,6 +78,7 @@ export function nativeDigest(root,todo=false){
    assert.equal(r.writes.filter(w=>w.phase==='confirmed').length,2)
    assert.equal(r.failedChecks.length,0,'Native isolated checks failed')
    if(arm==='todo'){
+     assert.ok(r.frames.some(x=>x.tools.includes('pstack_task_parallel')&&x.facts),'Missing Full facts in native model context')
      const deferred=r.events.filter(e=>e.kind==='deferred')
      assert.equal(deferred.length,1)
      assert.equal(deferred[0].rpcId,r.inputs[timeline.findIndex(t=>t.id==='pause')].id)

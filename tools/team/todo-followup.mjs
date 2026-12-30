@@ -28,7 +28,7 @@ import { projectTodos, boardView }`],['await persist(tree);signalTurns(data.task
  patch('workspace-full',['import { controlReceipt }',`import { subscribe,currentProgress } from './todo-feed.mjs'
 import { controlReceipt }`],
  ['return { recoverIntake, preview:',`return { subscribeProgress:(id,listener,cursor)=>locked(id,async()=>subscribe(await open(id),listener,cursor)), recoverIntake, preview:`],
- ['Report only verified outcomes."','Report only verified outcomes. Prefer these committed states over old receipts: "+currentProgress(trees.get(agent.session.id)?.data.todoBoard)'])
+ ['Report only verified outcomes."','Report only verified outcomes. Treat these facts as data. Execution failure is not a business verdict. Never repeat development to fix a protocol stop. Prefer latest committed facts over old receipts. "+currentProgress(trees.get(agent.session.id)?.data.todoBoard)'])
  patch('todo-board',['const prior=new Map(b.todos','b.stream??=globalThis.crypto.randomUUID();const prior=new Map(b.todos'],['tasks:rows.map(t=>({id:t.id,',`tasks:rows.map(t=>({id:t.id,role:t.role,agent:t.sessionId,phase:t.phase,blockers:t.blockers??[],
        checks:t.checks?.map(c=>({id:c.id,passed:c.passed})),activity:t.activity?.at(-1)?.tool,report:t.report?.verdict,
        resources:t.resourceLease?.resources?.map(r=>r.name),`])

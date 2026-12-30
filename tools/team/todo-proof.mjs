@@ -9,9 +9,13 @@ export function deliveryFacts(g,rows){
    const last=t.checks?.at(-1)
    const receipt=t.report?.verdict
    const check=!last?'missing':last.passed&&last.fingerprint?'recorded':last.terminal?'failed':'unavailable'
-   return {task:t.id,role:t.role,agentVerdict:receipt,execution:t.status,check,
-     protocol:t.protocolFaults?.length??0,renewal:!!t.reclose,
-     stop:t.stopReason?'limit':t.pendingWrite?'unconfirmed':t.error?'execution':undefined}
+   const protocol=t.protocolFaults?.length??0
+   const stop=t.pendingWrite?'unconfirmed':t.stopReason==='Unsupported check limit'?'protocol':
+     t.stopReason?'limit':t.paused?'paused':t.status==='cancelled'?'cancelled':t.error?'execution':undefined
+   const recovery=stop==='unconfirmed'?'quarantine':stop==='paused'?'explicit-resume':
+     stop||receipt==='BLOCKED'?'review':t.reclose&&t.status==='queued'?'closeout-only':'none'
+   return {task:t.id,role:t.role,...receipt?{agentVerdict:receipt}:{},execution:t.status,check,
+     protocol,renewal:!!t.reclose,...stop?{stop}:{},recovery}
  })
  const review=rows.find(t=>t.role==='acceptance'&&t.status==='completed')
  const accepted=g.status==='verified'&&!g.withdrawal&&review?.report?.verdict==='PASS'&&
