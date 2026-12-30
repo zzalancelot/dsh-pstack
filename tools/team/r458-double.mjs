@@ -17,7 +17,7 @@ emit({kind:'confined',child:child.pid})
 const fault=process.env.FAULT
 if(fault==='exception')process.exit(5)
 if(fault!=='silent')setInterval(()=>emit({kind:'beat'}),50)
-if(fault==='pending')emit({kind:'pending',tasks:['task']})
+
 if(process.env.ARM!=='single')emit({kind:'upgrade',task:'task',revision:1,card:{kind:'upgrade',status:'pending',revision:1,taskIds:['task'],id:'card'}})
 let cursor=0
 for(;;){
@@ -30,7 +30,17 @@ for(;;){
      fs.writeFileSync('counter.mjs','export const count=x=>x.length,sum=x=>x.reduce((a,b)=>a+b,0)')
      fs.appendFileSync('index.mjs',"export * from './counter.mjs';export const label=x=>x.trim().toUpperCase(),slug=x=>x.trim().toLowerCase().replace(/\\s+/g,'-')")
    }
-   const response=await fetch(process.env.BROKER+'/chat/completions',{method:'POST',body:JSON.stringify({model:'deepseek-v4.1-flash-1017',messages:[{role:'user',content:id}]})})
+   const request=fetch(process.env.BROKER+'/chat/completions',{method:'POST',body:JSON.stringify({model:'deepseek-v4.1-flash-1017',messages:[{role:'user',content:id}]})})
+   if(cursor===1&&!fault){emit({kind:'write-state',phase:'dispatch',op:'quick'});emit({kind:'write-state',phase:'confirmed',op:'quick'})}
+   if(cursor===1&&['pending','unknown','late','concurrent','short'].includes(fault)){
+     await wait(50)
+     const write=(phase,op='one')=>emit({kind:'write-state',phase,op,task:'task',file:'x',mono:Number(process.hrtime.bigint())/1e6})
+     write('dispatch')
+     if(fault==='short')write('confirmed')
+     if(fault==='concurrent'){write('dispatch','two');write('confirmed')}
+     if(fault==='late'||fault==='unknown'){write('unknown');if(fault==='late')write('confirmed')}
+   }
+   const response=await request
    if(!response.ok)throw Error('refused')
    await response.text()
  }

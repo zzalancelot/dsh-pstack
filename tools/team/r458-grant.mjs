@@ -1,5 +1,7 @@
 import {createHash} from 'node:crypto'
-import {lstatSync,readFileSync,writeFileSync} from 'node:fs'
+import {userInfo} from 'node:os'
+import {profile} from './r458-native.mjs'
+import {realpathSync,lstatSync,readFileSync,writeFileSync} from 'node:fs'
 import {authenticated} from './r-proof.mjs'
 import {digest,hex} from './r-business.mjs'
 import {tariff,model} from './r458-meter.mjs'
@@ -32,7 +34,7 @@ export function preflightDigest(root){
  return digest([manifest,rows])
 }
 export function faultsDigest(paths){
- return digest(['usage','pending write','heartbeat','unsettled|abort','child exit'].map((pattern,i)=>{
+ return digest(['usage','pending write','heartbeat','unsettled|abort','child exit','unknown write','unknown write','pending write'].map((pattern,i)=>{
    const row=JSON.parse(readFileSync(paths[i]+'/single/evidence/window.json'))
    assert.ok(row.identity[0]===sourceId()&&row.simulated&&row.aborted&&row.outbound===0)
    assert.match(row.stopReason,new RegExp(pattern,'i'))
@@ -40,31 +42,74 @@ export function faultsDigest(paths){
    return row
  }))
 }
-// External enrollment only. No trust roots, authorization or credential in repo.
-export function authorize(file){
- verifyPins()
- const registry='/etc/pstack-r458.json'
- const s=lstatSync(registry)
- assert.ok(s.isFile()&&s.uid===0&&!(s.mode&0o022))
- const {keys,ledger,endpoint}=JSON.parse(readFileSync(registry))
- const {operator,user}=JSON.parse(readFileSync(file))
- const scope=['r45.8',sourceId(),pins,model,600,'single-old-todo-once','isolated-task-upgrade-only']
+export function nativeDigest(root){
+ const read=path=>JSON.parse(readFileSync(root+'/'+path+'.json'))
+ const manifest=read('manifest')
+ assert.equal(manifest.simulation,true)
+ const results=Object.keys(pins).map((arm,i)=>{
+   const r=read(arm+'/evidence/window')
+   const quality=read(arm+'/evidence/audit458')
+   assert.deepEqual(r.identity,manifest.identities[i])
+   assert.ok(r.identity[0]===sourceId()&&r.identity[2]===arm&&r.identity[3]===pins[arm])
+   assert.ok(r.elapsed===600&&!r.aborted&&r.simulated&&r.outbound===0&&r.signal==='SIGKILL')
+   assert.ok(quality.executed&&quality.exit===0&&quality.passed===8)
+   assert.equal(r.inputs.length,11)
+   assert.equal(r.writes.filter(w=>w.phase==='confirmed').length,2)
+   assert.equal(r.failedChecks.length,0,'Native isolated checks failed')
+   if(i){
+     assert.equal(r.events.filter(e=>e.kind==='upgrade').length,1)
+     assert.ok(r.events.some(e=>e.kind==='saved'&&e.mode==='standard'&&e.checks?.some(c=>c[1]===true)))
+   }
+   return {...r,quality}
+ })
+ return digest(results)
+}
+function privateDir(path){
+ const s=lstatSync(path)
+ assert.ok(s.isDirectory()&&s.uid===process.getuid()&&!(s.mode&0o077)&&realpathSync(path)===path)
+}
+export function consume(ledger,spec){
+ privateDir(ledger)
+ assert.ok(hex(spec.nonce))
+ writeFileSync(ledger+'/'+spec.nonce,digest(spec),{flag:'wx',mode:0o600,flush:true})
+}
+// Test-only envelopes have a separate domain and cannot be used by authorize.
+export function verifyEnvelope({keys,endpoint},{operator,user},domain){
+ const scope=[domain,sourceId(),pins,model,600,'single-old-todo-once','isolated-task-upgrade-only']
  const spec=authenticated(keys,'operator',scope,operator)
  assert.ok(spec&&hex(spec.nonce)&&spec.endpoint===endpoint&&new URL(endpoint).protocol==='https:')
  assert.equal(authenticated(keys,'user',scope,user)?.approval,digest(spec))
+ const q=spec.quote
+ tariff(q,Date.now()+2000000)
+ assert.ok(typeof q.source==='string'&&q.source.trim()&&Number.isSafeInteger(q.issued)&&q.issued>0&&q.issued<=Date.now()&&q.billing==='tokens-only'&&q.model===model&&Number.isSafeInteger(spec.expires)&&spec.expires>Date.now()+2000000)
+ assert.equal(q.rounding,'per-request-micro-ceil')
+ assert.ok(q.context>=128000&&q.completion===4096&&q.otherCharges===0&&q.cacheIncluded===true)
+ assert.ok(q.armTokens>=q.context+q.completion&&q.totalTokens>=3*q.armTokens&&q.totalMoney>=3*q.armMoney)
+ return spec
+}
+export function authorize(file){
+ verifyPins()
+ // Never silently replace an installed trust root. No registration via CLI or grant.
+ let registry='/etc/pstack-r458.json',system=true
+ try{lstatSync(registry)}catch(e){
+   if(e.code!=='ENOENT')throw e
+   const dir=userInfo().homedir+'/.pstack-r458'
+   privateDir(dir)
+   registry=dir+'/trust.json'
+   system=false
+ }
+ const s=lstatSync(registry)
+ assert.ok(s.isFile()&&s.nlink===1&&s.uid===(system?0:process.getuid())&&!(s.mode&(system?0o022:0o077)))
+ const trust=JSON.parse(readFileSync(registry))
+ const spec=verifyEnvelope(trust,JSON.parse(readFileSync(file)),'r45.8-close')
+ assert.equal(spec.nativeDigest,nativeDigest(spec.nativeRoot))
+ assert.deepEqual(spec.profile,profile)
  assert.equal(spec.preflightDigest,preflightDigest(spec.preflight))
  assert.equal(spec.faultReport,faultsDigest(spec.faults))
  assert.ok(hex(spec.review)&&hex(spec.cli)&&hex(spec.app))
  assert.equal(spec.review,digest(readFileSync(spec.reviewPath,'utf8')))
  assert.equal(spec.app,createHash('sha256').update(readFileSync('/Applications/DeepSeek Harness.app/Contents/Resources/app.asar')).digest('hex'))
  assert.equal(spec.cli,digest(readFileSync('/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh','utf8')))
- const q=spec.quote
- tariff(q,Date.now()+2000000)
- assert.ok(typeof q.source==='string'&&q.source.trim()&&Number.isSafeInteger(q.issued)&&q.issued>0&&q.issued<=Date.now()&&q.billing==='tokens-only'&&q.model===model&&spec.expires>Date.now()+2000000)
- assert.ok(spec.profile.patch.includes('@BROKER@')&&spec.profile.patch.includes('@OBSERVER@')&&spec.profile.patch.includes('@SETTINGS@'))
- const dir=lstatSync(ledger)
- assert.ok(dir.isDirectory()&&dir.uid===process.getuid()&&!(dir.mode&0o077))
- // Consume before any provider traffic, including failures.
- writeFileSync(ledger+'/'+spec.nonce,digest(spec),{flag:'wx',mode:0o600,flush:true})
+ consume(trust.ledger,spec)
  return spec
 }
