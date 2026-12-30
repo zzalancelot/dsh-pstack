@@ -46,7 +46,9 @@ export function full(file,root){
  tx(s=>{
    s.epoch=epoch;s.sessions={}
    emit(s,'boot')
-   for(const t of s.todos)if(t.state==='running'){
+   for(const t of s.todos)if(['claimed','running'].includes(t.state)||t.draining){
+     delete t.draining
+     if(t.state==='cancelled')continue
      t.state='blocked';t.reason='interrupted: reconcile before resume';t.generation++
      emit(s,'blocked',{task:t.id,reason:t.reason})
    }
@@ -139,6 +141,7 @@ export function full(file,root){
            t.inputs=action==='append'?[...t.inputs,text]:[text]
            t.revision++
          }else assert.ok(['pause','cancel'].includes(action),'command')
+         if(t.state==='running')t.draining={revision:x.revision,generation:t.generation,session:t.session}
          t.generation++
          t.state=action==='cancel'?'cancelled':action==='pause'?'paused':'open'
          delete t.owner;delete t.session;delete t.reason;delete t.evidence
@@ -156,22 +159,39 @@ export function full(file,root){
      return once(s,[a.session,op],[id,revision],()=>{
        const t=s.todos.find(t=>t.id===id)
        assert.ok(t?.state==='open'&&t.revision===revision,'unavailable')
-       assert.ok(!s.todos.some(c=>c.owner===a.p&&c.state==='running'),'busy')
+       assert.ok(!t.draining,'draining')
+       assert.ok(!s.todos.some(c=>c.draining?.session===a.session||c.owner===a.p&&['claimed','running'].includes(c.state)),'busy')
        assert.ok(t.deps.every(d=>['submitted','accepted'].includes(s.todos[d-1].state)),'dependency')
-       Object.assign(t,{state:'running',owner:a.p,session:a.session,generation:t.generation+1})
+       Object.assign(t,{state:'claimed',owner:a.p,session:a.session,generation:t.generation+1})
        emit(s,'claim',{task:id,revision,generation:t.generation,...a})
        return t
      })
    })
  }
- function valid(s,h,v){
+ function valid(s,h,v,status='running'){
    const a=who(s,h),t=s.todos[v.id-1]
-   assert.ok(t?.state==='running'&&t.session===a.session&&t.revision===v.revision&&t.generation===v.generation,'stale receipt')
+   assert.ok(t?.state===status&&v.session===a.session&&t.session===a.session&&t.revision===v.revision&&t.generation===v.generation,'stale receipt')
    return t
+ }
+ function activate(h,v){
+   return tx(s=>{
+     const t=valid(s,h,v,'claimed')
+     t.state='running'
+     emit(s,'activated',{task:t.id,session:t.session,revision:t.revision,generation:t.generation})
+     return t
+   })
+ }
+ function release(h,v){
+   return tx(s=>{
+     const a=who(s,h),t=s.todos[v.id-1],d=t?.draining
+     if(!d||d.generation!==v.generation||d.revision!==v.revision||d.session!==a.session)return
+     delete t.draining
+     emit(s,'drained',{task:t.id,...d,state:t.state})
+   })
  }
  function report(h,v,state,reason){
    return tx(s=>{
-     const t=valid(s,h,v)
+     const t=valid(s,h,v,s.todos[v.id-1]?.state==='claimed'?'claimed':'running')
      assert.ok(state==='blocked'&&reason,'report')
      t.state=state;t.reason=reason
      emit(s,state,{task:t.id,p:t.owner,reason})
@@ -186,7 +206,7 @@ export function full(file,root){
      emit(s,'submitted',{task:t.id,p:t.owner,revision:t.revision,evidence})
    })
  }
- return {read,snapshot,subscribe,control,bind,claim,report,submit,check:(h,v)=>{
+ return {read,snapshot,subscribe,control,bind,claim,activate,release,report,submit,check:(h,v)=>{
    const s=read();assert.equal(s.epoch,epoch,'fenced');return valid(s,h,v)
  },
    record:(type,data)=>tx(s=>emit(s,type,data)),close:()=>db.close()}

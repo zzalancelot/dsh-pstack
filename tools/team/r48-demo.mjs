@@ -98,6 +98,19 @@ try{
    await assert.rejects(d.run(lost,['unknown.txt'],i=>[write('unknown.txt','unconfirmed\n'),done,end][i],()=>true,{lose:true}),/unknown write/)
  }
  await a.run(create('Finish after faults'),['after.txt'],i=>[write('after.txt','survived\n'),done,end][i],v=>v['after.txt']==='survived\n')
+ if(process.argv.includes('--pause')){
+   const live=create('Write resumed.txt after safe resume')
+   const barrier=Promise.withResolvers()
+   const prior=b.run(live,['resumed.txt'],()=>end,null,{before:()=>barrier.promise})
+   await until(()=>has('request',live.id),'live request')
+   control('pause',live.id)
+   const next=control('resume',live.id)
+   assert.ok(next.draining)
+   barrier.resolve()
+   await prior
+   assert.ok(!api.snapshot().todos.at(-1).draining)
+   await b.run(next,['resumed.txt'],i=>[write('resumed.txt','once\n'),done,end][i],v=>v['resumed.txt']==='once\n')
+ }
  const snapshot=api.snapshot()
  assert.equal(rt.active.size,0)
  assert.equal(rt.io.tickets.size,0)
@@ -105,7 +118,7 @@ try{
  assert.equal(rt.io.locks.active.size,snapshot.quarantine.length)
  assert.deepEqual([...rt.io.quarantine],snapshot.quarantine)
  assert.equal(rt.resources.residual,0)
- const result={project:physical(project),snapshot,stats:rt.stats(),locks:[...rt.io.locks.active.values()].map(l=>({unknown:l.unknown,paths:l.paths})),unknown:process.argv.includes('--unknown')}
+ const result={pause:process.argv.includes('--pause'),project:physical(project),snapshot,stats:rt.stats(),locks:[...rt.io.locks.active.values()].map(l=>({unknown:l.unknown,paths:l.paths})),unknown:process.argv.includes('--unknown')}
  fs.writeFileSync(join(dir,'summary.json'),JSON.stringify(result,null,2))
  console.log(result.stats,snapshot.todos.map(t=>t.state))
 }finally{

@@ -66,8 +66,10 @@ export function files(root,slots,record,old=[]){
    record(ok?'confirmed':'unknown',{...data,after})
    release(ok?'ok':'unknown')
    lease.finish(ok?'released':'unknown')
+   result.onEnd?.(data.task)
    return ok
  }
- return {observe,begin,finish,quarantine,tickets,locks,
+ const result={observe,begin,finish,quarantine,tickets,locks,
    lost(task){for(const [op,r] of tickets)if(r.data.task===task)finish(op,false)}}
+ return result
 }

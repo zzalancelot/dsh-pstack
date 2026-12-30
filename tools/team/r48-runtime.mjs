@@ -16,8 +16,11 @@ export function runtime(root,api,max=200){
    for(const j of active.values())j.abort.abort()
  }
  function open(h,t,scope){
-   api.check(h,t)
-   assert.ok(!stopped&&!active.has(t.id))
+   if(stopped||active.has(t.id)||!Array.isArray(scope)){
+     if(!active.has(t.id))api.report(h,t,'blocked','startup failed')
+     throw Error('unavailable')
+   }
+   t=api.activate(h,t)
    const abort=new AbortController(),signal=abort.signal
    const check=()=>{
      assert.ok(!stopped&&!signal.aborted,'inactive')
@@ -25,11 +28,24 @@ export function runtime(root,api,max=200){
    }
    const j={abort,t,h,check,scope}
    active.set(t.id,j)
+   let inFlight=0
+   function retire(){
+     if(!signal.aborted||inFlight||active.get(t.id)!==j||[...io.tickets.values()].some(r=>r.data.task===t.id))return
+     active.delete(t.id)
+     api.release(h,t)
+   }
    function fail(reason){
-     if(!active.delete(t.id))return
-     io.lost(t.id)
-     abort.abort()
+     if(active.get(t.id)!==j)return
      try{api.report(h,t,'blocked',reason)}catch{record('late',{task:t.id,reason})}
+     abort.abort()
+     io.lost(t.id)
+     retire()
+   }
+   function track(fn){
+     return async(...args)=>{
+       inFlight++
+       try{return await fn(...args)}finally{inFlight--;retire()}
+     }
    }
    async function model(id,fn,agent=t.session){
      check()
@@ -39,15 +55,15 @@ export function runtime(root,api,max=200){
        check()
        if(used+reserved>=max){stop('budget');throw Error('budget')}
        reserved++
-       record('request',{id,task:t.id,p:t.owner,agent})
+       record('request',{id,task:t.id,p:t.owner,agent,session:t.session,revision:t.revision,generation:t.generation})
        let result
        try{
          result=await fn()
          assert.equal(result.tokens,9,'synthetic meter')
        }catch(e){stop('meter');throw e}
        reserved--;used++
-       record('settle',{id,task:t.id,p:t.owner,tokens:result.tokens})
-       check()
+       record('settle',{id,task:t.id,p:t.owner,tokens:result.tokens,session:t.session,revision:t.revision,generation:t.generation})
+       if(!result.terminal||!signal.aborted||stopped)check()
        return result
      },signal)
    }
@@ -68,11 +84,17 @@ export function runtime(root,api,max=200){
      api.submit(h,t,evidence)
      active.delete(t.id)
    }
-   return Object.assign(j,{fail,model,deliver,signal})
+   return Object.assign(j,{fail,model:track(model),deliver:track(deliver),signal,retire,
+     pin(){inFlight++;let held=true;return ()=>{if(held){held=false;inFlight--;retire()}}}})
  }
+ io.onEnd=task=>active.get(task)?.retire()
  const unsubscribe=api.subscribe(api.read().events.length,e=>{
    if(e.type==='priority')resources.adjust(e.task,e.priority)
-   if(['pause','cancel','revise','append'].includes(e.type))active.get(e.task)?.abort.abort()
+   if(['pause','cancel','revise','append'].includes(e.type)){
+     const j=active.get(e.task)
+     j?.abort.abort()
+     if(j)queueMicrotask(()=>j.retire())
+   }
  })
  return {active,resources,io,open,stop,unsubscribe,
    stats:()=>({used,reserved,stopped,peak:resources.peak,residual:resources.residual,active:active.size})}

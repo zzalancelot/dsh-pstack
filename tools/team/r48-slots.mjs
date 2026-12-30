@@ -5,8 +5,8 @@ export function slots(record,starve=6){
  let seq=0,stopped=false
  const rank=q=>q.skips>=starve?Infinity:priority.get(q.task)??q.priority
  function event(type,q,extra={}){
-   const {kind,task,agent,id}=q
-   record(type,{kind,task,agent,id,active:[...running.values()].filter(v=>v.kind===kind).length,...extra})
+   const {kind,task,agent,id,binding}=q
+   record(type,{kind,task,agent,id,...binding,active:[...running.values()].filter(v=>v.kind===kind).length,...extra})
  }
  function drain(){
    if(stopped)return
@@ -32,11 +32,11 @@ export function slots(record,starve=6){
      }
    }
  }
- function acquire(kind,{id:task,owner:agent,priority=0},signal){
+ function acquire(kind,{id:task,owner:agent,priority=0,session,revision,generation},signal){
    assert.ok(Object.hasOwn(limits,kind)&&task&&agent)
    if(stopped||signal?.aborted)return Promise.reject(Error('stopped'))
    return new Promise((resolve,reject)=>{
-     const q={id:++seq,kind,task,agent,priority,signal,resolve,reject,skips:0}
+     const q={binding:{session,revision,generation},id:++seq,kind,task,agent,priority,signal,resolve,reject,skips:0}
      q.cancel=()=>{
        const i=queue.indexOf(q)
        if(i===-1)return

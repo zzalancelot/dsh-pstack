@@ -52,7 +52,10 @@ export async function native(dir,project,p,api,rt){
  function ensure(c){
    assert.ok(c===current)
    if(!h)bind()
-   if(!c.job)c.job=rt.open(h,api.claim(h,c.t.id,c.t.revision,randomUUID()),c.scope)
+   if(!c.job){
+     c.job=rt.open(h,api.claim(h,c.t.id,c.t.revision,randomUUID()),c.scope)
+     c.unpin=c.job.pin()
+   }
    return c.job
  }
  async function tool(c,args){
@@ -128,7 +131,7 @@ export async function native(dir,project,p,api,rt){
        const action=await c.plan(step,body.messages)
        assert.ok(action,'no more fixture replies')
        const chunk=standIn(body,action)
-       return {tokens:9,chunk}
+       return {tokens:9,chunk,terminal:!action.tool}
      },sessions.size===1?session:null)
      res.writeHead(200,{'content-type':'text/event-stream'})
      res.end(result.chunk)
@@ -180,6 +183,7 @@ export async function native(dir,project,p,api,rt){
          if(tokens!==9*c.step){rt.stop('meter');throw Error('meter')}
          api.record('usage',{task:t.id,p,tokens,requests:c.step})
          assert.equal(rows.find(e=>e.kind==='end'&&e.primary).reason,'completed')
+         if(c.job.signal.aborted){api.record('discarded',{task:t.id,generation:c.job.t.generation});return}
          if(options.exitAfterTurn){
            process.kill(-child.pid,'SIGKILL')
            const [code,signal]=await once(child,'exit')
@@ -201,7 +205,7 @@ export async function native(dir,project,p,api,rt){
      close()
      c.job?.fail(e.message)
      throw e
-   }finally{current=null}
+   }finally{c.unpin?.();current=null}
  }
  return {run,close,terminate:()=>process.kill(-child.pid,'SIGKILL')}
 }
