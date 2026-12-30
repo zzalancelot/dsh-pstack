@@ -142,4 +142,40 @@ import { registerWorkerTools }`],
       return {taskId:child.id}
     })
     if (["post", "inbox", "wait-message"].includes(args.action))`])
+ if(stage<43)return
+ patch('workspace-full',
+ ['const affected = new Set(selected);',`const affected = new Set(selected);
+        if(goal.todo&&current(tree,goal).some(t=>selected.has(t.id)&&(t.todoOwner||t.todoChild)))
+          for(const t of current(tree,goal))if(t.todoOwner||t.todoChild)affected.add(t.id)`],
+ ['replacements.set(t.id, replacement);',`if(t.todoOwner)replacement.todoOwner=true
+            if(t.todoChild)Object.assign(replacement,{todoChild:t.todoChild,helpKey:t.helpKey})
+            replacements.set(t.id, replacement);`],
+ ['for (const t of targets) {\n          const replacement',`for(const r of replacements.values())if(r.todoChild)r.todoChild=replacements.get(r.todoChild)?.id??r.todoChild
+        for (const t of targets) {
+          const replacement`],
+ ['next.priority = t.priority ?? 0;',`if(t.todoOwner){
+              next.todoOwner=true
+              for(const c of tree.data.tasks)if(c.todoChild===t.id&&c.revision===goal.revision)c.todoChild=next.id
+            }
+            if(t.todoChild)Object.assign(next,{todoChild:t.todoChild,helpKey:t.helpKey})
+            next.priority = t.priority ?? 0;`],
+ ['const hash = await projectFingerprint(tree.cwd, task.auditLog, task.writeScopes);\n            const { latest',`if(task.todoOwner){
+              const helpers=tree.data.tasks.filter(c=>c.todoChild===task.id&&c.revision===goal.revision&&!c.retriedBy)
+              if(helpers.some(c=>c.status!=='completed'||c.report?.verdict!=='PASS'))throw Error('Incomplete helper delivery')
+              if(helpers.length&&!task.checks?.some(c=>c.passed&&!c.componentFile&&c.todoSet===JSON.stringify(helpers.map(c=>c.id))))throw Error('Recheck integrated helpers')
+            }
+            const hash = await projectFingerprint(tree.cwd, task.auditLog, task.writeScopes);
+            const { latest`])
+ patch('worker-checks',['t.checks.push(attempt);',`if(t.todoOwner)attempt.todoSet=JSON.stringify(tree.data.tasks.filter(c=>c.todoChild===t.id&&c.revision===t.revision&&!c.retriedBy&&c.status==='completed').map(c=>c.id))
+      t.checks.push(attempt);`])
+ patch('workspace-goals',
+ ['if (group.some((t) => t.status === "failed")) {',`if(goal.todo&&group.some(t=>t.todoOwner&&unfinished(t))&&group.some(t=>t.todoChild&&t.status==='failed')){
+      stage(goal,'developing')
+      continue
+    }
+    if (group.some((t) => t.status === "failed")) {`],
+ ['if (owner.inputs) fix.inputs',`if(owner.todoOwner)fix.todoOwner=true
+      if(owner.todoChild)fix.todoChild=owner.todoChild
+      if (owner.inputs) fix.inputs`])
+ patch('workspace-brief',['joinResult:task.joinResult,',`joinResult:task.joinResult,ownerTask:task.todoChild,collaboration:task.todoOwner?"Use assist with key, message and revision when needed. Integrate and rerun checks after helpers finish. Report blockers on failure.":undefined,`])
 }
