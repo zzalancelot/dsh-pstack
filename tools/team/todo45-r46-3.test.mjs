@@ -1,0 +1,32 @@
+import {hostCases} from './r-host-tests.mjs'
+hostCases('r45',1,`
+test('r45 interrupted integration retains isolated good copy, never overwrites current project',async t=>{
+ const {recoverCopy}=await import('../lib/r46-version.mjs')
+ const {execFileSync:runNode}=await import('node:child_process')
+ const f=await fullFixture(t,{team:'lite'})
+ const a=await f.started((await teamBatch(f,'api',[{id:'owner',prompt:'api'}])).tasks[0])
+ const put=(path,body)=>f.tasks.withWriteLease(f.agents.get(a.sessionId).session,f.cwd,{path},async()=>{await writeFile(join(f.cwd,path),body);return {isError:false}})
+ const good='export const count=x=>x.length,sum=x=>x.reduce((a,b)=>a+b,0)'
+ await put('index.mjs',good)
+ await put('check.mjs',"import * as api from './index.mjs';if(api.count([1])!==1||api.sum([1,2])!==3)throw Error()")
+ const c=await f.check(a)
+ const saved=(await savedR(f)).tasks[0]
+ assert.ok(saved.checks[0].version.key)
+ const bad=recoverCopy(f.cwd,saved,c.id)
+ await writeFile(join(bad,'index.mjs'),'export {}')
+ const check=cwd=>runNode(process.execPath,['check.mjs'],{cwd,stdio:'pipe'})
+ assert.throws(()=>check(bad))
+ assert.equal(await readFile(join(f.cwd,'index.mjs'),'utf8'),good)
+ await writeFile(join(f.cwd,'index.mjs'),'export {}')
+ await assert.rejects(f.work(a,{action:'report',verdict:'PASS',evidence:'obsolete'}))
+ await f.unload()
+ const cold=f.make()
+ await cold.list(f.root)
+ const db=await savedR(f)
+ assert.notEqual(db.goals[0].status,'verified')
+ const copy=recoverCopy(f.cwd,db.tasks[0],c.id)
+ check(copy)
+ assert.equal(await readFile(join(f.cwd,'index.mjs'),'utf8'),'export {}')
+ assert.throws(()=>recoverCopy(f.cwd,{...saved,revision:2},c.id))
+})
+`)

@@ -1,4 +1,5 @@
 export function delivery46(patch,include){
+ stage3(patch,include)
  stage2(patch,include)
  include('r46-notice')
  patch('workspace-checks',['function checkNotice(value) {',`import {diagnostic} from './r46-notice.mjs'
@@ -30,5 +31,23 @@ function stage2(patch,include){
  patch('workspace-goals',['const writeScopes = scopes([...task.writeScopes, ...args.writeScopes ?? []]);',`const writeScopes = scopes([...task.writeScopes, ...args.writeScopes ?? []]);
   if(task.todoOwner&&task.outputFile&&writeScopes.some(f=>f!==task.outputFile&&!task.ownerTests?.includes(f)))throw Error("scope-request: owner authorization required")`])
  patch('worker-tools',['For an atomic set, read current files','Ordinary work: read and use native edit/write directly within the approved scope. No file commands required. Only for an optional atomic reservation, read current files'])
+}
+function stage3(patch,include){
+ include('r46-version')
+ patch('worker-checks',['import {bindComponent}',"import {stamp,archive} from './r46-version.mjs'\nimport {bindComponent}"],
+ ['t.checks.push(attempt);',`if(suite==='node'&&lookup(tree,t.goalId)?.todo)attempt.version=await stamp(tree,t)
+      t.checks.push(attempt);`],
+ ['Object.assign(record, evidence);',`if(record.version){
+          if(record.version.key!==(await stamp(tree,t)).key||t.pendingWrite||result.fingerprint!==record.version.local){
+            result.passed=evidence.passed=false
+            result.terminal=evidence.terminal=false
+            record.stale=true
+          }else if(result.passed&&result.terminal&&t.role==='worker')archive(tree,t,record)
+        }
+        Object.assign(record, evidence);`])
+ patch('workspace-full',['import { subscribe,currentProgress }',"import {stamp} from './r46-version.mjs'\nimport { subscribe,currentProgress }"],
+ ['if (args.stages) validateStages',`const node=latest.get('node')
+            if(goal.todo&&node?.version&&(node.version.key!==(await stamp(tree,task)).key||node.stale))throw Error("Stale check version")
+            if (args.stages) validateStages`])
 }
 // end
