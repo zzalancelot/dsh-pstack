@@ -19,7 +19,23 @@ function cancel(s,t,actor){
  t.state='cancelled'
  emit(s,t,'cancel',actor)
 }
-function change(s,p,x){
+const current=t=>t.history.find(v=>v.submissionId===t.current)
+function invalidate(s,t,why){
+ for(const item of chain(s,t)){
+   if(!['submitted','accepted','verified'].includes(item.state))continue
+   item.state='stale'
+   emit(s,item,'stale','Runtime',{why,submissionId:item.current})
+ }
+}
+function evidence(s,p,t,stage,verifier){
+ const kids=children(s,t)
+ require(kids.every(c=>c.state==='accepted'&&!c.paused),'children pending')
+ const deps=kids.map(current)
+ const proof=verifier(p,structuredClone(t),stage,stage==='review'?structuredClone(current(t)):null,structuredClone(deps))
+ require(proof&&typeof proof.passed==='boolean','missing check')
+ return {proof,children:deps.map(c=>c.submissionId),revision:t.revision,actor:p.id,id:t.id}
+}
+function change(s,p,x,verifier){
  const actor=p.id,human=actor==='Human'
  const {action,id,title,priority=0}=x
  const t=find(s,id)
@@ -39,13 +55,47 @@ function change(s,p,x){
    return item
  }
  require(t,'unknown')
- if(action==='claim'){
+ if(['verify','submit'].includes(action)){
+   require(actor===t.executor,'executor')
+   if(action==='verify'){
+     require(['working','changes_requested','stale'].includes(t.state),'state')
+     const result=evidence(s,p,t,'execute',verifier)
+     require(result.proof.passed,'check failed')
+     t.verification=result
+     t.state='verified'
+   }else{
+     require(t.state==='verified','verification required')
+     require(digest(evidence(s,p,t,'execute',verifier))===digest(t.verification),'version')
+     t.current=randomUUID()
+     t.history.push({...t.verification,submissionId:t.current,session:p.session})
+     t.state='submitted'
+     delete t.review
+   }
+ }else if(action==='claim'){
    require(!human&&t.state==='open','unavailable')
    require(!chain(s,t).some(c=>c.executor===actor),'cycle')
    t.executor=actor
    t.state='working'
  }else{
    require(actor===t.requester,'requester')
+   if(['review','accept','return'].includes(action)){
+     require(t.state==='submitted'&&x.submissionId===t.current,'submission')
+     if(action==='review'){
+       t.review={...evidence(s,p,t,'review',verifier),submissionId:t.current}
+     }else{
+       require(t.review?.submissionId===t.current,'review required')
+       if(action==='return'){
+         require(typeof x.reason==='string'&&x.reason.trim()&&x.reason.length<2048,'reason')
+         t.state='changes_requested'
+       }else{
+         require(t.review.proof.passed&&digest(t.review)===digest({...evidence(s,p,t,'review',verifier),submissionId:t.current}),'review failed')
+         t.state='accepted'
+       }
+     }
+     emit(s,t,action,actor,{submissionId:t.current,reason:x.reason,review:t.review})
+     return t
+   }
+   if(['cancel','revise','pause'].includes(action)&&t.parent)invalidate(s,find(s,t.parent),'child '+action)
    if(action==='cancel'){cancel(s,t,actor);return t}
    if(action==='pause')t.paused=true
    else if(action==='resume'){require(t.paused,'not paused');t.paused=false}
@@ -60,13 +110,13 @@ function change(s,p,x){
      delete t.current
    }else throw Error('unknown action')
  }
- emit(s,t,action,actor)
+ emit(s,t,action,actor,{submissionId:t.current})
  return t
 }
 
 // One supervisor owns a private DB. BEGIN IMMEDIATE linearizes takeover and
 // commit; a process that survives restart may no longer mutate the pool.
-export function pool(file,registry){
+export function pool(file,registry,verifier=()=>{throw Error("missing check")}){
  const db=new DatabaseSync(file,{timeout:3000}),epoch=randomUUID()
  chmodSync(file,0o600)
  db.exec('CREATE TABLE IF NOT EXISTS pool(id INTEGER PRIMARY KEY, data TEXT)')
@@ -83,13 +133,27 @@ export function pool(file,registry){
    }catch(e){db.exec('ROLLBACK');throw e}
  }
  tx(s=>{s.epoch=epoch},true)
+ function refresh(){
+   tx(s=>{
+     for(const t of [...s.todos].reverse()){
+       if(!['verified','submitted','accepted'].includes(t.state))continue
+       try{
+         const p=registry.lookup(t.executor)
+         require(p,'executor unavailable')
+         if(digest(evidence(s,p,t,'execute',verifier))===digest(t.verification))continue
+       }catch{}
+       invalidate(s,t,'version or check')
+     }
+   })
+ }
  function run(handle,x){
+   refresh()
    const p=registry.who(handle)
    require(typeof x.operation==='string'&&x.operation.length>0&&x.operation.length<160,'operation')
    return tx(s=>{
      const key=digest([p.id,x.operation]),prior=s.ops[key]
      if(prior){require(prior.hash===digest(x),'operation collision');return prior.result}
-     const result=structuredClone(change(s,p,x))
+     const result=structuredClone(change(s,p,x,verifier))
      s.ops[key]={hash:digest(x),result}
      return result
    })
@@ -99,5 +163,5 @@ export function pool(file,registry){
    return s.todos.filter(t=>t.state==='open'&&!chain(s,t).some(c=>c.paused||c.executor===id))
      .sort((a,b)=>b.priority-a.priority||a.id-b.id)
  }
- return {read,run,available,close:()=>db.close()}
+ return {read,run,refresh,available,close:()=>db.close()}
 }

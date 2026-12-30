@@ -28,5 +28,5 @@ export function sessions(){
    if(realpathSync(row.path)!==row.path||s.dev!==row.dev||s.ino!==row.ino)throw Error('workspace replaced')
    return row
  }
- return {bind,who,human,detach(handle){active.delete(who(handle).id)}}
+ return {bind,who,lookup:id=>active.get(id),human,detach(handle){active.delete(who(handle).id)}}
 }

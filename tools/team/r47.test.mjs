@@ -30,7 +30,7 @@ import {pool} from './r47-pool.mjs'
 const op=(action,id,extra={})=>({action,id,revision:1,operation:action+id,...extra})
 function start(t){
  const f=fixture(t),file=join(f.dir,'state.db')
- const open=()=>pool(file,f.registry)
+ const open=()=>pool(file,f.registry,proof)
  const api=open()
  t.after(api.close)
  const {ps:[a],h}=f
@@ -60,4 +60,48 @@ test('single winner, replay, cascade, fencing and restart',async t=>{
  assert.equal(next.read().todos[2].state,'cancelled')
  assert.throws(()=>next.run(b,op('offer',2,{title:'late',operation:'late'})),/revision/)
  assert.equal(next.run(a,op('cancel',2,{revision:2})).state,'cancelled')
+})
+
+import {writeFileSync,readFileSync} from 'node:fs'
+const proof=(p,t,stage,submission,kids)=>{
+ const body=submission?.proof.body??readFileSync(join(p.path,'result.txt'),'utf8')
+ return {body,passed:!!body&&kids.every(k=>body.includes(k.proof.body)),stage}
+}
+test('nested requester only, rework, immutable history, integration and stale',t=>{
+ const {api,ps:[a,b,c],h,registry}=start(t)
+ const send=api.run
+ const put=(p,value)=>writeFileSync(join(registry.who(p).path,'result.txt'),value)
+ send(a,op('offer',1,{title:'page'}));send(b,op('claim',2))
+ send(b,op('offer',2,{title:'section'}));send(c,op('claim',3))
+ put(c,'draft')
+ const submit=(p,id,tag='')=>{
+   send(p,op('verify',id,{operation:'v'+id+tag}))
+   return send(p,op('submit',id,{operation:'s'+id+tag})).current
+ }
+ const decide=(p,id,submissionId,decision,reason='')=>{
+   send(p,op('review',id,{submissionId,operation:'r'+submissionId}))
+   return send(p,op(decision,id,{submissionId,reason,operation:'d'+submissionId}))
+ }
+ const first=submit(c,3)
+ assert.throws(()=>decide(a,3,first,'accept'),/requester/)
+ assert.throws(()=>decide(c,3,first,'accept'),/requester/)
+ assert.throws(()=>decide(b,3,first,'return'),/reason/)
+ assert.equal(decide(b,3,first,'return','expand').state,'changes_requested')
+ put(c,'full')
+ const second=submit(c,3,'new')
+ assert.notEqual(first,second)
+ assert.throws(()=>send(b,op('accept',3,{submissionId:first})),/submission/)
+ decide(b,3,second,'accept')
+ put(b,'wrong')
+ assert.throws(()=>submit(b,2),/check/)
+ put(b,'full page')
+ decide(a,2,submit(b,2),'accept')
+ put(a,'full page package')
+ submit(a,1)
+ assert.equal(api.read().todos[0].state,'submitted')
+ assert.equal(api.read().todos[2].history.length,2)
+ put(c,'changed')
+ api.refresh()
+ assert.deepEqual(api.read().todos.map(t=>t.state),['stale','stale','stale'])
+ assert.throws(()=>decide(h,1,api.read().todos[0].current,'accept'),/submission/)
 })
