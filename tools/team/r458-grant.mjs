@@ -75,7 +75,7 @@ export function nativeDigest(root,todo=false){
    assert.ok(r.elapsed===600&&!r.aborted&&r.simulated&&r.outbound===0&&r.signal==='SIGKILL')
    assert.ok(quality.executed&&quality.exit===0&&quality.passed===8)
    assert.equal(r.inputs.length,11)
-   assert.equal(r.writes.filter(w=>w.phase==='confirmed').length,2)
+   assert.equal(r.writes.filter(w=>w.phase==='confirmed').length,arm==='todo'?3:2)
    assert.equal(r.failedChecks.length,0,'Native isolated checks failed')
    if(arm==='todo'){
      assert.ok(r.frames.some(x=>x.tools.includes('pstack_task_parallel')&&x.facts),'Missing Full facts in native model context')

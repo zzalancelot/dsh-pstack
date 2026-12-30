@@ -1,6 +1,14 @@
 import {hostCases} from './r-host-tests.mjs'
 hostCases('r45',7,`
-const {isolatedCheck:run467}=await import('${new URL('./r458.mjs',import.meta.url).href}')
+const broker467='${new URL('./r458.mjs',import.meta.url).href}'
+const {isolatedCheck:local467}=await import(broker467)
+const run467=async(cwd,signal,ms)=>{
+ if(!process.versions.electron)return local467(cwd,signal,ms)
+ const {execFileSync}=await import('node:child_process')
+ return JSON.parse(execFileSync('node',['--input-type=module','-e',
+   'const {isolatedCheck}=await import(process.argv[1]);console.log(JSON.stringify(await isolatedCheck(process.argv[2],new AbortController().signal,6000)))',
+   broker467,cwd],{timeout:10000,env:{PATH:process.env.PATH}}))
+}
 const {conditions:normalize467,source:body467}=await import('../lib/r467-cases.mjs')
 const sample467=[
  ['count','x=>0','x=>x.length',[[1,2,3]],3],

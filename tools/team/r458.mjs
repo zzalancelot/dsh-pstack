@@ -359,9 +359,9 @@ async function observe(row,spec,meter,fault,scale){
      assert.equal(inputs.filter(e=>!e.rpcId).length,1)
      assert.equal(state.guidedRequests,meter.calls.length)
      if(spec.native){
-       assert.equal(state.writes.filter(w=>w.phase==='confirmed').length,spec.scenario?8:2)
+       assert.equal(state.writes.filter(w=>w.phase==='confirmed').length,spec.scenario?19:arm==='todo'?3:2)
        assert.ok(state.frames.every(f=>f.stream===true&&f.usage?.include_usage===true))
-       if(!spec.scenario)assert.equal(state.put,2)
+       if(!spec.scenario)assert.equal(state.put,arm==='todo'?3:2)
        if(arm!=='single'){
          if(spec.scenario){
            const session=state.events.find(e=>e.kind==='input'&&e.primary).session

@@ -3,6 +3,8 @@ import {readFileSync,readdirSync} from 'node:fs'
 import {join} from 'node:path'
 import {pathToFileURL} from 'node:url'
 import assert from 'node:assert/strict'
+import {obligations} from './r46-scenario.mjs'
+import {conditions} from './r467-cases.mjs'
 import {sourceId} from './r45-safety.mjs'
 import {timeline,pins,verifyPins} from './r45.mjs'
 import {identity} from './r45-audit.mjs'
@@ -87,8 +89,27 @@ export function audit46(root){
  assert.ok(['models','checks','waiting'].every(k=>capacity.at(-1)[k]===0))
  const versions=tasks.flatMap(t=>t.snapshots?.map(s=>[s.seq,t.id,s.file,s.before,s.after])??[])
  const writes=w.writes.filter(x=>x.phase==='confirmed')
- assert.equal(writes.length,8)
+ assert.equal(writes.length,19)
  assert.ok(writes.every(x=>versions.some(([seq,id])=>seq===x.seq&&id===x.task)))
- return {inputs:w.inputs.length,peakWrites,quality,checks,versions,sequence:db.todoBoard.sequence,goals:db.goals.map(g=>[g.id,g.revision,g.status]),peakModels:peak('models'),peakChecks:peak('checks'),calls:w.meter.calls.length,syntheticTokens:w.meter.arm.tokens,outbound:w.outbound}
+ const reviews=tasks.filter(t=>t.role==='acceptance')
+ const steps=[1,2,3,4,5,9,10,11]
+ assert.equal(reviews.length,steps.length)
+ const mapping=reviews.map((t,i)=>{
+   const c=t.checks.at(-1),g=db.goals.find(g=>g.id===t.goalId)
+   const owner=tasks.find(x=>x.todoOwner&&x.goalId===g.id&&x.revision===t.revision)
+   assert.ok(owner&&owner.sessionId!==t.sessionId)
+   const expected=conditions(obligations(steps[i]))
+   assert.equal(t.evidenceLinks.length,expected.length)
+   for(const item of expected){
+     const link=t.evidenceLinks.find(l=>l.id===item.id)
+     assert.ok(link&&link.goal===t.goalId&&link.revision===t.revision&&link.reviewer===t.id&&link.check===c.id&&link.version===c.version.key)
+     assert.equal(link.assertion,item.name)
+     assert.ok(c.assertions.includes(item.name)&&owner.checks.at(-1).assertions.includes(item.name))
+     const files=new Map(c.version.manifest)
+     assert.ok(link.digest&&link.digest===files.get(item.file)&&link.testDigest&&link.testDigest===files.get(item.test))
+   }
+   return {goal:g.id,revision:t.revision,status:g.revision===t.revision?g.status:'superseded',owner:owner.id,review:t.id,links:t.evidenceLinks}
+ })
+ return {mapping,inputs:w.inputs.length,peakWrites,quality,checks,versions,sequence:db.todoBoard.sequence,goals:db.goals.map(g=>[g.id,g.revision,g.status]),peakModels:peak('models'),peakChecks:peak('checks'),calls:w.meter.calls.length,syntheticTokens:w.meter.arm.tokens,outbound:w.outbound}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)console.log(JSON.stringify(audit46(process.argv[2]),null,2))

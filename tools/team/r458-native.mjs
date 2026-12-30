@@ -1,4 +1,5 @@
-import {scenarioTurn} from './r46-scenario.mjs'
+import {conditions,source} from './r467-cases.mjs'
+import {scenarioTurn,claimsFor,obligations} from './r46-scenario.mjs'
 export const profile={
  base:'[]',
  package:{name:'dsh-profile-short',private:true,dsh:{profile:{bundles:['@deepseek-ai/dsh-base','@deepseek-ai/dsh-headless','ds-harness-pstack']}}},
@@ -63,7 +64,12 @@ export function stream(body,state){
    issue('pstack_task_parallel',{tasks:[{id:'local',prompt:'Implement library in counter.mjs and index.mjs, preserve version. Run verification.'}]})
  }else if(state.identity[2]==='single'||tools.includes('pstack_work')){
    const paths=['counter.mjs','index.mjs']
+   const strict=state.identity[2]==='todo',items=obligations(3)
    const content=['export const count=x=>x.length,sum=x=>x.reduce((a,b)=>a+b,0)','export const version=1,label=x=>x.trim().toUpperCase(),slug=x=>x.trim().toLowerCase().replace(/\\s+/g,"-");export * from "./counter.mjs"']
+   if(strict){
+     const c=conditions(items)[0]
+     paths.push(c.test);content.push(source(c))
+   }
    if(state.closed&&tools.includes('read')&&tools.includes('pstack_check')){
      if(!state.acceptCheck){
        state.acceptCheck=true
@@ -71,7 +77,7 @@ export function stream(body,state){
      }else if(receipt?.passed===true&&receipt.terminal===true&&!state.acceptReport){
        state.acceptReport=true
        const evidence='Isolated node --test passed version.test.mjs for index.mjs.'
-       issue('pstack_work',{action:'report',verdict:'PASS',evidence,coverage:[evidence]})
+       issue('pstack_work',{action:'report',verdict:'PASS',evidence,coverage:[evidence],...strict?{claims:claimsFor(items,receipt.id)}:{}})
      }
    }else if(state.identity[2]==='old'&&!state.plan){
      state.plan=true
@@ -79,7 +85,7 @@ export function stream(body,state){
    }else if(!state.read&&tools.includes('read')){
      state.read=true
      issue('read',{file_path:'index.mjs',path:'index.mjs'})
-   }else if(tools.includes('write')&&(state.put??0)<2){
+   }else if(tools.includes('write')&&(state.put??0)<paths.length){
      const i=state.put??0
      state.put=i+1
      issue('write',{file_path:paths[i],path:paths[i],content:content[i]})
@@ -90,7 +96,7 @@ export function stream(body,state){
      state.reported=true
      if(state.identity[2]==='todo'){
        state.closed=true
-       issue('pstack_work',{action:'ready',revision:1,evidence:'node suite preserved version'})
+       issue('pstack_work',{action:'ready',conditions:items,revision:1,evidence:'node suite preserved version'})
      }else issue('pstack_work',{action:'report',verdict:'PASS',evidence:'node suite preserved version'})
    }else if(state.reported&&!state.closed&&receipt?.accepted===true&&receipt.verdict==='PASS'&&tools.includes('pstack_closeout')){
      state.closed=true
