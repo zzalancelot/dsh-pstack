@@ -1,3 +1,159 @@
+## v0.90.0
+
+**From v0.83.2 to v0.90.0 in just over four days, we decided to let Full do a little less thinking.**
+
+**从 v0.83.2 到 v0.90.0，我们花了四天多，终于决定让 Full 少思考一点。**
+
+### The question that started it / 一开始，我只是嫌一个会话太慢
+
+One pStack took a long time to finish a task. Opening several sessions helped until two of them edited the same file. I wanted to be able to change my mind halfway through a job, ask someone to take an urgent fix, and let everyone else keep working.
+
+一个 pStack 做一件事太慢了。多开几个会话，速度上来了，两个会话又可能同时改同一个文件。更麻烦的是，我很少能在开工前就把需求一次想完。A 写到一半，我可能想起一个边界条件，也可能突然需要 B 先修一个线上问题。难道每想到一件事，都要等这一轮结束，再把整个项目讲一遍？
+
+That changed what I wanted to measure. A slower individual task was acceptable if the team could keep delivering working changes while new requests came in.
+
+后来我发现，单个 pStack 慢一点，其实可以接受。我在意的是，当我不断提出新想法时，这支团队能不能一边接单，一边把已经答应的东西交到我手上。
+
+### How we hit a dead end / 我们是怎么走进死胡同的
+
+We tried shared files, private Git worktrees, independent reviewers and increasingly detailed handoff rules. Each addressed a real failure. Then we put two development runs side by side.
+
+我们试过让大家直接在同一个目录里工作，也试过给每个成员一份独立的 Git 工作区。改动互相覆盖，就加文件锁。上游改版，就让旧结果失效。自测通过、合起来却跑不通，就增加独立验收。每一步都有理由。直到我们把两次研发实测放在了一起。
+
+| Development run / 研发轮次 | R22 | R30 |
+| --- | ---: | ---: |
+| Internal tasks completed / 内部任务完成数 | 13 | 18 |
+| Tool errors / 工具错误次数 | 64 | 33 |
+| Unconfirmed writes / 未确认写入 | 7 | 3 |
+| Recorded tokens / 记录用量 | 18.83M | 13.36M |
+| Final snapshot checks / 末次快照通过项 | 5/16 | 3/16 |
+
+The original scorer flagged R22 as invalid. These snapshots helped us debug the system. They cannot establish a performance trend. One concrete finding was hard to ignore. Of seven files we inspected in R22, six lacked the named export the project expected. A Worker could finish a module that the application could never call.
+
+R22 被原评分器标为无效，表中保留末次快照供排障，不能据此判断版本性能升降。但有个问题很具体。我们回头检查 R22 的七个文件，其中六个缺少项目约定的具名导出。Worker 可以写完一个模块，主程序却根本调不到它。
+
+Early on, I asked whether we had ever built the team I had in mind. By R30, we could explain failures in detail and still had features missing. We kept the early shared workspace as a reference and started asking which decisions really needed an Agent.
+
+开发过程中，我问过一句话。
+
+> 我想知道我们在开发这套架构的时候，有没有一瞬间曾经达到过我们最初的构想？
+
+到了 R30，我又问起进度。那时我们已经能把一个任务为什么失败记录得很详细，可我想要的功能还是没交出来。我们带着早期共享工作区的对照结果，开始逐项追问，哪些事情真的需要 Agent 来管？
+
+### The second dead end / 做减法的时候，我们又绕了回来
+
+We tried to let a Worker declare its work ready and leave the mechanics to the runtime. Then an unrelated passing test exposed a gap. To close it, we asked the Worker to document evidence for every condition. The paperwork we had removed was back.
+
+R46 想让 Worker 专心写代码，做好以后说一声“可以验收了”。接着我们发现，只要跑了一个能通过的测试，哪怕它和需求无关，也可能过关。到了 R46.7，为了堵住这个漏洞，我们又要求 Worker 逐条声明验收条件、测试文件和对应证据。刚刚省下来的工作，换了个地方又交还给了它。
+
+In R47, one pStack could dispatch work to another and wait for it. As soon as we asked who should handle a failed child task, the hierarchy started growing again.
+
+R47 又碰到一个更熟悉的问题。假设 1P 把任务交给 2P，2P 失败了，谁来判断要不要重做？如果让 1P 等待、验收、再派单，那 2P 也可以照样管理 3P。讨论到这里我才意识到，我们又把 pStack 一层一层套回去了。
+
+### The decision / 最后，我们把 Full 画回了一块待办板
+
+In the R48 experiment, each public Todo belongs to one pStack. Tasks can depend on each other. The pStacks remain peers. Full records requests and shows progress. The runtime decides who may write, when to wait and when a file must be read again. The pStack responsible for the task decides whether the work meets the request.
+
+我翻回去看了看自己最初对 Full 的描述。
+
+> 其实我的设想主要还是，Full负责协调Agent和Agent之间的抢占资源、和Human进行交互、以及任务的派发和记录，有点像是Todo记录板的样子。
+
+决定谁先改文件、谁应该等一等，为什么还要问一次模型？于是我们决定，先把这块板做好。
+
+- **Full** 面向人。接收需求和变更，展示谁在做、谁在等、谁被什么问题卡住。工作进度主动报上来，用户不用一遍遍追问。
+- **Runtime** 管资源。谁先写、谁等待、文件变了谁得重读，这些有明确规则的事交给程序处理。一个任务遇到普通错误，其他无关任务可以继续。
+- **pStack** 对一项完整的交付负责。任务之间可以有依赖，各个 pStack 保持平级。具体怎么实现、结果是否符合需求，由负责这项工作的 pStack 判断，并接受独立核验。
+
+We tested this split with a model-free Full scheduler in R48. Ordinary Full keeps its existing behavior. Persistent teams are opt-in.
+
+这是 R48 对调度架构的实验。普通 Full 保留原有行为，本版常驻团队需要手动开启。
+
+### Four submissions and a library notice / 四项都提交了，图书馆的借阅提示却写错了
+
+In a live R48.9 trial using DeepSeek V4.1 Flash 1017 through a third-party relay, four pStacks worked in one small synthetic project. The Workers made 22 model requests. Full made none. All four submitted their work.
+
+R48.9 用第三方中转站的 DeepSeek V4.1 Flash 1017 做了一次真实调用。四个 pStack 在同一个小型模拟工程里工作。工作会话共发出 22 次模型请求，Full 调度层调用了 0 次，四项任务全部提交。
+
+| Live trial / 真实模型实验 | R48.7 | R48.8 | R48.9 |
+| --- | ---: | ---: | ---: |
+| Valid submissions / 有效提交 | 2/4 | 0/4 | **4/4** |
+| Model requests / 模型请求 | 18 | 9 | 22 |
+| Full model requests / Full 模型调用 | 0 | 0 | **0** |
+| Global stop / 全局停止 | Yes / 有 | Yes / 有 | No / 无 |
+| Metering audit / 计量审计 | Failed / 未通过 | Passed / 通过 | Passed / 通过 |
+
+Two Workers opened the same file. The first wrote its section. The runtime rejected the second Worker’s stale edit, so it read the file again and appended its own section. Both contributions survived. Then we read what the second Worker had written.
+
+两个 Worker 同时读了一个文件。第一个写完后，第二个仍拿着旧版本准备修改。Runtime 拦下了这次编辑。第二个 Worker 重新读取，保留第一段，再补上自己的内容。两个人的工作都留住了。
+
+然后我们打开文件，读了一遍。
+
+The library needed a reminder about borrowing books. The second Worker wrote about English borrowing words from other languages. The label and length checks both passed.
+
+图书馆要的是一条借书提示，第二个 Worker 写的却是英语如何从其他语言里借词。标签对了，长度也够，验收器给了通过。另一条提前闭馆通知还写成了办公室提前下班。
+
+**Four submissions proved that the handoff worked. We still owed the library a borrowing notice.**
+
+**四项任务都提交了。可我们还欠图书馆一条借书提示。**
+
+That is the next question for us. How can an independent reviewer catch that mistake without making every Worker fill out another form?
+
+这是我们下一步想解决的问题。怎样让独立验收发现这样的错误，同时让写代码的成员少填一张表？
+
+---
+
+### What you can try in v0.90.0 / 本版可以试用什么
+
+#### A team for follow-up work / 让熟悉项目的成员接着做
+
+Ask A to fix a checkout bug and B to update the docs. While A is working, queue a regression test for A and move it ahead of other pending work. The current write finishes without interruption. Task Center shows the owner, queue position, revision and delivery history.
+
+让 A 修复结算缺陷，让 B 同步更新文档。A 还在工作时，你可以继续给它派一项回归测试，并把这项任务调到待办队列前面。正在进行的写入不会被打断。打开任务中心，就能看到负责人、排队位置、需求修订和交付历史。
+
+Within the same project and parent session, pStack can reuse an idle member’s session when ownership and permissions match. Each new task gets its own write scope and Standard approval when required.
+
+在同一项目、同一父会话内，pStack 会核对成员归属和权限，再复用符合条件的空闲会话。新任务需要重新登记写入范围，需要 Standard 时逐单申请授权。
+
+#### Shared queues and resource limits / 共享队列与并发控制
+
+Keep a task with a named owner or let an idle member claim it. In Standard team mode, optional elastic scheduling activates members as demand grows and puts idle sessions to sleep. Separate limits control concurrent model steps, writers and checks.
+
+任务可以指定负责人，也可以交给空闲成员领取。常驻团队的 Standard 模式可选开启弹性调度，积压时逐步增加成员，空闲后休眠。模型调用、文件写入和检查可分别设置并发上限。
+
+#### Handoffs that follow the files / 交接时核对文件版本
+
+A checkpoint can reserve an execution slot independently of file write access. Resume paused tasks in order, continue with a previous Worker or retry in a fresh session. If an upstream file changes while a merge waits, pStack blocks the stale handoff and requires fresh verification.
+
+保存检查点时，可以分别决定是否保留执行槽和文件写权。暂停的任务可以按指定顺序恢复，后续工作可以交回原 Worker，失败后也可以换新会话重试。如果等待合并期间上游文件发生变化，pStack 会拦下旧版本的交付，要求重新核验。
+
+#### Acceptance after integration / 合并后按需求验收
+
+With isolated Git worktrees and business checks enabled, each Worker develops in its own copy. The team runs the specified Node tests against the integrated candidate. For new behavior without an existing test, an optional workflow assigns separate members to write and review acceptance tests from your examples.
+
+开启 Git 独立工作区和业务验收后，各成员在自己的工作副本里开发，再对合并后的候选版本运行指定的 Node 测试。如果新功能还没有测试，可以选择让独立成员根据你给出的正反例编写和审核验收用例。
+
+For example, if a refund must restore inventory exactly once, test both the first callback and a duplicate. When a check fails, pStack uses the changed files and dependencies to identify the responsible task. Ambiguous failures stay open for investigation.
+
+例如，退款后库存只能回补一次，验收就要同时覆盖首次回调和重复回调。检查失败后，pStack 根据实际改动和依赖关系定位需要返工的任务。无法确定归属时，问题会保留为待分析项。
+
+#### Getting started / 如何试用
+
+Persistent teams are experimental and off by default. To try one, add the following settings under the existing `skill-pstack` config, reload the plugin and run `/pstack`. Set `persistentTeam` back to `off` to return to ordinary Full.
+
+常驻团队为实验功能，默认关闭。要试用，请在现有 `skill-pstack` 的 `config` 下加入以下配置，重载插件后运行 `/pstack`。将 `persistentTeam` 改回 `off` 并重载即可恢复普通 Full。
+
+```yaml
+defaultTaskMode: full
+persistentTeam: lite
+taskConcurrency: 3
+```
+
+[Team setup and rollback / 常驻团队配置与回退](https://github.com/zzalancelot/dsh-pstack/blob/v0.90.0/docs/PERSISTENT-TEAM-USAGE.zh.md)
+
+Install / 安装：`npm install ds-harness-pstack@0.90.0`
+
+[Full changelog](https://github.com/zzalancelot/dsh-pstack/compare/v0.83.2...v0.90.0)
+
 ## v0.83.2
 
 **One pStack package for DeepSeek Harness 0.3 and the 0.4 development build.**
