@@ -1,3 +1,4 @@
+import {guardedSend} from './r45-safety.mjs'
 import {isolation} from './r45-audit.mjs'
 import {createHash,randomUUID} from 'node:crypto'
 const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex')
@@ -35,7 +36,7 @@ export function pairing(rows,cap,issues,records=new Map()){
 }
 // A deterministic controller. The rehearsal adapter advances virtual time.
 // No connection to a provider or credentials is available here.
-export async function drive({arm,fingerprint,series,cap,clock,deliver,timeline,stops,estimate}){
+export async function drive({arm,fingerprint,series,cap,clock,deliver,timeline,stops,estimate,timeoutMs=600000}){
  const x={runId:randomUUID(),arm,fingerprint,series,simulated:true,cap,inputs:[],tokens:0,...Object.fromEntries(stops.map(k=>[k,0]))}
  if(!Number.isSafeInteger(cap)||cap<=0)throw Error('Missing budget')
  const zero=clock.now()
@@ -45,7 +46,7 @@ export async function drive({arm,fingerprint,series,cap,clock,deliver,timeline,s
    if(!Number.isFinite(sent)||sent<e.at||sent>e.at+1||sent>=600)throw Error('Dispatch deadline')
    const reserve=estimate(e)
    if(!Number.isSafeInteger(reserve)||reserve<=0||x.tokens+reserve>cap)throw Error('Budget exhausted')
-   const result=await deliver(e)
+   const result=await guardedSend(signal=>deliver(e,signal),Math.min(timeoutMs,(600-sent)*1000))
    const received=clock.now()-zero
    if(!Number.isFinite(received)||received<sent||received>600)throw Error('Deadline')
    if(!result?.outcome||!Number.isSafeInteger(result.usage)||result.usage<=0||result.usage>reserve)throw Error('Invalid meter or overrun')

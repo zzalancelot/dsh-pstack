@@ -108,3 +108,47 @@ test('host arbitration is bound to the original event and independent witness',a
  forged.overlap.held+=0.00001
  assert.ok(check(forged).includes('contention'))
 })
+
+import {readiness,validateUpgrade,sourceId} from './r45-safety.mjs'
+test('preflight has no launch path even with complete synthetic controls',t=>{
+ const root=mkdtempSync(join(tmpdir(),'arm-'))
+ t.after(()=>rmSync(root,{force:true,recursive:true}))
+ const folder=name=>{const p=join(root,name);mkdirSync(p);return p}
+ const series=sourceId()
+ const rows=Object.entries(pins).map(([arm,fingerprint])=>({arm,fingerprint,series,home:folder(arm+'-home'),project:folder(arm+'-project')}))
+ const controls={independentAudit:true,outboundMeter:true,hardStop:true,taskApproval:true,isolationVerified:true}
+ const config={perArm:100,totalTokens:300,quote:{input:1,output:2,currency:'TST',maxCharge:1,expires:100},controls,
+    consent:{series,confirmed:true,model:'deeptime/deepseek-v4.1-flash-1017',perArm:100,totalTokens:300,seconds:600,oneEach:true,maxCharge:1,currency:'TST',expires:100,cards:'isolated-task-upgrade-only'}}
+ const ok=readiness(rows,pins,config,10)
+ assert.deepEqual(ok.blocks,[])
+ assert.equal(ok.launch,false)
+ for(const [key,why] of [['quote','quote'],['consent','authorization'],['totalTokens','budget'],['perArm','budget']])
+   assert.ok(readiness(rows,pins,{...config,[key]:null},10).blocks.includes(why))
+ for(const name in controls)assert.ok(readiness(rows,pins,{...config,controls:{...controls,[name]:false}},10).blocks.includes(name))
+ assert.ok(readiness(rows,pins,config,101).blocks.includes('authorization'))
+ assert.ok(readiness(rows,pins,{...config,quote:{...config.quote,input:1e8}},10).blocks.includes('quote'))
+ assert.ok(readiness(rows.slice().reverse(),pins,config,10).blocks.includes('build'))
+})
+test('a pending upgrade belongs to exactly one current task',()=>{
+ const used=new Set(),card={kind:'upgrade',taskIds:['t'],id:'u',status:'pending',revision:2}
+ for(const change of [{revision:1},{taskIds:['x']},{taskIds:['t','x']},{kind:'question'},{status:'answered'}])
+   assert.throws(()=>validateUpgrade({...card,...change},'t',2,used))
+ validateUpgrade(card,'t',2,used)
+ assert.throws(()=>validateUpgrade(card,'t',2,used))
+})
+test('unresponsive, failed and overdue adapters stop the series',async()=>{
+ for(const fault of ['hang','late','exception']){
+   let now=0,count=0,aborted=false
+   await assert.rejects(drive({arm:'todo',series:'test',cap:100,timeline,stops,timeoutMs:30,estimate:()=>1,
+     clock:{now:()=>now,until:async n=>{now=n}},deliver:async(e,signal)=>{
+       count++
+       if(fault==='exception')throw Error('adapter stopped')
+       if(fault==='late'){now=601;return}
+       signal.addEventListener('abort',()=>{aborted=true})
+       return new Promise(()=>{})
+     }
+   }),/Deadline|adapter stopped/)
+   assert.equal(count,1)
+   assert.equal(aborted,fault==='hang')
+ }
+})

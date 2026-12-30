@@ -36,7 +36,10 @@ export function evidence(x,timeline,record){
  const events=Array.isArray(x?.events)?x.events:[]
  const races=events.filter(y=>y?.kind==='contention')
  const joins=events.filter(y=>y?.kind==='join')
- if(x?.actualContention===false&&!c&&!a&&!races.length&&!joins.length&&!record)return []
+ if(x?.actualContention===false&&!c&&!a&&!races.length&&!joins.length&&!record){
+   if(x.snapshots?.some?.(s=>s?.events?.some?.(y=>['contention','join'].includes(y?.kind))))return ['contention']
+   return []
+ }
  if(!r||!record||!c||x?.actualContention!==true)return ['contention']
  const {writer,waiter,file,held,queued,released,resumed}=c
  if(file!=='index.mjs'||!writer||!waiter||writer===waiter||
@@ -56,7 +59,7 @@ export function evidence(x,timeline,record){
    const j=joins[0]
    if(a?.owner!==writer||a?.child!==waiter||!a?.joined||joins.length!==1||!same(j,record.join)||
      !same(snap?.events?.filter?.(y=>y?.kind==='join'),joins)||j?.owner!==writer||j?.helper!==waiter||
-     j?.result?.result!=='ready'||j.result.revision!==w?.revision||!j.result.children?.some(t=>t.taskId===waiter&&t.status==='completed'&&t.verdict==='PASS'))bad.add('assist')
+     j?.result?.result!=='ready'||j.result.revision!==w?.revision||!j.result.children?.some?.(t=>t.taskId===waiter&&t.status==='completed'&&t.verdict==='PASS'))bad.add('assist')
  }
  return [...bad]
 }

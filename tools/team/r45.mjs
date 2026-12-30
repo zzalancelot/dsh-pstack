@@ -1,3 +1,5 @@
+import {sourceId,readiness} from './r45-safety.mjs'
+import {readFileSync} from 'node:fs'
 import {evidence,summary} from './r45-audit.mjs'
 import {traceIssues,pairing} from './r45-controller.mjs'
 // Public ten-minute workload. Never launches a model.
@@ -55,10 +57,11 @@ test('preserved',()=>{assert.equal(api.version,1);assert.equal(readFileSync('./p
 test('withdrawn',()=>{assert.ok(!('badge' in api));assert.ok(!existsSync('./project/badge.mjs'))})
 `
 export const archivedTodo={revision:'2f8e344',fingerprint:'93af63301407c81257c7df38f101c298e516c2e48e8cf8d89b3f4d13c82aae4a'}
+export const previousTodo={revision:'1fb1b9f',fingerprint:'670a872f66bf81099c11b4430959772f31cca321560c5af6e6a035acbb4a72f8'}
 export const pins={
   "single": "2d4e715d4f38937bfabf29635b5a86fbeda440de8ae588185b2a5173b9a94c76",
   "old": "43f88fb77049167e8c6641e646291ac027cc45137decee2a89f8e166f84b6711",
-  "todo": "670a872f66bf81099c11b4430959772f31cca321560c5af6e6a035acbb4a72f8"
+  "todo": "58a8c62dbb836c1f181694697c69204acbdf87ec2d2973aa785803f3f70e6406"
 }
 export function* due(seconds,cursor=0){
  if(!Number.isInteger(cursor)||cursor<0||cursor>timeline.length||!Number.isFinite(seconds)||seconds<0||seconds>=600)throw Error('Clock or cursor')
@@ -68,7 +71,12 @@ export function* due(seconds,cursor=0){
  }
 }
 export const arms=['single','old','todo']
+export function verifyPins(){
+ const lock=JSON.parse(readFileSync(new URL('r45-lock.json',import.meta.url)))
+ assert.deepEqual(lock,{series:sourceId(),pins},'Unreviewed controller or manifest drift')
+}
 export async function prepare(root,arm){
+ verifyPins()
  if(!arms.includes(arm))throw Error('Arm')
  const dir=join(root,arm)
  mkdirSync(dir,{mode:0o700})
@@ -125,10 +133,14 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
    rows.push(x)
    assert.ok(issues(x,x.cap,records.get(x.runId)).includes('simulation'))
  }
+ const preflight=readiness(rows,pins)
+ assert.equal(preflight.launch,false)
+ assert.ok(!preflight.blocks.includes('isolation')&&!preflight.blocks.includes('build'))
+ assert.ok(['budget','quote','authorization'].every(k=>preflight.blocks.includes(k)))
  const rejected=pairing(rows,110,issues,records)
  assert.ok(rejected.includes("simulation"))
- writeFileSync(join(root,"series.json"),JSON.stringify({simulated:true,blocked:rejected,arms:rows.map(x=>({arm:x.arm,runId:x.runId,series:x.series,fingerprint:x.fingerprint,
-   ...summary(x,issues(x,110,records.get(x.runId)),{external:8,project:2})}))},null,2),{flag:"wx"})
+ writeFileSync(join(root,"series.json"),JSON.stringify({simulated:true,preflight,blocked:rejected,arms:rows.map(x=>({arm:x.arm,runId:x.runId,series:x.series,fingerprint:x.fingerprint,
+   ...summary(x,issues(x,110,records.get(x.runId)),x.quality)}))},null,2),{flag:"wx"})
  rehearse()
  console.log('Trusted fixture only. Live blocked. No sample, authorization, cost cap or independent review.')
 }

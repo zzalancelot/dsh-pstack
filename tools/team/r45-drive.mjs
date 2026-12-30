@@ -10,14 +10,19 @@ async function exercise(t){
  const get=name=>readFile(join(f.cwd,name),'utf8')
  const db=async()=>JSON.parse(await get('.pstack/workspace-tasks/root.json'))
  const read=async file=>get(file).catch(e=>{if(e.code!=='ENOENT')throw e;return null})
- for(const name of ['index.mjs','version.test.mjs'])await fs.copyFile(join(dir,'project',name),join(f.cwd,name))
+ assert.equal(f.cwd,join(dir,'project'))
+ const {validateUpgrade}=await import(safety)
+ const used=new Set()
  let witness,tick=0,owner,count,badge,overlap,assist,paused=false
  const events=[],snapshots=[]
  const approve=async(goalId,id)=>{
    const a=(await f.view()).goals.find(g=>g.id===goalId).approvals.find(x=>x.status==='pending')
    if(a){
+     const task=(await db()).tasks.find(t=>t.id===id)
+     validateUpgrade(a,id,task.revision,used)
+     assert.equal(task.approvalId,a.id)
      await f.control(goalId,{action:'decide',answer:'approve',approvalId:a.id},'user')
-     events.push({kind:'fixture-upgrade',id,goalId,at:tick})
+     events.push({kind:'fixture-upgrade',id,goalId,revision:task.revision,approval:a.id,at:tick})
    }
    const active=await f.started(f.tasks.get(f.root,id))
    assert.equal(active.status,'running',JSON.stringify([id,active.status]))
@@ -167,7 +172,7 @@ async function exercise(t){
       assert.equal(await read(urgent),null)
       for(const name of [index,cnt,'version.test.mjs','library.test.mjs']){
         assert.ok((await fs.lstat(join(f.cwd,name))).isFile())
-        await fs.copyFile(join(f.cwd,name),join(dir,'project',name))
+        assert.equal((await fs.lstat(join(f.cwd,name))).nlink,1)
       }
       break
     default:throw Error('Unknown action')
@@ -193,19 +198,22 @@ import {join} from 'node:path'
 import {createHash} from 'node:crypto'
 import assert from 'node:assert/strict'
 import {traceIssues} from './r45-controller.mjs'
+import {sourceId} from './r45-safety.mjs'
 import {evidence} from './r45-audit.mjs'
 export function simulate(root,arm,timeline,records=new Map()){
  const dir=join(root,arm),runtime=join(dir,'runtime')
  const adapter=new URL('r45-controller.mjs',import.meta.url).href
  const protocol=new URL('r45.mjs',import.meta.url).href
- const series=createHash('sha256')
- for(const url of [adapter,protocol,import.meta.url,new URL('r45-audit.mjs',import.meta.url)])series.update(readFileSync(new URL(url)))
- const config={dir,adapter,protocol,series:series.digest('hex')}
+ const safety=new URL('r45-safety.mjs',import.meta.url).href
+ const config={dir,adapter,protocol,series:sourceId(),safety}
  const fixture=readFileSync(join(runtime,'scripts/workspace-tasks.test.mjs'),'utf8')
+   .replace("const cwd = await mkdtemp(join(tmpdir(), 'pstack-tasks-'));","const cwd = join(dir,'project');")
+   .replace("await rm(cwd, { recursive: true, force: true, maxRetries: 3 });","assert.equal(cwd,join(dir,'project'));")
    .replace('normalizeConfig({ teamElastic: options.elastic','normalizeConfig({ teamGovernance:true,teamMaxWorkers:4,teamModels:4,teamWriters:3,teamChecks:2,teamElastic: options.elastic')
+ assert.ok(fixture.includes("const cwd = join(dir,'project');")&&fixture.includes("assert.equal(cwd,join(dir,'project'));"))
  assert.ok(fixture.includes('teamGovernance:true,teamMaxWorkers:4,teamModels:4,teamWriters:3,teamChecks:2'))
  const file=join(runtime,'scripts/short-offline.mjs')
- writeFileSync(file,fixture+'\nconst {dir,adapter,protocol,series}='+JSON.stringify(config)+'\ntest("offline45 rehearsal",'+exercise.toString()+')\n',{flag:'wx'})
+ writeFileSync(file,fixture+'\nconst {dir,adapter,protocol,series,safety}='+JSON.stringify(config)+'\ntest("offline45 rehearsal",'+exercise.toString()+')\n',{flag:'wx'})
  const run=(cwd,name,...args)=>{
    const p=spawnSync(process.execPath,['--test','--test-reporter=tap',...args],{cwd,timeout:20000,encoding:'utf8',env:{PATH:process.env.PATH,TMPDIR:process.env.TMPDIR,HOME:join(dir,'home'),DSH_HOME:join(dir,'home')}})
    writeFileSync(join(dir,'evidence',name+'.log'),p.stdout+p.stderr,{flag:'wx'})
@@ -213,8 +221,8 @@ export function simulate(root,arm,timeline,records=new Map()){
    return Number(p.stdout.match(/# pass (\d+)/)?.[1])
  }
  assert.equal(run(runtime,'host','--test-name-pattern=^offline45',file),1)
- assert.equal(run(dir,'oracle','audit.test.mjs'),8)
- assert.equal(run(join(dir,'project'),'project','version.test.mjs','library.test.mjs'),2)
+ const quality={external:run(dir,'oracle','audit.test.mjs'),project:run(join(dir,'project'),'project','version.test.mjs','library.test.mjs')}
+ assert.deepEqual(quality,{external:8,project:2})
  const trace=JSON.parse(readFileSync(join(dir,'evidence','simulation.json')))
  assert.deepEqual(traceIssues(trace,timeline),[])
  const record=arm==='todo'?JSON.parse(readFileSync(join(dir,'evidence','host-witness.json'))):undefined
@@ -250,7 +258,7 @@ export function simulate(root,arm,timeline,records=new Map()){
    assert.equal(joined.result.result,'ready')
  }
  writeFileSync(join(dir,'evidence','audit.json'),JSON.stringify({simulated:true,arm,series:trace.series,runId:trace.runId,
-   trace:hash(trace),manifest:trace.fingerprint,checks:8,projectChecks:2,overlaps,reviewed:false,eligible:false},null,2),{flag:'wx'})
+   trace:hash(trace),manifest:trace.fingerprint,checks:quality.external,projectChecks:quality.project,overlaps,reviewed:false,eligible:false},null,2),{flag:'wx'})
  assert.equal(trace.actualContention,arm==='todo')
- return trace
+ return {...trace,quality}
 }
