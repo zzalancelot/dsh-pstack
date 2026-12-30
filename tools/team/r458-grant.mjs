@@ -108,6 +108,8 @@ export function authorize(file){
  assert.ok(s.isFile()&&s.nlink===1&&s.uid===(system?0:process.getuid())&&!(s.mode&(system?0o022:0o077)))
  const trust=JSON.parse(readFileSync(registry))
  const spec=verifyEnvelope(trust,JSON.parse(readFileSync(file)),'r45.8-close')
+ assert.equal(spec.endpoint,'https://tokenapi.deeptimetoken.com/v1/chat/completions')
+ assert.ok(['dsh-deeptime','supervisor'].includes(spec.credentialSource))
  const q=spec.quote
  assert.ok(q.currency==='USD'&&q.armTokens<=4000000&&q.totalTokens<=12000000&&q.armMoney<=2000000&&q.totalMoney<=6000000,'Outside the agreed USD or token ceiling')
  assert.equal(spec.nativeDigest,nativeDigest(spec.nativeRoot))

@@ -1,4 +1,3 @@
-// No-argument entry never contacts a provider. Private artifacts are outside the checkout.
 import fs from 'node:fs'
 import {spawn,spawnSync} from 'node:child_process'
 import {join,dirname} from 'node:path'
@@ -13,8 +12,77 @@ import {sourceId,validateUpgrade} from './r45-safety.mjs'
 import {digest} from './r-business.mjs'
 import {writes} from './r458-writes.mjs'
 import {profile as nativeProfile,stream} from './r458-native.mjs'
-import {authorize,preflightDigest,nativeDigest} from './r458-grant.mjs'
+import {authorize} from './r458-grant.mjs'
+import {readFileSync,lstatSync,realpathSync} from 'node:fs'
+import {userInfo} from 'node:os'
+import {preflightDigest,nativeDigest} from './r458-grant.mjs'
 import {wallet,model,completion} from './r458-meter.mjs'
+// No-argument entry never contacts a provider. Private artifacts are outside the checkout.
+
+const baseURL='https://tokenapi.deeptimetoken.com/v1'
+export const endpoint=baseURL+'/chat/completions'
+const app='/Applications/DeepSeek Harness.app/Contents'
+const home=userInfo().homedir+'/.dsh'
+const credentials=home+'/.credentials.yaml'
+const installedProfile=home+'/profiles/headless/cordis.patch.yml'
+const archive=fileURLToPath(new URL('../../artifacts/v5/runs/R30Dev-1/private/profiles/codex-pstack-a/cordis.patch.yml',import.meta.url))
+
+// Validate the installed route against a fixed allowlist. Never load a historical
+// profile as executable configuration or take an endpoint from the workspace.
+export function matchesRoute(text){
+ const rows=text.split(/\r?\n/)
+ const start=rows.indexOf('      deeptime:')
+ if(start<0||rows.lastIndexOf('      deeptime:')!==start)return false
+ const fields=[]
+ for(const line of rows.slice(start+1)){
+   if(line.trim()&&!line.startsWith('        '))break
+   fields.push(line.trim())
+ }
+ return fields.includes('- id: deepseek-v4.1-flash-1017')&&
+   ['apiKeyEnv: DEEPSEEK_API_KEY','api: openai-completions','baseURL: '+baseURL].every(entry=>
+     fields.includes(entry)&&fields.filter(f=>f.startsWith(entry.split(':')[0]+':')).length===1)
+}
+function owned(path){
+ const s=lstatSync(path)
+ return s.isFile()&&s.uid===process.getuid()&&s.nlink===1&&!(s.mode&0o077)&&realpathSync(path)===path
+}
+function route(path){
+ try{return owned(path)&&matchesRoute(readFileSync(path,'utf8'))}catch{return false}
+}
+// The installed DSH parser runs without network or writable files. Status mode
+// returns only an exit code. Descriptor 3 is private to the authorized supervisor.
+function resolve(send){
+ if(!owned(credentials)||!route(installedProfile))throw Error('Private DSH route unavailable')
+ const sandbox='(version 1)(allow default)(deny network*)(deny file-write*)(deny file-read-data)'+
+   '(allow file-read-data (literal "/") (literal '+JSON.stringify(credentials)+') '+
+   [app,'/private/var/db/dyld','/private/var/db/timezone','/usr','/System','/Library/Apple','/dev','/private/etc'].map(p=>'(subpath '+JSON.stringify(p)+')').join('')+')'
+ const code=`(async()=>{
+   const fs=require('node:fs')
+   const {parseCredentialsDocument}=await import('file:///Applications/DeepSeek%20Harness.app/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-credentials-local/lib/index.js')
+   const file=process.argv[1]
+   const ref=parseCredentialsDocument(fs.readFileSync(file,'utf8'),file).refs.get('DEEPSEEK_API_KEY')
+   if(!ref||!/^[!-~]+$/.test(ref))process.exit(2)
+   ${send?'fs.writeFileSync(3,ref)':''}
+ })().catch(()=>process.exit(3))`
+ const result=spawnSync('/usr/bin/sandbox-exec',['-p',sandbox,app+'/MacOS/DeepSeek Harness','--expose-internals','-e',code,credentials],
+   {env:{ELECTRON_RUN_AS_NODE:'1'},cwd:'/',stdio:['ignore','ignore','ignore',send?'pipe':'ignore'],timeout:5000,maxBuffer:16384})
+ if(result.status!==0)throw Error('DSH reference unavailable')
+ if(!send)return true
+ const value=result.output[3]
+ try{return value.toString()}finally{value.fill(0)}
+}
+export function routeStatus(){
+ const result={archive:route(archive),installed:route(installedProfile),credentialAvailable:false}
+ try{result.credentialAvailable=resolve(false)}catch{}
+ return result
+}
+function liveSession(file){
+ const spec=authorize(file)
+ const key=spec.credentialSource==='dsh-deeptime'?resolve(true):process.env.PSTACK_R458_TOKEN
+ if(!key||spec.endpoint!==endpoint)throw Error('No bound credential')
+ const request=(body,signal)=>fetch(endpoint,{method:'POST',signal,redirect:'error',headers:{authorization:'Bearer '+key,'content-type':'application/json'},body:JSON.stringify(body)})
+ return {...spec,request}
+}
 const local=name=>fileURLToPath(new URL(name+'.mjs',import.meta.url))
 const clock=()=>process.hrtime.bigint()
 const cli='/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'
@@ -108,13 +176,10 @@ async function brokerFor(spec,meter,state,fault,fail,signal,remaining,journal,gu
      const deadline=AbortSignal.any([signal,AbortSignal.timeout(Math.max(1,Math.min(60*state.scale,Math.ceil(remaining()))))])
      let text
      if(spec.endpoint){
-       const key=process.env.PSTACK_R458_TOKEN
-       assert.ok(key,'missing supervisor credential')
        assert.ok(remaining()>0&&!signal.aborted)
        guard()
        state.outbound++
-       const response=await fetch(spec.endpoint,{method:'POST',signal:deadline,
-         redirect:'error',headers:{authorization:'Bearer '+key,'content-type':'application/json'},body:JSON.stringify(body)})
+       const response=await spec.request(body,deadline)
        assert.ok(response.ok,'provider failure')
        text=await response.text()
      }else{
@@ -275,9 +340,9 @@ async function observe(row,spec,meter,fault,scale){
 }
 export async function run({grant,fault,native=false,scale=native?10:5}={}){
  process.umask(0o077)
- if(grant)assert.ok(!native&&!fault&&process.env.PSTACK_R458_TOKEN,'missing supervisor credential or incompatible flags')
- const spec=grant?authorize(grant):native?{native:true,profile:nativeProfile,quote:{...fake,context:128000,completion:4096,armTokens:4000000,totalTokens:12000000,armMoney:8000000,totalMoney:24000000}}:{quote:fake,profile:{base:'',patch:'@BROKER@\\n@OBSERVER@\\n    @SETTINGS@',package:{}}}
- if(grant){assert.ok(!native);assert.ok(spec.endpoint&&!fault&&process.env.PSTACK_R458_TOKEN);scale=1000}
+ if(grant)assert.ok(!native&&!fault,'incompatible flags')
+ const spec=grant?liveSession(grant):native?{native:true,profile:nativeProfile,quote:{...fake,context:128000,completion:4096,armTokens:4000000,totalTokens:12000000,armMoney:8000000,totalMoney:24000000}}:{quote:fake,profile:{base:'',patch:'@BROKER@\\n@OBSERVER@\\n    @SETTINGS@',package:{}}}
+ if(grant){assert.ok(!native);assert.ok(spec.endpoint&&!fault&&spec.request);scale=1000}
  assert.ok(Number.isSafeInteger(scale)&&scale>=2&&scale<=1000)
  const root=fs.mkdtempSync('/private/tmp/r458-')
  console.log(root)
@@ -304,6 +369,10 @@ export async function run({grant,fault,native=false,scale=native?10:5}={}){
 }
 if(process.argv[1]===fileURLToPath(import.meta.url)){
  const args=process.argv.slice(2)
+ if(args.length===1&&args[0]==='--route-status'){
+   console.log(routeStatus())
+   process.exit()
+ }
  const native=args.length===1&&args[0]==='--native-local'
  assert.ok(native||!args.length||args.length===2&&args[0]==='--authorized-once'&&args[1])
  const results=await run({grant:args[1],native})
