@@ -18,7 +18,7 @@ export function outsideProject(name,args,cwd) {
   return paths.some(p=>{
     if(typeof p!=='string'||p.startsWith('~')||p.includes('\0'))return true
     const rel=relative(cwd,resolve(cwd,p))
-    return rel!=='' && (!safePath(cwd,p)||/^\.(?:pstack|git)(?:\/|$)/i.test(rel))
+    return rel!=='' && (/^\.(?:pstack|git)(?:\/|$)/i.test(rel)||!safePath(cwd,p))
   })
 }
 export function metering(){

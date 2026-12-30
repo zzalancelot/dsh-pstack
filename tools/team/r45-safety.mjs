@@ -3,7 +3,7 @@ import {readFileSync} from 'node:fs'
 import {isolation} from './r45-audit.mjs'
 export function sourceId(){
  const h=createHash('sha256')
- for(const name of ['r45','r45-controller','r45-drive','r45-audit','r45-safety','r458','r458-meter','r458-observer','r458-double','r458-runner','r458-writes','r458-native','r458-grant','r458-watch','observer','r-proof','r-business']){
+ for(const name of ['r45','r45-controller','r45-drive','r45-audit','r45-safety','r458','r458-guidance','r458-meter','r458-observer','r458-double','r458-runner','r458-writes','r458-native','r458-grant','r458-watch','observer','r-proof','r-business']){
    const bytes=readFileSync(new URL(name+'.mjs',import.meta.url))
    h.update(name+' '+bytes.length+'\n').update(bytes)
  }

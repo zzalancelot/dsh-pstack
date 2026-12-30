@@ -16,6 +16,7 @@ import {authorize,personalOnce} from './r458-grant.mjs'
 import {readFileSync,lstatSync,realpathSync} from 'node:fs'
 import {userInfo} from 'node:os'
 import {preflightDigest,nativeDigest} from './r458-grant.mjs'
+import {applyGuidance,guidance} from './r458-guidance.mjs'
 import {wallet,model,completion} from './r458-meter.mjs'
 // No-argument entry never contacts a provider. Private artifacts are outside the checkout.
 
@@ -164,6 +165,11 @@ async function brokerFor(spec,meter,state,fault,fail,signal,remaining,journal,gu
      const body=JSON.parse(raw)
      if(spec.native)state.format={model:body.model,keys:Object.keys(body),stream_options:body.stream_options}
      assert.ok(body.model===model.split('/')[1]&&Array.isArray(body.messages)&&!body.max_completion_tokens&&(!body.n||body.n===1))
+     if(spec.native||spec.endpoint){
+       applyGuidance(body.messages)
+       state.guidance=digest(guidance)
+       state.guidedRequests=(state.guidedRequests??0)+1
+     }
      if(spec.endpoint)assert.ok(body.stream===true&&body.stream_options?.include_usage===true)
      body.max_tokens=spec.native?4096:spec.quote.completion
      if(body.stream)body.stream_options={include_usage:true}
@@ -298,6 +304,7 @@ async function observe(row,spec,meter,fault,scale){
      const expected=state.inputs.slice(1).map(e=>e.id)
      assert.deepEqual(inputs.filter(e=>expected.includes(e.rpcId)).map(e=>e.rpcId),expected)
      assert.equal(inputs.filter(e=>!e.rpcId).length,1)
+     assert.equal(state.guidedRequests,meter.calls.length)
      if(spec.native){
        assert.equal(state.writes.filter(w=>w.phase==='confirmed').length,2)
        assert.ok(state.frames.every(f=>f.stream===true&&f.usage?.include_usage===true))
