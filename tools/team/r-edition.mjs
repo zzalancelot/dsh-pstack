@@ -1,3 +1,4 @@
+import {upgrade} from './r-upgrade.mjs'
 import {delivery} from './r-delivery-edition.mjs'
 import {installRuntime} from './r-runtime-edition.mjs'
 import {installReconciliation} from './r-reconcile-edition.mjs'
@@ -11,7 +12,7 @@ import {pathToFileURL} from 'node:url'
 import {createHash} from 'node:crypto'
 
 export function edition(repo,dest,flags=[]){
- const stages=flags.filter(k=>/^r(1[3-9]|2[015-9])$/.test(k))
+ const stages=flags.filter(k=>/^r(1[3-9]|2[015-9]|3[1-7])$/.test(k))
  if(stages.length>1)throw Error('Select one R stage')
  const stage=Number(stages[0]?.slice(1))
  if(stage)flags=[...new Set([...flags,'integration','reconcile','waits'])]
@@ -116,6 +117,7 @@ function recordDeliveries(data) {
  if(flags.includes('reconcile'))installReconciliation(dest,patch)
  if(stage)installRuntime(dest,patch,stage,flags.includes('elastic'))
  if(stage>=25)delivery(dest,patch,stage)
+ if(stage>=31)upgrade(dest,patch,stage)
  return {...build,flags,changes}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)console.log(edition('.',resolve(process.argv[2]),process.argv.slice(3)))
