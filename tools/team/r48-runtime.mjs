@@ -7,13 +7,15 @@ import {slots} from './r48-slots.mjs'
 export function runtime(root,api,max=200,dynamic=false){
  const record=api.record,resources=slots(record),io=files(root,resources,record,api.read().events)
  const active=new Map(),seen=new Set()
- let stopped=false,reserved=0,used=0
+ let stopped=false,reserved=0,used=0,cause
  function stop(reason){
    if(stopped)return
    stopped=true
+   cause=reason
    record('global-stop',{reason})
    resources.stop()
    for(const j of active.values())j.abort.abort()
+   result.onStop?.(reason)
  }
  function open(h,t,scope){
    if(stopped||active.has(t.id)||!Array.isArray(scope)){
@@ -98,6 +100,7 @@ export function runtime(root,api,max=200,dynamic=false){
      if(j)queueMicrotask(()=>j.retire())
    }
  })
- return {active,resources,io,open,stop,unsubscribe,
-   stats:()=>({used,reserved,stopped,peak:resources.peak,residual:resources.residual,active:active.size})}
+ const result={active,resources,io,open,stop,unsubscribe,
+   stats:()=>({used,reserved,stopped,cause,peak:resources.peak,residual:resources.residual,active:active.size})}
+ return result
 }

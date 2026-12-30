@@ -16,7 +16,9 @@ export function guard(root,project,rt,send,offline){
  const quote={...scope,expires:Date.now()+600000}
  const meter=wallet(quote).arm(),controller=new AbortController()
  const state={quote,offline,usage:meter.arm,calls:meter.calls,rows:{},outbound:0,peak:0}
+ const monitors=new Set()
  let active=0,stopped=false
+ state.sends=0
  const flush=()=>{
    state.elapsed=elapsed()
    writeFileSync(join(root,'ledger.next'),JSON.stringify(state),{mode:0o600})
@@ -26,13 +28,16 @@ export function guard(root,project,rt,send,offline){
    if(stopped)return
    stopped=true
    state.failure=reason
-   controller.abort()
+   state.stopAt=elapsed()
+   state.sendsAtStop=state.sends
    rt.stop(reason)
+   controller.abort()
    flush()
  }
  function check(){
    if(elapsed()>=600000)stop('deadline')
-   if(rt.stats().stopped)stop('runtime')
+   if(rt.stats().stopped)stop(rt.stats().cause??'runtime')
+   if(!stopped)for(const unsafe of monitors)if(unsafe()){stop('unsafe tool');break}
    assert.ok(!stopped,'stopped')
  }
  const timer=setTimeout(()=>stop('deadline'),600000)
@@ -55,10 +60,14 @@ export function guard(root,project,rt,send,offline){
      entered=true
      state.peak=Math.max(state.peak,++active)
      stage='delivery uncertain'
-     if(!offline)state.outbound++
      flush()
      check()
      const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(Math.max(1,Math.min(60000,Math.floor(600000-elapsed()))))])
+     check()
+     if(!offline)state.outbound++
+     state.sends++
+     call.sent=elapsed()
+     flush()
      const chunk=await send(safe,signal,p,row.requests.length)
      stage='usage'
      assert.ok(chunk.trimStart().startsWith('data:'))
@@ -67,7 +76,6 @@ export function guard(root,project,rt,send,offline){
      call.end=elapsed()
      row.tokens+=usage.total_tokens
      flush()
-     check()
      return {tokens:usage.total_tokens,chunk}
    }catch{stop(stage);throw Error('gateway stopped: '+stage)}
    finally{if(entered)active--}
@@ -78,7 +86,8 @@ export function guard(root,project,rt,send,offline){
    row.reported=tokens
    flush()
  }
- return {request,end,check,stop,reconcile,state,
+ rt.onStop=stop
+ return {request,end,check,stop,reconcile,state,monitor(fn){monitors.add(fn)},
    finish(){
      check()
      if(active||meter.calls.some(c=>c.status!=='settled')||Object.values(state.rows).some(r=>r.tokens!==r.reported)){

@@ -36,6 +36,7 @@ export async function exercise(root,send,offline){
  },100)
  try{
    for(let n=1;n<=4;n++)actors.push(await native(join(root,n+'P'),project,n+'P',api,rt,gateway))
+   if(offline)send.observe?.(api,gateway)
    const jobs=actors.map(async(actor,i)=>{
      const [file,label,task]=tasks[i]
      const text=[task,'Use only '+file+'. Each new line must start with '+label+': followed by a space and at least eight characters of useful prose.',
@@ -44,13 +45,14 @@ export async function exercise(root,send,offline){
      const t=api.control({op:randomUUID(),action:'create',text,priority:i===3?9:0})
      // Keep credential-free meter calibration reproducible. Forced contention
      // is tested by r48-demo; actual requests have no artificial ordering.
-     if(offline&&i===1)await new Promise((resolve,reject)=>{
+     if(offline&&!send.observe&&i===1)await new Promise((resolve,reject)=>{
        let unsubscribe
        const timer=setTimeout(()=>{unsubscribe?.();reject(Error('fixture submission timeout'))},15000)
        unsubscribe=api.subscribe(0,e=>{
          if(e.type==='submitted'&&e.task===1){clearTimeout(timer);unsubscribe?.();resolve()}
        })
      })
+     if(offline)await send.start?.(i)
      await actor.run(t,[file],null,v=>matches(v[file],label)&&(i>=2||v[file].startsWith('Library\n')))
    })
    const results=await Promise.allSettled(jobs)

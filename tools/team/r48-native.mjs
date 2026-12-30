@@ -41,6 +41,13 @@ export async function native(dir,project,p,api,rt,gateway){
  fs.mkdirSync(home,{recursive:true,mode:0o700})
  for(const name of [events,inputs,join(home,'experiment')])fs.writeFileSync(name,'',{flag:'wx'})
  const read=()=>fs.readFileSync(events,'utf8').split('\n').slice(0,-1).map(x=>JSON.parse(x))
+ const unsafe=()=>read().some(e=>e.kind==='failed'||e.kind==='scopeDenied'||e.outside)
+ gateway?.monitor(unsafe)
+ function deny(){
+   if(gateway)gateway.stop('unsafe tool')
+   else rt.stop('unsafe tool')
+   throw Error('unsafe tool')
+ }
  const route='/'+randomUUID(),ops=new Map()
  let h,session,current,child,watch,closing=false
  function bind(){
@@ -59,7 +66,10 @@ export async function native(dir,project,p,api,rt,gateway){
    return c.job
  }
  async function tool(c,args){
-   const j=ensure(c),{op,agent,file,stage,tool}=args
+   const {op,agent,file,stage,tool}=args
+   if(stage==='security'||stage==='begin'&&(!c.scope.includes(file)||!(/^[a-z][a-z0-9_-]*\.txt$/).test(file)))deny()
+   if(stage!=='finish')gateway?.check()
+   const j=ensure(c)
    if(stage==='report'){
      j.check()
      assert.ok(!c.report&&args.root===session&&['submit','blocked'].includes(args.status)&&typeof args.reason==='string'&&args.reason.trim()&&args.reason.length<=500)
@@ -78,7 +88,9 @@ export async function native(dir,project,p,api,rt,gateway){
      }else if(args.ok)rt.io.observe(j.t,ticket.agent,ticket.file,ticket.before)
      return {ok:true}
    }
-   assert.ok(!c.report&&args.root===session&&op.startsWith(agent+'/')&&j.scope.includes(file),'tool scope')
+   if(args.root!==session||!op.startsWith(agent+'/')||tool!=='read'&&!(c.options.outputs??j.scope).includes(file))deny()
+   assert.ok(!c.report,'post-report tool')
+   try{version(project,file)}catch{deny()}
    j.check()
    if(tool==='read'){
      ops.set(op,{agent,file,before:version(project,file)})
@@ -94,6 +106,7 @@ export async function native(dir,project,p,api,rt,gateway){
      const before=rt.io.tickets.get(op).before[0]
      await c.options.during?.(file)
      assert.equal(version(project,file),before,'changed before native operation')
+     gateway?.check()
      j.check()
    }
    return {ok:true}
@@ -116,6 +129,7 @@ export async function native(dir,project,p,api,rt,gateway){
        return
      }
      assert.equal(req.url,route+'/chat/completions')
+     gateway?.check()
      const j=ensure(c)
      await settled(c)
      if(gateway&&c.step>0){
@@ -142,9 +156,12 @@ export async function native(dir,project,p,api,rt,gateway){
        return {tokens:9,chunk,terminal:!action.tool}
      },sessions.size===1?session:null)
      c.tokens+=result.tokens
+     gateway?.check()
+     j.check()
      res.writeHead(200,{'content-type':'text/event-stream'})
      res.end(result.chunk)
    }catch(e){
+     if(unsafe())gateway?.stop('unsafe tool')
      if(c)c.error=e
      res.destroy()
    }
@@ -185,6 +202,7 @@ export async function native(dir,project,p,api,rt,gateway){
      if(!child)launch(text)
      while(Date.now()<deadline){
        gateway?.check()
+       if(unsafe())deny()
        if(c.error)throw c.error
        const rows=read().slice(offset)
        if(gateway){
