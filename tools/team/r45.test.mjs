@@ -3,6 +3,7 @@ import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import {identity} from './r45-audit.mjs'
 import {drive,receipt,pairing} from './r45-controller.mjs'
 import {timeline,due,issues,stops,rehearse,pins} from './r45.mjs'
 test('ten minute virtual clock emits each input exactly once',()=>{
@@ -40,7 +41,20 @@ test('synthetic stop gates do not issue an approval',t=>{
    r.inputs.forEach((item,i)=>item.receipt=receipt(r,timeline[i],item))
    return r
  })
- assert.deepEqual(pairing(trio,12,issues),[])
+ const records=new Map()
+ records.seals=trio.map(x=>({identity:identity(x),receipts:x.inputs.map(r=>r.receipt)}))
+ assert.deepEqual(pairing(trio,12,issues,records),[])
+ const replay=structuredClone(trio)
+ replay[1].runId='another'
+ replay[1].inputs.forEach((item,i)=>item.receipt=receipt(replay[1],timeline[i],item))
+ assert.ok(pairing(replay,12,issues,records).includes('manifest'))
+ for(const key of ['home','project']){
+   const swapped=structuredClone(trio)
+   ;[swapped[2][key],swapped[0][key]]=[swapped[0][key],swapped[2][key]]
+   assert.ok(pairing(swapped,12,issues,records).includes('manifest'))
+ }
+ assert.ok(issues({...row,elapsed:511},12).includes('deadline'))
+ assert.ok(issues({...row,stopReason:'abort'},12).includes('deadline'))
  const link=join(dir,'alias')
  symlinkSync(trio[0].project,link)
  const nested=join(trio[0].home,'nested')
@@ -104,6 +118,15 @@ test('host arbitration is bound to the original event and independent witness',a
  }
  assert.ok(check({...x,assist:null}).includes('assist'))
  assert.ok(issues(x,110).includes('contention'))
+ const serial=mkdtempSync(join(tmpdir(),'join45-'))
+ t.after(()=>rmSync(serial,{recursive:true,force:true}))
+ await prepare(serial,'todo')
+ const y=simulate(serial,'todo',timeline,records,true)
+ const proof=records.get(y.runId)
+ assert.deepEqual(issues(y,110,proof),['simulation','review'])
+ assert.equal(summary(y,[]).handling,'not-exercised')
+ assert.equal(summary(y,[]).collaboration,'joined')
+ for(const invalid of [undefined,record,{...proof,helper:null},{...proof,join:null}])assert.ok(issues(y,110,invalid).includes('assist'))
  const forged=structuredClone(x)
  forged.overlap.held+=0.00001
  assert.ok(check(forged).includes('contention'))

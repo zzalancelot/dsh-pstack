@@ -34,7 +34,7 @@ export function issues(x,cap,record){
  const bad=stops.filter(k=>x?.[k]!==0)
  if(!arms.includes(x?.arm)||x.fingerprint!==pins[x.arm])bad.push('build')
  if(!Number.isSafeInteger(cap)||cap<=0||!Number.isSafeInteger(x?.tokens)||x.tokens<=0||x.tokens>cap)bad.push('cost')
- if(!Number.isFinite(x?.elapsed)||x.elapsed<0||x.elapsed>600)bad.push('deadline')
+ if(x?.elapsed!==600||x.aborted||x.stopReason)bad.push('deadline')
  bad.push(...traceIssues(x,timeline))
  if(x?.simulated!==false)bad.push('simulation')
  if([x?.independent,x?.isolated,x?.reviewed].some(v=>v!==true))bad.push('review')
@@ -137,6 +137,8 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  assert.equal(preflight.launch,false)
  assert.ok(!preflight.blocks.includes('isolation')&&!preflight.blocks.includes('build'))
  assert.ok(['budget','quote','authorization'].every(k=>preflight.blocks.includes(k)))
+ writeFileSync(join(root,'run-manifest.json'),JSON.stringify(records.seals),{flag:'wx'})
+ writeFileSync(join(root,'todo/evidence/host-witness.json'),JSON.stringify({...records.get(rows[2].runId),seals:records.seals}),{flag:'wx'})
  const rejected=pairing(rows,110,issues,records)
  assert.ok(rejected.includes("simulation"))
  writeFileSync(join(root,"series.json"),JSON.stringify({simulated:true,preflight,blocked:rejected,arms:rows.map(x=>({arm:x.arm,runId:x.runId,series:x.series,fingerprint:x.fingerprint,

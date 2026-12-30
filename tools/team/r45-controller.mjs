@@ -1,5 +1,5 @@
 import {guardedSend} from './r45-safety.mjs'
-import {isolation} from './r45-audit.mjs'
+import {isolation,matches} from './r45-audit.mjs'
 import {createHash,randomUUID} from 'node:crypto'
 const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex')
 export const receipt=(context,event,row)=>digest([context.series,context.runId,context.arm,context.fingerprint,event.id,event.input,event.at,row.sent,row.received,row.outcome,row.usage])
@@ -27,6 +27,8 @@ export function traceIssues(x,timeline){
 export function pairing(rows,cap,issues,records=new Map()){
  if(!Array.isArray(rows)||rows.length!==3)return ['incomplete']
  const errors=rows.flatMap(x=>issues(x,cap,records.get(x?.runId)))
+ const seals=records.seals??records.get(rows[2]?.runId)?.seals
+ if(!Array.isArray(seals)||seals.length!==3||rows.some((x,i)=>!matches(x,seals[i])))errors.push('manifest')
  if(!isolation(rows))errors.push('directory')
  for(const key of ['runId','arm','home','project'])if(rows.some(x=>!x?.[key])||new Set(rows.map(x=>x?.[key])).size!==3)errors.push(key)
  const receipts=rows.flatMap(x=>Array.isArray(x?.inputs)?x.inputs.map(r=>r?.receipt):[])
@@ -36,8 +38,8 @@ export function pairing(rows,cap,issues,records=new Map()){
 }
 // A deterministic controller. The rehearsal adapter advances virtual time.
 // No connection to a provider or credentials is available here.
-export async function drive({arm,fingerprint,series,cap,clock,deliver,timeline,stops,estimate,timeoutMs=600000}){
- const x={runId:randomUUID(),arm,fingerprint,series,simulated:true,cap,inputs:[],tokens:0,...Object.fromEntries(stops.map(k=>[k,0]))}
+export async function drive({runId=randomUUID(),arm,fingerprint,series,cap,clock,deliver,timeline,stops,estimate,timeoutMs=600000}){
+ const x={runId,arm,fingerprint,series,simulated:true,cap,inputs:[],tokens:0,...Object.fromEntries(stops.map(k=>[k,0]))}
  if(!Number.isSafeInteger(cap)||cap<=0)throw Error('Missing budget')
  const zero=clock.now()
  for(const e of timeline){

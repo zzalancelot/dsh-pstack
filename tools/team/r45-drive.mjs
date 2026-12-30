@@ -60,7 +60,7 @@ async function exercise(t){
  const counter='export const count=a=>a.length'
  const sum='\nexport const sum=a=>a.reduce((x,y)=>x+y,0)'
  const clock={now:()=>tick,until:async n=>{assert.ok(n>=tick);tick=n}}
- const result=await drive({arm,fingerprint,series,cap:110,clock,timeline,stops,estimate:()=>10,deliver:async e=>{
+ const result=await drive({runId,arm,fingerprint,series,cap:110,clock,timeline,stops,estimate:()=>10,deliver:async e=>{
    const index='index.mjs',cnt='counter.mjs',urgent='badge.mjs'
    const before=events.length
    switch(e.id){
@@ -95,8 +95,9 @@ async function exercise(t){
         bus.subscribe(listener)
         const started=performance.now()
         const instant=()=>tick+(performance.now()-started)/1000
-        const active=put(owner,index,revised+'\n',async()=>{overlap={writer:owner.id,waiter:taskId,file:index,held:instant()};ready.resolve();await release.promise;overlap.released=instant()})
         try{
+          if(serialHelp){witness={}}else{
+          const active=put(owner,index,revised+'\n',async()=>{overlap={writer:owner.id,waiter:taskId,file:index,held:instant()};ready.resolve();await release.promise;overlap.released=instant()})
           await Promise.race([ready.promise,active])
           const pending=put(helper,index,'must never write')
           const wait=await Promise.race([queued.promise,pending])
@@ -107,6 +108,7 @@ async function exercise(t){
           await active
           assert.equal((await pending).value.state,'reread')
           overlap.resumed=instant()
+          }
           await put(helper,index,(await get(index))+slug)
           await f.work(owner,{action:'join',revision:2,to:[taskId],condition:'all-completed'})
           f.stop(owner);await f.sync()
@@ -117,6 +119,9 @@ async function exercise(t){
           const joined=(await db()).tasks.find(x=>x.id===owner.id).joinResult
           assert.equal(joined.result,'ready')
           const raw=await db()
+          const child=raw.tasks.find(x=>x.id===taskId)
+          witness.helper={task:taskId,owner:owner.id,session:helper.sessionId,status:child.status,revision:joined.revision}
+          if(!serialHelp){
           const previous=raw.tasks.find(x=>x.id===owner.id).snapshots.at(-1)
           const next=raw.tasks.find(x=>x.id===taskId).snapshots.at(-1)
           assert.ok(next.seq>previous.seq)
@@ -125,6 +130,7 @@ async function exercise(t){
           witness.end={seq:previous.seq,file:previous.file,before:previous.before,after:previous.after,read:next.before,
             lease:witness.hold.lease,writer:owner.id,waiter:taskId}
           witness.overlap=structuredClone(overlap)
+          }
           assist={owner:owner.id,child:taskId,joined:true}
           tick=instant()
           witness.join={kind:'join',owner:owner.id,helper:taskId,result:joined,at:tick}
@@ -186,7 +192,7 @@ async function exercise(t){
  }})
  if(witness){
    witness.binding=[series,result.runId,arm,fingerprint,'contend',result.inputs.find(r=>r.id==='contend').receipt]
-   await writeFile(join(dir,'evidence','host-witness.json'),JSON.stringify(witness,null,2),{flag:'wx'})
+   await writeFile(join(dir,'evidence','observations.json'),JSON.stringify(witness,null,2),{flag:'wx'})
  }
  const trace={...result,overlap,assist,events,snapshots,project:join(dir,'project'),home:join(dir,'home'),actualContention:events.some(e=>e.kind==='contention'),reviewed:false}
  await writeFile(join(dir,'evidence','simulation.json'),JSON.stringify(trace,null,2),{flag:'wx'})
@@ -195,17 +201,19 @@ async function exercise(t){
 import {readFileSync,writeFileSync} from 'node:fs'
 import {spawnSync} from 'node:child_process'
 import {join} from 'node:path'
-import {createHash} from 'node:crypto'
+import {identity} from './r45-audit.mjs'
+import {randomUUID,createHash} from 'node:crypto'
 import assert from 'node:assert/strict'
 import {traceIssues} from './r45-controller.mjs'
 import {sourceId} from './r45-safety.mjs'
 import {evidence} from './r45-audit.mjs'
-export function simulate(root,arm,timeline,records=new Map()){
+export function simulate(root,arm,timeline,records=new Map(),serialHelp=false){
  const dir=join(root,arm),runtime=join(dir,'runtime')
  const adapter=new URL('r45-controller.mjs',import.meta.url).href
  const protocol=new URL('r45.mjs',import.meta.url).href
  const safety=new URL('r45-safety.mjs',import.meta.url).href
- const config={dir,adapter,protocol,series:sourceId(),safety}
+ const config={dir,adapter,protocol,series:sourceId(),safety,runId:randomUUID(),serialHelp}
+ const seal={identity:identity({...config,arm,fingerprint:JSON.parse(readFileSync(join(dir,'manifest.json'))).fingerprint,project:join(dir,'project'),home:join(dir,'home')})}
  const fixture=readFileSync(join(runtime,'scripts/workspace-tasks.test.mjs'),'utf8')
    .replace("const cwd = await mkdtemp(join(tmpdir(), 'pstack-tasks-'));","const cwd = join(dir,'project');")
    .replace("await rm(cwd, { recursive: true, force: true, maxRetries: 3 });","assert.equal(cwd,join(dir,'project'));")
@@ -213,7 +221,7 @@ export function simulate(root,arm,timeline,records=new Map()){
  assert.ok(fixture.includes("const cwd = join(dir,'project');")&&fixture.includes("assert.equal(cwd,join(dir,'project'));"))
  assert.ok(fixture.includes('teamGovernance:true,teamMaxWorkers:4,teamModels:4,teamWriters:3,teamChecks:2'))
  const file=join(runtime,'scripts/short-offline.mjs')
- writeFileSync(file,fixture+'\nconst {dir,adapter,protocol,series,safety}='+JSON.stringify(config)+'\ntest("offline45 rehearsal",'+exercise.toString()+')\n',{flag:'wx'})
+ writeFileSync(file,fixture+'\nconst {dir,adapter,protocol,series,safety,runId,serialHelp}='+JSON.stringify(config)+'\ntest("offline45 rehearsal",'+exercise.toString()+')\n',{flag:'wx'})
  const run=(cwd,name,...args)=>{
    const p=spawnSync(process.execPath,['--test','--test-reporter=tap',...args],{cwd,timeout:20000,encoding:'utf8',env:{PATH:process.env.PATH,TMPDIR:process.env.TMPDIR,HOME:join(dir,'home'),DSH_HOME:join(dir,'home')}})
    writeFileSync(join(dir,'evidence',name+'.log'),p.stdout+p.stderr,{flag:'wx'})
@@ -225,8 +233,11 @@ export function simulate(root,arm,timeline,records=new Map()){
  assert.deepEqual(quality,{external:8,project:2})
  const trace=JSON.parse(readFileSync(join(dir,'evidence','simulation.json')))
  assert.deepEqual(traceIssues(trace,timeline),[])
- const record=arm==='todo'?JSON.parse(readFileSync(join(dir,'evidence','host-witness.json'))):undefined
+ const record=arm==='todo'?JSON.parse(readFileSync(join(dir,'evidence','observations.json'))):undefined
  assert.deepEqual(evidence(trace,timeline,record),[])
+ assert.deepEqual(identity(trace),seal.identity)
+ seal.receipts=trace.inputs.map(r=>r.receipt)
+ ;(records.seals??=[]).push(seal)
  if(record)records.set(trace.runId,record)
  const manifest=JSON.parse(readFileSync(join(dir,'manifest.json')))
  const hash=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex')
@@ -247,7 +258,7 @@ export function simulate(root,arm,timeline,records=new Map()){
  const final=['index.mjs','counter.mjs',null,'version.test.mjs','library.test.mjs'].map(name=>name&&readFileSync(join(dir,'project',name),'utf8'))
  assert.deepEqual(trace.snapshots.at(-1).files,final)
  const overlaps=trace.events.filter(e=>e.kind==='contention')
- if(arm==='todo'){
+ if(arm==='todo'&&!serialHelp){
    assert.equal(overlaps.length,1)
    const [event]=overlaps
    assert.equal(event.wait.task,event.helper)
@@ -259,6 +270,6 @@ export function simulate(root,arm,timeline,records=new Map()){
  }
  writeFileSync(join(dir,'evidence','audit.json'),JSON.stringify({simulated:true,arm,series:trace.series,runId:trace.runId,
    trace:hash(trace),manifest:trace.fingerprint,checks:quality.external,projectChecks:quality.project,overlaps,reviewed:false,eligible:false},null,2),{flag:'wx'})
- assert.equal(trace.actualContention,arm==='todo')
+ assert.equal(trace.actualContention,arm==='todo'&&!serialHelp)
  return {...trace,quality}
 }

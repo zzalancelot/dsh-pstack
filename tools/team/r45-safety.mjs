@@ -3,7 +3,7 @@ import {readFileSync} from 'node:fs'
 import {isolation} from './r45-audit.mjs'
 export function sourceId(){
  const h=createHash('sha256')
- for(const name of ['r45','r45-controller','r45-drive','r45-audit','r45-safety']){
+ for(const name of ['r45','r45-controller','r45-drive','r45-audit','r45-safety','r458','r458-meter','r458-observer','r458-double','r458-grant','r458-watch','observer','r-proof','r-business']){
    const bytes=readFileSync(new URL(name+'.mjs',import.meta.url))
    h.update(name+' '+bytes.length+'\n').update(bytes)
  }
@@ -14,7 +14,7 @@ const covered=(cap,quote)=>positive(cap)&&positive(quote?.input)&&positive(quote
  positive(quote?.maxCharge)&&/^[A-Z]{3}$/.test(quote.currency??'')&&
  BigInt(cap)*BigInt(Math.max(quote.input,quote.output))<=BigInt(quote.maxCharge)*1000000n
 // All prices are integer micro-units of one currency per million tokens.
-// Structural checks only. This package contains no paid execution path.
+// Structural checks only. Only the separately authorized supervisor may launch.
 export function readiness(rows,pins,config={},now=Date.now()){
  const {consent,quote,totalTokens,perArm,controls}=config
  const blocks=[]
