@@ -115,6 +115,8 @@ export function authorize(file){
  checkEvidence(spec)
  assert.ok(hex(spec.review))
  assert.equal(spec.review,digest(readFileSync(spec.reviewPath,'utf8')))
+ consume(trust.ledger,spec)
+ return spec
 }
 
 // Explicit local operator invocation only. Never fall back from a signed run.
@@ -149,6 +151,4 @@ function checkEvidence(spec){
  assert.ok(hex(spec.cli)&&hex(spec.app))
  assert.equal(spec.app,createHash('sha256').update(readFileSync('/Applications/DeepSeek Harness.app/Contents/Resources/app.asar')).digest('hex'))
  assert.equal(spec.cli,digest(readFileSync('/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh','utf8')))
- consume(trust.ledger,spec)
- return spec
 }
