@@ -42,4 +42,53 @@ async function changedInput(tree, task, beforeStart = false) {`],
       acceptance.mandatorySuites=["node"]
     }
     acceptance.criteria.push(...routing(goal,deliverables));`])
+ if(stage<33)return
+ include('r-dispatch')
+ patch('session-runtime',
+   ['import {argumentIssue,dispatchIssue}',"import {inspectTool} from './r-dispatch.mjs'\nimport {argumentIssue,dispatchIssue}"],
+   ['const reason=dispatchIssue(tools,exec)',`const reason=dispatchIssue(tools,exec)
+        if(reason)await service.noteUnavailable(owner,inspectTool(tools,exec))`],
+   ['service.withWriteLease(owner, cwdOf(exec.agent), exec.arguments, next)', 'service.withWriteLease(owner, cwdOf(exec.agent), exec.arguments, next,()=>inspectTool(tools,exec))'])
+ patch('workspace-tasks',
+   ['async withWriteLease(session, cwd, args, execute) {',`async noteUnavailable(session,info){
+      const job=assignment(session)
+      if(!job?.goalId)return
+      await locked(job.coordinatorSessionId,async()=>{
+        const tree=await load(job.coordinatorSessionId)
+        const t=tree&&find(tree,job.taskId)
+        if(t?.sessionId!==session.id)return
+        t.lastTool={...info,phase:"unavailable",invoked:false}
+        await save(tree)
+      })
+    },
+    async withWriteLease(session, cwd, args, execute, probe) {`],
+   ['journal=await begin(tree,task,target,save,binding)',`if(probe){
+                const info=probe()
+                task.lastTool={...info,phase:"registered",invoked:false}
+                if(!info.visible){await save(tree);throw Error("Unavailable before journal")}
+              }
+              journal=await begin(tree,task,target,save,binding)`],
+   ['const result=await execute();',`const atDispatch=journal&&probe?.()
+        if(atDispatch&&!atDispatch.visible){
+          journal.notInvoked(atDispatch)
+          throw Error("Tool disappeared before invocation. Report BLOCKED")
+        }
+        journal?.dispatch(atDispatch)
+        let result
+        try{result=await execute()}catch(error){journal?.uncertain("exception");throw error}
+        if(journal&&(result?.isError||atDispatch&&result?.isError!==false)){
+          journal.uncertain(/unknown tool/i.test(result?.error?.message??result?.content?.[0]?.text??"")?"unknown-tool":"no-success")
+          if(!result?.isError)throw Error("Unconfirmed native write")
+        }`],
+   ['release?.();\n      }\n    },\n    writeDenial',`release?.();
+        if(journal?.unknown)await locked(id,async()=>save(trees.get(id)))
+      }
+    },
+    writeDenial`])
+ patch('r-journal',['ready(){try{guard?.ready()',`notInvoked(info){task.lastTool={...info,phase:"lost-visibility",invoked:false};rejected(entry)},
+   dispatch(info){if(info)entry.dispatch=task.lastTool={...info,phase:"dispatch",invoked:true}},
+   uncertain(reason){this.unknown=true;entry.failure=reason;task.lastTool={...task.lastTool,phase:"unknown",reason}},
+   ready(){try{guard?.ready()`],
+   ['entry.after=after','if(entry.dispatch)entry.receipt=task.lastTool={...entry.dispatch,phase:"returned",at:Date.now()};entry.after=after'])
+ patch('r-close',['waiting:t.resumeTicket',`tool:t.lastTool,unconfirmed:!!t.pendingWrite,waiting:t.resumeTicket`])
 }
