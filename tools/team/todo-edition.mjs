@@ -1,3 +1,4 @@
+import { harden } from './todo45-edition.mjs'
 import {copyFileSync} from 'node:fs'
 import {join} from 'node:path'
 export function todoEdition(dest,patch,stage){
@@ -181,4 +182,5 @@ import { registerWorkerTools }`],
       if(owner.todoChild)fix.todoChild=owner.todoChild
       if (owner.inputs) fix.inputs`])
  patch('workspace-brief',['const rule = reportOnly(task) ?',`const rule = (task.todoOwner||task.todoChild)&&!policy.readOnly&&!reportOnly(task) ? "Read current files first. Native write/edit automatically requests exact files. Register explicit restrictions when required. On reread, read and regenerate. Never replay uncertain writes. Run appropriate isolated checks before reporting. No writes via checks. Release resource pools before waiting." : reportOnly(task) ?`],['joinResult:task.joinResult,',`joinResult:task.joinResult,ownerTask:task.todoChild,collaboration:task.todoOwner?"Use assist with key, message and revision when needed. Integrate and rerun checks after helpers finish. Report blockers on failure.":undefined,`])
+ if(stage>=45)harden(patch,include)
 }
