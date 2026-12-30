@@ -6487,6 +6487,11 @@ test('Business gates owner keeps three criteria in one Standard assignment acros
 });
 // Only the model, controller and Bash transport are fixtures. Execute real Node
 // assertions in each assigned directory and never trust a fabricated exit code.
+// Keep child checks isolated while running the host executable in Node mode.
+const checkProcessEnv = () => ({
+    PATH: process.env.PATH,
+    ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
+});
 for (const order of ['budget', 'Standard BA', 'Standard AB'])
     test('Business gates real API wiring ' + order, async (t) => {
         const { spawnSync } = await import('node:child_process');
@@ -6517,7 +6522,7 @@ for (const order of ['budget', 'Standard BA', 'Standard AB'])
             assert.notEqual(dir, f.cwd);
             assert.ok(!file || Object.hasOwn(files, file));
             const args = file ? [file] : [];
-            const run = spawnSync(process.execPath, ['--test', '--test-reporter=tap', ...args], { cwd: dir, encoding: 'utf8', timeout: 15000, env: { PATH: process.env.PATH } });
+            const run = spawnSync(process.execPath, ['--test', '--test-reporter=tap', ...args], { cwd: dir, encoding: 'utf8', timeout: 15000, env: checkProcessEnv() });
             assert.equal(typeof run.status, 'number');
             runs.push((file ?? 'suite') + '=' + run.status);
             return { results: [{ result: { isError: run.status !== 0, value: { exitCode: run.status, stdout: { text: run.stdout }, stderr: { text: run.stderr } } } }] };
@@ -6654,7 +6659,7 @@ test('Business gates owner tiered literal data requires an exact Human instructi
     const { spawnSync } = await import('node:child_process');
     f.services.tools.execute = async (request) => {
         const cmd = JSON.parse(request.calls[0].arguments).command;
-        const r = spawnSync(process.execPath, ['--test', '--test-reporter=tap', ...cmd.includes(name) ? [name] : []], { cwd, encoding: 'utf8', env: { PATH: process.env.PATH } });
+        const r = spawnSync(process.execPath, ['--test', '--test-reporter=tap', ...cmd.includes(name) ? [name] : []], { cwd, encoding: 'utf8', env: checkProcessEnv() });
         return { results: [{ result: { isError: r.status !== 0, value: { exitCode: r.status, stdout: { text: r.stdout }, stderr: { text: r.stderr } } } }] };
     };
     await f.check(owner);
@@ -6678,7 +6683,7 @@ test('Business gates owner locks a failing example, rejects wrong behavior and a
         const file = cmd.match(/node --test --test-reporter=tap \.\/([\w.-]+\.mjs)$/)?.[1];
         const dir = request.agent.session.header.cwd;
         assert.notEqual(dir, f.cwd);
-        const r = spawnSync(process.execPath, cmd.includes('node --version') ? ['--version'] : file ? ['--test', '--test-reporter=tap', file] : ['--test'], { cwd: dir, timeout: 15000, encoding: 'utf8', env: { PATH: process.env.PATH } });
+        const r = spawnSync(process.execPath, cmd.includes('node --version') ? ['--version'] : file ? ['--test', '--test-reporter=tap', file] : ['--test'], { cwd: dir, timeout: 15000, encoding: 'utf8', env: checkProcessEnv() });
         assert.notEqual(r.status, null);
         if (file)
             results.push(r.status);
@@ -6746,7 +6751,7 @@ test('Business gates ATDD starts empty, locks independent red test and repairs r
         const dir = request.agent.session.header.cwd;
         assert.notEqual(dir, f.cwd);
         const args = check ? ['--check', check] : ['--test', '--test-reporter=tap', ...named ? [named] : []];
-        const r = spawnSync(process.execPath, args, { cwd: dir, timeout: 15000, encoding: 'utf8', env: { PATH: process.env.PATH } });
+        const r = spawnSync(process.execPath, args, { cwd: dir, timeout: 15000, encoding: 'utf8', env: checkProcessEnv() });
         assert.notEqual(r.status, null);
         if (named)
             runs.push(r.status);
@@ -6828,7 +6833,7 @@ test('Business gates ATDD starts empty, locks independent red test and repairs r
     assert.equal((await g()).status, 'verified');
     await assert.rejects(readFile(join(f.cwd, file)), { code: 'ENOENT' });
     for (const args of [[], [newFile]]) {
-        const r = spawnSync(process.execPath, ['--test', ...args], { cwd: f.cwd, env: { PATH: process.env.PATH } });
+        const r = spawnSync(process.execPath, ['--test', ...args], { cwd: f.cwd, env: checkProcessEnv() });
         assert.equal(r.status, 0, r.stdout.toString().slice(-500));
     }
 });
@@ -8087,8 +8092,15 @@ test('installed DSH publishes a complete merged file under the current lease and
     const worker = await f.started(f.tasks.get(f.root, batch.tasks[2].id));
     await f.plan(worker, outputFile);
     const session = f.agents.get(worker.sessionId).session;
+    const manifest = JSON.parse(await fs.readFile(join(root, 'dsh-util-file-operations/package.json'), 'utf8'));
+    // DSH 0.4.1 moved the write guard into options and requires a creation mode.
+    const legacyWrite = /^0[.](3[.]|4[.]0(?:-|$))/.test(manifest.version);
+    const writeGuard = (version) => {
+        const expected = version ? { kind: 'replaceIfVersion', version } : { kind: 'createIfAbsent' };
+        return legacyWrite ? { expected } : { options: { createMode: 0o600, expected } };
+    };
     const publish = (content, version) => f.tasks.withWriteLease(session, f.cwd, { file_path: target }, () => fileOperation({ op: 'write', path: target, display: outputFile, content, basisMaxBytes: 1024,
-        expected: version ? { kind: 'replaceIfVersion', version } : { kind: 'createIfAbsent' } }, { cwd: f.cwd, fs, path, platform: process.platform }));
+        ...writeGuard(version) }, { cwd: f.cwd, fs, path, platform: process.platform }));
     const original = await publish('[]');
     const prior = await fs.open(target);
     try {
