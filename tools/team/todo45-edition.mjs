@@ -140,4 +140,94 @@ import { sleepIdle,`],
  patch('workspace-goals',
  ['t !== task && t.granted && unfinished(t) && t.writeScopes.length','t !== task && t.granted && unfinished(t) && t.writeScopes.length && !t.fileWaits?.some(w=>w.yielded)'])
 
+ include('todo45-files')
+ patch('todo-locks',["finish:(state='released')","finish:(state='released',uncertainPath)"],
+ ['l.token=null;l.unknown=true',`if(uncertainPath&&l.paths.includes(uncertainPath)){
+         for(const key of l.paths)if(key!==uncertainPath)this.active.delete(key)
+         l.paths=[uncertainPath]
+       }
+       l.token=null;l.unknown=true`])
+ patch('workspace-tasks',
+ ['if(inspect(cwd,file).digest!==before||exec&&before&&prior',`if(t.interruptedFiles?.includes(file)&&before&&!witnessed(t,owner.agent,file,before,prior?.seq))throw Error("Read current file after recovery")
+        if(inspect(cwd,file).digest!==before||exec&&before&&prior`])
+ patch('worker-tools',['enum: ["assist",','enum: ["acquire-files","release-files","assist",'],
+  ['Todo owner: assist','For an atomic set, read current files, then acquire-files with revision and writeScopes (exact paths). Write each once by native edit/write. release-files to discard unused reservations. Never replay. Todo owner: assist'])
+ patch('workspace-full',['function fullService({','function fullService({fileCommand,'],
+  ['if(args.action==="assist"||args.action==="join")',`if(['acquire-files','release-files'].includes(args.action))return fileCommand(job,exec,args,active)
+    if(trees.get(id)?.data.tasks.find(x=>x.id===job.taskId)?.fileSet&&!['context','details'].includes(args.action))throw Error('Release file set first')
+    if(args.action==="assist"||args.action==="join")`])
+ patch('workspace-tasks',
+ ['import { enterFile,',`import {describe,seen,install as installSet,release as releaseSet,retire as retireSets,useSet,retryOrder} from './todo45-files.mjs'
+import { enterFile,`],
+ ['const full = fullService({',`async function fileCommand(job,exec,args,active){
+    const id=job.coordinatorSessionId,tree=trees.get(id),session=exec.agent.session
+    const check=()=>{
+      if(!tree||shutdown.signal.aborted||exec.signal?.aborted||assignment(session)?.taskId!==job.taskId)throw Error('Stale host')
+      const t=active(tree)
+      if(!(t.todoOwner||t.todoChild)||t.role!=='worker'||t.revision!==args.revision||t.retiredAt||t.report||t.pendingWrite||t.resourceLease||t.stopReason||t.pauseRequested||t.approvalId||t.parentReadOnly||t.requiredMode==='standard'&&t.mode!=='standard')throw Error('Inactive file owner')
+      return t
+    }
+    if(args.action==='release-files')return locked(id,async()=>{
+      const t=check()
+      releaseSet(t);await save(tree);wake(id,0)
+      return {released:true}
+    })
+    const t=check(),cwd=tree.cwd,files=describe(cwd,args.writeScopes)
+    const actor={workspace:cwd,agent:session.id,coordinator:id,task:t.id,generation:t.generation??0,revision:t.revision,priority:t.priority}
+    const validate=()=>{
+      if(check()!==t||actor.generation!==(t.generation??0)||t.fileSet||t.replan||t.outputFile||t.inputs?.length||
+         t.reclaim&&(retryOrder(tree.data,t)||JSON.stringify(files)!==JSON.stringify(t.reclaim.files)))throw Error('Invalid file set or recovery order')
+      const peers=[...trees.values()].filter(p=>p!==tree&&p.cwd===cwd)
+      for(const file of files){
+        if(service.writeDenial(session,cwd,{path:file},true)||!t.autoFiles&&t.writeScopes.length&&!t.writeScopes.some(s=>s===file||file.startsWith(s+'/')))throw Error('File outside grant')
+        canonical(cwd,file)
+      }
+      return peers
+    }
+    validate()
+    const versions=new Map(files.map(file=>[file,seen(tree,t,actor.agent,file)]))
+    const lease=await enterFile(tree,t,files,files[0],actor,exec,shutdown.signal,concurrency,locked,save,schedule)
+    let installed=false
+    try{
+      return await locked(id,async()=>{
+        const peers=validate()
+        for(const file of files){
+          authorize(tree,t,file,peers)
+          if(versions.get(file).digest!==inspect(cwd,file).digest||versions.get(file).seq!==head(tree.data,file)?.seq)
+            return {acquired:false,state:'reread',files}
+        }
+        if(t.reclaim||!t.writeScopes.length||t.autoFiles&&files.some(f=>!t.writeScopes.includes(f))){
+          if(!t.writeScopes.length)t.autoFiles=true
+          await withCwdLock(cwd,()=>registerPlan(tree,t,{plan:t.plan||t.prompt,writeScopes:files},scopes,peers.flatMap(p=>p.data.tasks)))
+          if(!t.granted){await save(tree);throw Error('File set grant unavailable')}
+        }
+        validate()
+        installSet(tree,t,actor,files,versions,lease,shutdown.signal,()=>locked(id,async()=>{await save(tree);wake(id,0)}).catch(error=>warn(error.message)))
+        installed=true
+        try{await save(tree)}catch(error){releaseSet(t);throw error}
+        return {acquired:true,files,lease:lease.lease}
+      })
+    }finally{if(!installed)lease.finish()}
+  }
+  const full = fullService({fileCommand,`],
+ ['const denied=service.writeDenial(session,cwd,args)','if(t.reclaim)throw Error("Reacquire interrupted file set");const denied=service.writeDenial(session,cwd,args)'],
+ ['writeDenial(session, cwd, args) {','writeDenial(session, cwd, args, acquiring=false) {'],
+ ['&&(!task.granted||!task.writeScopes.length)','&&!(acquiring&&task.reclaim)&&(!task.granted||!task.writeScopes.length)'],
+ ['recordDeliveries(data);capture(data);projectTodos(data);','recordDeliveries(data);capture(data);retireSets(data.tasks);projectTodos(data);'],
+ ['const lease=await enterFile(tree,t,path,file,owner','const lease=useSet(t,owner,file)??await enterFile(tree,t,[path],file,owner'],
+ ["lease.finish(t.pendingWrite?'unknown'", "await lease.finish(t.pendingWrite?'unknown'"],
+ ['if(journal?.unknown)await locked','if(journal?.unknown&&!shutdown.signal.aborted)await locked'])
+ patch('workspace-goals',['import { waitingForPost',`import {retryOrder} from './todo45-files.mjs'
+import { waitingForPost`],
+ ['&&!peer.readFiles?.length&&!peer.pendingWrite)continue','&&!peer.readFiles?.length&&(!peer.pendingWrite||!task.writeScopes.some(f=>f.toLowerCase()===peer.pendingWrite.file.toLowerCase())))continue'],
+ ['if (t.plan && !t.replan && !await grant(tree, t, cwdPeers))','if (!t.reclaim && t.plan && !t.replan && !await grant(tree, t, cwdPeers))'],
+ ['if (t.memberId && (!t.pool || t.pool.claimedAt)', 'if(retryOrder(tree.data,t))continue; if (t.memberId && (!t.pool || t.pool.claimedAt)'])
+ patch('workspace-brief',['const info = {\n    responsibility:',`const info = {
+    recoveryFiles:task.reclaim?.files,
+    responsibility:`])
+ patch('todo-board',['grant:t.autoFiles?', 'grant:t.fileSet?.files??(t.autoFiles?'],
+ ['[]):t.granted?t.writeScopes:[],lease:t.fileLease?.lease,token:t.fileLease?.token', '[]):t.granted?t.writeScopes:[]),lease:t.fileSet?.lease??t.fileLease?.lease,token:t.fileSet?.token??t.fileLease?.token'],
+ ['queue:t.fileWaits?.map(w=>({...w})),','queue:t.fileWaits?.map(w=>({...w}))??(t.reclaim?[t.reclaim]:[]),'],
+ ['t.granted||t.fileWaits?.length)b.resources','t.granted||t.reclaim||t.fileWaits?.length)b.resources'])
+
 }

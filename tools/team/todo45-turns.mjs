@@ -14,14 +14,14 @@ function available(tree,t,limit){
  return live.length<limit&&live.filter(p=>p.goalId&&p.role!=='acceptance').length<(tree.budget?.limits.workers??Infinity)&&
    live.filter(p=>p.memberId).length<(tree.data.team?.elastic?.max??Infinity)
 }
-export async function enterFile(tree,t,path,file,owner,exec,shutdown,limit,locked,save,schedule){
+export async function enterFile(tree,t,paths,file,owner,exec,shutdown,limit,locked,save,schedule){
  const control=new AbortController()
  const signal=AbortSignal.any([shutdown,control.signal,...exec?.signal?[exec.signal]:[]])
- const ticket=locks.acquire(tree.cwd,[path],owner,signal)
+ const ticket=locks.acquire(tree.cwd,paths,owner,signal)
  const queued=locks.queue.find(q=>q.id===identity(owner))
  if(!queued)return ticket
  const w={agent:owner.agent,task:t.id,session:t.sessionId,generation:owner.generation,revision:owner.revision,
-   file,priority:queued.priority,order:queued.order,since:queued.at,yielded:owner.agent===t.sessionId&&!t.resourceLease&&!t.pendingWrite&&!t.holdSlot}
+   files:paths.length===1?[file]:[...paths],file,priority:queued.priority,order:queued.order,since:queued.at,yielded:owner.agent===t.sessionId&&!t.resourceLease&&!t.pendingWrite&&!t.holdSlot}
  const stale=()=>!RUNNING.has(t.status)||t.sessionId!==w.session||t.revision!==w.revision||(t.generation??0)!==w.generation||
    !currentMember(tree.data,t)||t.pauseRequested||t.paused||t.park||t.report||t.approvalId||t.stopReason
  const change=()=>{
@@ -73,6 +73,12 @@ export async function restoreTurns(data,stateOf){
  let dirty=false
  for(const t of data.tasks){
    if(t.fileLease){delete t.fileLease;dirty=true}
+   if(t.fileSet){
+     const g=t.fileSet
+     delete t.fileSet;dirty=true
+     // An idle pre-crash holder has no live lease. Rejoin behind active waiters.
+     if(!t.pendingWrite)t.fileWaits=[{...g,task:t.id,priority:-10,order:Number.MAX_SAFE_INTEGER,since:Date.now()}]
+   }
    if(!t.fileWaits?.length)continue
    const waits=t.fileWaits
    delete t.fileWaits
@@ -82,14 +88,16 @@ export async function restoreTurns(data,stateOf){
    const current=data.goals.some(g=>g.id===t.goalId&&g.revision===t.revision&&!g.withdrawal&&!['cancelled','verified'].includes(g.status))
    if(!idle||occupied(idle)||!current||!currentMember(data,t)||t.resourceLease||
       waits.some(w=>w.task!==t.id||w.session!==t.sessionId||w.revision!==t.revision||w.generation!==(t.generation??0)||
-        data.tasks.some(p=>p.pendingWrite?.file===w.file))){
+        w.agent!==w.session||!Array.isArray(w.files)||!w.files.length||
+        data.tasks.some(p=>p.pendingWrite&&w.files.some(name=>name.toLowerCase()===p.pendingWrite.file.toLowerCase())))){
      t.status='cancelling';t.error='Interrupted file wait requires inspection'
      continue
    }
    t.granted=false;t.status='parked';t.phase='resources'
    t.waitingSince=waits[0].since;t.waitOrder=waits[0].order
-   t.interruptedFiles=waits.map(w=>w.file)
-   t.updatedDependency='Interrupted file queue. Read current files and regenerate. Never replay prior writes.'
+   t.interruptedFiles=[...new Set(waits.flatMap(w=>w.files))].sort()
+   t.reclaim={files:t.interruptedFiles,priority:waits[0].priority,order:t.waitOrder,since:t.waitingSince}
+   t.updatedDependency='Interrupted file queue. Read current files and regenerate. Use acquire-files with recoveryFiles and revision or release-files to abandon. Never replay prior writes.'
    t.checks=[]
  }
  return dirty
