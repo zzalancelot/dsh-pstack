@@ -159,7 +159,9 @@ export async function native(dir,project,p,api,rt,gateway){
      },sessions.size===1?session:null)
      c.tokens+=result.tokens
      gateway?.check()
-     j.check()
+     // A terminal fixture reply with no tool must reach CLI end/usage so
+     // the retiring generation can be discarded. Never bypass a global stop.
+     if(gateway||!result.terminal||!j.signal.aborted||rt.stats().stopped)j.check()
      res.writeHead(200,{'content-type':'text/event-stream'})
      res.end(result.chunk)
    }catch(e){
