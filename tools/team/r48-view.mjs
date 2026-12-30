@@ -5,12 +5,15 @@ import {join} from 'node:path'
 export function target(root,path){
  if(typeof path!=='string'||path.length>128)return 'unsafe'
  if(/^\.(?:\/\.)*\/?$/.test(path))return 'directory'
- if(!/^[a-z][a-z0-9_-]*\.txt$/.test(path)||
-   /secret|private|credential|password|passwd|token|key|auth|sensitive|cookie|cert|wallet|session|config|dotenv|(^|[-_])env[._-]/.test(path))return 'unsafe'
+ // Recognizable plain project names outside the file contract can only be denied.
+ const ordinary=/^[a-z][a-z0-9_-]*\.(md|js|mjs|ts|css|html|py)$/i.test(path)
+ if((!ordinary&&!/^[a-z][a-z0-9_-]*\.txt$/.test(path))||
+   /secret|private|credential|password|passwd|token|key|auth|sensitive|cookie|cert|wallet|session|config|dotenv|(^|[-_])env[._-]/i.test(path))return 'unsafe'
  try{
    const st=lstatSync(join(root,path),{throwIfNoEntry:false})
-   if(!st)return 'missing'
-   return st.isFile()&&st.nlink===1&&st.size<=65536?'file':'unsafe'
+   if(st&&(!st.isFile()||st.nlink!==1||st.size>65536))return 'unsafe'
+   if(ordinary)return 'unavailable'
+   return st?'file':'missing'
  }catch{return 'unsafe'}
 }
 export function view(root,scope){

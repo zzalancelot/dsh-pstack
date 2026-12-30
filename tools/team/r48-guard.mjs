@@ -7,10 +7,11 @@ import {applyGuidance} from './r458-guidance.mjs'
 import {boundary} from './r458-boundary.mjs'
 
 export const scope=Object.freeze({...historical,workers:4,slots:2,writers:2,checks:1,
- endpoint:'https://tokenapi.deeptimetoken.com/v1/chat/completions',scenario:'shared48.8-v1'})
+ endpoint:'https://tokenapi.deeptimetoken.com/v1/chat/completions',scenario:'shared48.9-offline'})
 
 // No route fallback. Only an explicitly supplied transport can answer.
 export function guard(root,project,rt,send,offline){
+ assert.equal(offline,true,'R48.9 offline only')
  const start=process.hrtime.bigint(),end=start+BigInt(scope.seconds)*1000000000n
  const elapsed=()=>Number(process.hrtime.bigint()-start)/1e6
  const quote={...scope,expires:Date.now()+600000}

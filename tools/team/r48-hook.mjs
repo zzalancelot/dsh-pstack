@@ -17,9 +17,10 @@ export function apply(ctx){
        throw Error('missing authorized view')
      return next()
    }
-   const value=views.get(op)
+   const text=JSON.stringify(views.get(op))
+   const value={path:'.',offset:1,lines:[{number:1,text}],totalLines:1}
    views.delete(op)
-   return {isError:false,value,content:[{type:'text',text:JSON.stringify(value)}]}
+   return {isError:false,value,content:[{type:'text',text}]}
  },{prepend:true})
  let root
  const post=async data=>{

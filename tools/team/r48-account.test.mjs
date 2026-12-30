@@ -10,7 +10,7 @@ test('only clean current-version preflight qualifies',()=>{
  for(const bad of [{stopped:true},{outbound:1},{unresolved:1},{states:['stale']},{businessSuccess:false},{auditConsistent:false}]){
    assert.throws(()=>eligible({...report,...bad}))
  }
- assert.equal(scope.scenario,'shared48.8-v1')
+ assert.equal(scope.scenario,'shared48.9-offline')
  assert.throws(()=>validatePlan({report,issued:1,version:{scope:{...scope,scenario:'shared48.7-v1'}}},{scope},2))
 })
 for(const status of ['abnormal-settled','missing','duplicate','mismatch','uncertain'])test('exception reconciliation '+status,()=>{

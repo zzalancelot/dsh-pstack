@@ -89,6 +89,7 @@ export async function native(dir,project,p,api,rt,gateway){
      }else if(args.ok){
        if(target(project,ticket.file)==='unsafe')deny()
        if(version(project,ticket.file)!==ticket.before){
+         rt.io.forget(j.t,ticket.agent,ticket.file)
          api.record('local-denial',{task:j.t.id,p,op,tool:'read',code:'stale',strikes:c.strikes})
        }else rt.io.observe(j.t,ticket.agent,ticket.file,ticket.before)
      }
@@ -113,7 +114,7 @@ export async function native(dir,project,p,api,rt,gateway){
      api.record('browse',{task:j.t.id,p,op,count:listing.files.length})
      return {ok:true,listing}
    }
-   if(!c.scope.includes(file)||tool!=='read'&&!(c.options.outputs??j.scope).includes(file))
+   if(kind==='unavailable'||!c.scope.includes(file)||tool!=='read'&&!(c.options.outputs??j.scope).includes(file))
      return local('scope','Use only the assigned files and permitted outputs.')
    if(kind==='missing'&&tool!=='write'){
      if(tool==='read')rt.io.forget(j.t,agent,file)

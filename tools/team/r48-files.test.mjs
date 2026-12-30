@@ -48,12 +48,16 @@ test('external edit and aliases never granted',async t=>{
  assert.equal(s.residual,0)
 })
 
-import {target,view} from './r48-view.mjs'
+import {classify,target,view} from './r48-view.mjs'
 test('bounded task view excludes aliases, hidden and unassigned entries and never counts as a read',async t=>{
  const {root,f,begin}=setup(t)
  for(const path of ['.','./','././.'])assert.equal(target(root,path),'directory')
  for(const path of ['..','./../','/','./x.txt','x.txt/','.env','secret.txt','key.txt',null])
    assert.equal(target(root,path),'unsafe')
+ assert.equal(classify(root,{path:'README.md'}),'unavailable')
+ assert.equal(classify(root,{path:'a.txt',file_path:'b.txt'}),'unsafe')
+ assert.equal(classify(root,{path:'a.txt',cwd:'.'}),'unsafe')
+ assert.equal(classify(root,{path:'Secret.md'}),'unsafe')
  const put=name=>fs.writeFileSync(join(root,name),'fixture')
  for(const name of ['x.txt','other.txt','.hidden','secret.txt','a.txt'])put(name)
  fs.symlinkSync('other.txt',join(root,'b.txt'))

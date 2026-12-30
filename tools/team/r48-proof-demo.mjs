@@ -18,7 +18,7 @@ for(const [name,mutate] of Object.entries({
  omitted:p=>delete p.report.reason,
  tampered:p=>p.report.total.tokens++,
  stopped:p=>{p.report.stopped=true;p.report.reason='unsafe tool'},
- legacy:p=>p.version.scope.scenario='shared48.7-v1',
+ legacy:p=>p.version.scope.scenario='shared48.8-v1',
  expired:p=>p.issued=Date.now()-600001
 })){
  const changed=JSON.parse(bytes)
