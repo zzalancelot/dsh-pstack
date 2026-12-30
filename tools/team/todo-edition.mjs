@@ -86,4 +86,60 @@ import { begin, recover, inspect } `],
 import { locks as fileLocks`],
  ['recordDeliveries(data);capture(data);','recordDeliveries(data);capture(data);projectTodos(data);'],
  ['delivery:overview(tree.data)','todo:boardView(tree.data),delivery:overview(tree.data)'])
+ if(stage<42)return
+ include('todo-join')
+ patch('worker-tools',['enum: ["post", "inbox"','enum: ["assist", "join", "post", "inbox"'],
+ ['to: strings,','condition:{type:"string",enum:["all-completed","any-completed","all-settled","any-settled"]}, to: strings,'],
+ ['checkpoint: save unfinished','Todo owner: assist with key and message creates one helper. join with to=[child task IDs], condition and revision parks and ends turn. Use question for Human, pstack_resource for pools. checkpoint: save unfinished'])
+ patch('workspace-board',['import { postKinds }',`import { outcome } from './todo-join.mjs'
+import { postKinds }`],
+ ['if (wait.revision === goal.revision',`if(wait.condition){
+    const result=outcome(tasks,t,wait)
+    if(result==='waiting'&&goal.revision===wait.revision)return true
+    t.joinResult={result,from:wait.from,revision:wait.revision}
+    delete t.boardWait
+    t.blockers=[]
+    return false
+  }
+  if (wait.revision === goal.revision`])
+ patch('workspace-brief',['responsibility:goal.todo?', 'joinResult:task.joinResult,responsibility:goal.todo?'])
+ patch('workspace-full',['import { registerWorkerTools }',`import { outcome } from './todo-join.mjs'
+import { registerWorkerTools }`],
+ ['if (["post", "inbox", "wait-message"].includes(args.action))',`if(args.action==="assist"||args.action==="join")return locked(id,async()=>{
+      const tree=await open(id),task=active(tree),goal=lookup(tree,task.goalId)
+      if(!goal.todo||!task.todoOwner||task.todoChild||task.report||task.approvalId||task.pendingWrite||task.stopReason||task.pauseRequested||goal.withdrawal||task.revision!==goal.revision||args.revision!==goal.revision)throw Error('Inactive owner or revision')
+      const rows=tree.data.tasks.filter(t=>t.todoChild===task.id&&!t.retriedBy)
+      if(args.action==="join"){
+        if(!Array.isArray(args.to)||!args.to.length||!args.to.every(x=>rows.some(t=>t.id===x))||task.resourceLease||task.resourcePools?.length||task.holdSlot||task.replan)throw Error('Invalid child wait or held resources')
+        const wait={revision:goal.revision,from:[...new Set(args.to)],condition:args.condition}
+        const result=outcome(rows,task,wait)
+        if(result!=='waiting')return {result}
+        if(rows.some(t=>t.boardWait?.from.includes(task.id)||t.blockers?.includes(task.id)&&!task.granted))throw Error('Circular wait')
+        task.granted=false
+        task.boardWait=wait
+        task.blockers=wait.from
+        task.park='message'
+        await save(tree)
+        tree.budget?.end(task.sessionId)
+        exec.concludeTurn?.()
+        wake(id)
+        return {parked:true}
+      }
+      if(job.context?.policy.readOnly||!/^[a-z0-9_.-]{1,48}$/i.test(args.key??'')||!args.message?.trim()||args.message.length>512||task.parentReadOnly||task.taskType!=='development')throw Error('Invalid collaboration request')
+      const prior=rows.find(t=>t.helpKey===args.key)
+      if(prior){
+        if(prior.prompt!==args.message)throw Error('Request key reused')
+        return {taskId:prior.id,duplicate:true}
+      }
+      if(rows.length>=7)throw Error('Helper limit')
+      const child=newTask(tree.data,goal,{title:args.message.slice(0,64),prompt:args.message,criteria:[args.message],taskType:'development'},'worker',capabilities(tree.cwd,tools(),{session:tree.session}))
+      Object.assign(child,{helpKey:args.key,todoChild:task.id,parallelId:'helper-'+child.id,delivery:'complete',priority:task.priority})
+      enroll(tree.data,child,child.parallelId)
+      if(settings.persistentTeam==='standard')requireStandard(goal,child)
+      record(goal,'member-added',child.id)
+      await save(tree)
+      wake(id)
+      return {taskId:child.id}
+    })
+    if (["post", "inbox", "wait-message"].includes(args.action))`])
 }
