@@ -22,4 +22,6 @@ export function todoEdition(dest,patch,stage){
       }`])
  patch('workspace-tasks',['One batch in submission order.', 'For Todo Full submit one owner with the full user input.'])
  patch('workspace-brief',['projectExports:goal.contract,conversation:',`responsibility:goal.todo?"Own the complete Human request. Decide engineering approach, integrate and verify. Preserve explicit conditions.":undefined,projectExports:goal.contract,conversation:`])
+ if(stage<39)return
+ include('todo-locks')
 }
