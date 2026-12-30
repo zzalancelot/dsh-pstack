@@ -13,13 +13,14 @@ import {join,resolve} from 'node:path'
 import {pathToFileURL} from 'node:url'
 import {createHash} from 'node:crypto'
 
+import {evidenceEdition} from './r467-edition.mjs'
 export function edition(repo,dest,flags=[]){
  const stages=flags.filter(k=>/^r(1[3-9]|2[015-9]|3[1-9]|4[0-5])$/.test(k))
  if(stages.length>1)throw Error('Select one R stage')
  const stage=Number(stages[0]?.slice(1))
  if(stage)flags=[...new Set([...flags,'integration','reconcile','waits'])]
  if(flags.includes('isolated-node')&&stage!==45)throw Error('Requires R45')
- if(flags.some(k=>!stages.includes(k)&&!['recovery','elastic','waits','fresh','withdraw','integration','reconcile','isolated-node'].includes(k)))throw Error('Unknown R option')
+ if(flags.some(k=>!stages.includes(k)&&!['recovery','elastic','waits','fresh','withdraw','integration','reconcile','isolated-node','evidence'].includes(k)))throw Error('Unknown R option')
  const withdrawal=flags.includes('reconcile')||flags.includes('withdraw')||flags.includes('integration')
  const build=exportBuild(repo,'R',dest)
  const changes={}
@@ -126,6 +127,14 @@ function recordDeliveries(data) {
  if(flags.includes('isolated-node'))patch('workspace-full',
    ['if((task.todoOwner||task.todoChild)&&/^(apply_patch|bash|shell|rename|delete|move|remove|exec|terminal)/i.test(name))',
     'if((task.todoOwner||task.todoChild)&&/^(apply_patch|bash|shell|rename|delete|move|remove|exec|terminal)/i.test(name)&&!(isCheck(exec)&&exec.arguments.command.endsWith(" node --test")))'])
+ if(flags.includes('evidence')){
+   if(stage!==45||!flags.includes('isolated-node'))throw Error('Requires isolated Todo host')
+   for(const n of ['r467-cases','r467-proof']){
+     copyFileSync(new URL(n+'.mjs',import.meta.url),join(dest,'lib',n+'.mjs'))
+     patch(n)
+   }
+   evidenceEdition(patch)
+ }
  return {...build,flags,changes}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)console.log(edition('.',resolve(process.argv[2]),process.argv.slice(3)))

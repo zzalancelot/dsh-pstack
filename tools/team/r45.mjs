@@ -61,7 +61,7 @@ export const previousTodo={revision:'1fb1b9f',fingerprint:'670a872f66bf81099c11b
 export const pins={
   "single": "2d4e715d4f38937bfabf29635b5a86fbeda440de8ae588185b2a5173b9a94c76",
   "old": "43f88fb77049167e8c6641e646291ac027cc45137decee2a89f8e166f84b6711",
-  "todo": "9d898fd14eb0d7e645ce7f55a06a987451fdb3106f336b1134412c131a443b24"
+  "todo": "25029968f456573ea66e18fd42c02a08046163f0b73dbe226823efa0608b1899"
 }
 export function* due(seconds,cursor=0){
  if(!Number.isInteger(cursor)||cursor<0||cursor>timeline.length||!Number.isFinite(seconds)||seconds<0||seconds>=600)throw Error('Clock or cursor')
@@ -84,7 +84,7 @@ export async function prepare(root,arm){
  for(const [name,body] of Object.entries(starter))writeFileSync(join(dir,'project',name),body)
  writeFileSync(join(dir,'audit.test.mjs'),oracle)
  const runtime=join(dir,'runtime')
- const build=edition('.',runtime,arm==='todo'?['r45','isolated-node']:['r37'])
+ const build=edition('.',runtime,arm==='todo'?['r45','isolated-node','evidence']:['r37'])
  const {normalizeConfig}=await import(pathToFileURL(join(runtime,'lib/settings.mjs')))
  const settings={...limits,teamGovernance:true,teamElastic:false,persistentTeam:arm==='single'?'off':'standard',defaultTaskMode:arm==='single'?'standard':'full'}
  const actual=normalizeConfig(settings)
