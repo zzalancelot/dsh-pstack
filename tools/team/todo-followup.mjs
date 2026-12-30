@@ -130,4 +130,60 @@ import { publish }`],
      item.files={grant:[...r?.grant??[]],waiting:r?.queue?.flatMap(w=>w.files??[])??[],unconfirmed:!!r?.unconfirmed}
    }
    if(JSON.stringify(prior.get(g.id))`])
+ include('todo-seal')
+ patch('worker-assignment',['import { projectFingerprint }',`import { sealCandidate } from './todo-seal.mjs'
+import { projectFingerprint }`],
+ ['task.baseline = { fingerprint, files, capturedAt: Date.now() };',`task.baseline = { fingerprint, files, capturedAt: Date.now() };
+      if(goal.todo)task.todoCandidate=sealCandidate(tree,goal,task)`])
+ patch('workspace-goals',['async function advanceGoals(tree,',`import { invalidate,sealMatches } from './todo-seal.mjs'
+async function advanceGoals(tree,`],
+ ['const verified = (tree.data.goals ?? []).filter((g) => g.teamId && g.status === "verified");',`invalidate(tree)
+  const verified = (tree.data.goals ?? []).filter((g) => !g.todo&&g.teamId && g.status === "verified");`],
+ ['if (goal.status === "verified" && goal.teamId) {',`if(goal.todo&&goal.status==="stale")continue
+    if (!goal.todo&&goal.status === "verified" && goal.teamId) {`],
+ ['goal.productVerdict = reports.some',`if(goal.todo){
+          if(!sealMatches(tree,goal,last.todoCandidate)){
+            stage(goal,"stale");delete goal.productVerdict;continue
+          }
+          goal.todoSeal=last.todoCandidate
+        }
+        goal.productVerdict = reports.some`],
+ ['if (roundLimit && (last.priorRounds',`if(last.revalidation){stage(goal,"stale");continue}
+      if (roundLimit && (last.priorRounds`])
+ patch('workspace-tasks',['import { publish }',`import { invalidate,watchSeals } from './todo-seal.mjs'
+import { publish }`],
+ ['if (recoveredQueue || migrated) await save(tree);',`if (invalidate(tree)||recoveredQueue||migrated) await save(tree);
+    startWatch(tree)`],
+ ['async function save(tree) {',`function startWatch(tree){
+    watchSeals(tree,shutdown.signal,()=>locked(tree.session.id,async()=>{
+      if(!shutdown.signal.aborted&&trees.get(tree.session.id)===tree&&invalidate(tree))await save(tree)
+    }).catch(()=>warn("Failed to refresh delivery evidence")))
+  }
+  async function save(tree) {`],
+ ['publish(canonical,data.todoBoard);','publish(canonical,data.todoBoard);startWatch(canonical);'])
+ patch('workspace-full',
+ ['parallel={tasks:[{id:"owner-"+tree.data.nextId,readOnly:',`const declared=parallel.tasks.length===1?parallel.tasks[0]:{}
+        parallel={tasks:[{id:"owner-"+tree.data.nextId,upstream:declared.upstream,outputFile:declared.outputFile,readOnly:`],
+ ['import { controlReceipt }',`import { invalidate,sealMatches } from './todo-seal.mjs'
+import { controlReceipt }`],
+ ['if(goal.teamId&&goal.parallel){\n      await replaceMissing', 'if(goal.teamId&&goal.parallel&&goal.status!=="stale"){\n      await replaceMissing'],
+ ['if(args.action==="withdraw"){',`if(args.action==="reverify"){
+        const prior=current(tree,goal).at(-1)
+        if(actor!=="user"||!goal.todo||goal.status!=="stale"||args.revision!==goal.revision||
+          goal.withdrawal||prior?.role!=="acceptance"||prior.status!=="completed"||
+          !sealMatches(tree,goal,goal.todoSeal,true)||tree.data.tasks.some(t=>t.pendingWrite)||
+          goal.approvals.some(a=>a.status==="pending"))throw Error("Require authorized current revision and restored owner artifacts")
+        const rounds=(prior.priorRounds??0)+(prior.stageUsage?.rounds??0)
+        const limit=settings.stageLimits?.acceptanceRounds??20
+        if(limit&&rounds>=limit)throw Error("Acceptance budget exhausted")
+        const next=newTask(tree.data,goal,{taskType:prior.taskType,title:prior.title,prompt:prior.prompt,criteria:prior.criteria},"acceptance",capabilities(tree.cwd,tools(),{session:tree.session}))
+        for(const key of ["readFiles","mandatorySuites","composition","acceptanceLevel","reportsOnly","inputs","regressions"])
+          if(prior[key]!=null)next[key]=structuredClone(prior[key])
+        next.revalidation=true;next.priorRounds=rounds;next.retryOf=prior.id;prior.retriedBy=next.id
+        stage(goal,"acceptance")
+        await save(tree);await advance(tree);await schedule(tree);wake(id)
+        return {taskId:next.id,revision:goal.revision}
+      }
+      if(args.action==="withdraw"){`],
+ ['const tree=await open(session.id)\n        const action=holdAction', 'const tree=await open(session.id)\n        if(invalidate(tree))await save(tree)\n        const action=holdAction'])
 }
