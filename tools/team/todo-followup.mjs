@@ -95,4 +95,39 @@ import { controlReceipt }`],
         const goals = trees.get(root.id)?.data.goals;`])
  patch('todo-board',['const goals=data.goals?.filter(g=>g.todo)',`const goals=[...(data.goals??[]).filter(g=>g.todo),...(data.todoHolds??[])]`],['const todo={id:g.id,','const todo={id:g.id,heldSubject:g.subject,resumedGoal:g.goal,'])
  patch('r-ledger',['inputs.filter(x=>!x.links.length)','inputs.filter(x=>!x.links.length&&!x.deferred)'])
+ include('todo-signal')
+ patch('workspace-tasks',
+ ['import { publish }',`import { statusSignal,commitSignal } from './todo-signal.mjs'
+import { publish }`],
+ ['if (task && !task.reportError && progress',`if(task?.goalId&&trees.get(job.coordinatorSessionId)?.data.goals?.some(g=>g.id===task.goalId&&g.todo)){
+        const value=statusSignal(event.data.message)
+        const seq=event.seq??session.snapshotEvents?.().length
+        if(value&&Number.isSafeInteger(seq)&&session.isOwnSeq?.(seq)!==false){
+          const bound={id:task.id,revision:task.revision,generation:task.generation,session:session.id,seq}
+          void locked(job.coordinatorSessionId,async()=>{
+            const tree=trees.get(job.coordinatorSessionId)
+            if(!tree||shutdown.signal.aborted||tree.cwd!==cwdOf(session)||!tree.data.tasks.includes(task)||!RUNNING.has(task.status)||!currentMember(tree.data,task))return
+            if(commitSignal(tree.data,task,bound,value))await save(tree)
+          }).catch(()=>warn("Could not persist public task progress"))
+        }
+        return
+      }
+      if (task && !task.reportError && progress`],
+ ['await lease.finish(t.pendingWrite?',`if(!t.fileSet&&ok&&!t.pendingWrite)lease.onDrop?.(()=> {
+          if(shutdown.signal.aborted)return
+          void locked(owner.coordinator,async()=>{
+            if(shutdown.signal.aborted||t.fileLease?.token!==lease.token||t.pendingWrite||t.revision!==owner.revision||(t.generation??0)!==owner.generation)return
+            delete t.fileLease
+            await save(tree)
+          }).catch(()=>warn("Lease publication failed"))
+        })
+        await lease.finish(t.pendingWrite?`])
+ patch('todo-locks',['l.token=token','l.token=token;delete l.onDrop'],['paths:[...l.paths],finish:', 'paths:[...l.paths],onDrop:fn=>{if(l.token===token)l.onDrop=fn},finish:'],['clearTimeout(l.timer)','clearTimeout(l.timer);const notify=l.onDrop;delete l.onDrop;if(notify)queueMicrotask(notify)'])
+ patch('todo-board',['// Durable',`import { visibleSignal } from './todo-signal.mjs'
+// Durable`],['agent:t.sessionId,phase:', 'agent:t.sessionId,progress:visibleSignal(t),phase:'],
+ ['if(JSON.stringify(prior.get(g.id))',`for(const item of todo.tasks){
+     const r=b.resources.find(v=>v.task===item.id)
+     item.files={grant:[...r?.grant??[]],waiting:r?.queue?.flatMap(w=>w.files??[])??[],unconfirmed:!!r?.unconfirmed}
+   }
+   if(JSON.stringify(prior.get(g.id))`])
 }
