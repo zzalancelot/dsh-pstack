@@ -114,6 +114,17 @@ export function full(file,root){
      emit(s,state,{task:t.id,p:t.owner,reason})
    })
  }
- return {read,control,bind,claim,report,check:(h,v)=>valid(read(),h,v),
+ function submit(h,v,evidence){
+   return tx(s=>{
+     const t=valid(s,h,v)
+     assert.ok(evidence?.passed&&evidence.files?.length&&evidence.files.every(({file,digest})=>
+       s.events.some(e=>e.type==='confirmed'&&e.task===t.id&&e.generation===t.generation&&e.files.includes(file)&&e.after[e.files.indexOf(file)]===digest)),'unverified')
+     t.state='submitted';t.evidence=evidence
+     emit(s,'submitted',{task:t.id,p:t.owner,revision:t.revision,evidence})
+   })
+ }
+ return {read,control,bind,claim,report,submit,check:(h,v)=>{
+   const s=read();assert.equal(s.epoch,epoch,'fenced');return valid(s,h,v)
+ },
    record:(type,data)=>tx(s=>emit(s,type,data)),close:()=>db.close()}
 }
