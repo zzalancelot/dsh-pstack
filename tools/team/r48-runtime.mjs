@@ -69,6 +69,10 @@ export function runtime(root,api,max=200){
    }
    return Object.assign(j,{fail,model,deliver,signal})
  }
- return {active,resources,io,open,stop,
+ const unsubscribe=api.subscribe(api.read().events.length,e=>{
+   if(e.type==='priority')resources.adjust(e.task,e.priority)
+   if(['pause','cancel','revise','append'].includes(e.type))active.get(e.task)?.abort.abort()
+ })
+ return {active,resources,io,open,stop,unsubscribe,
    stats:()=>({used,reserved,stopped,peak:resources.peak,residual:resources.residual,active:active.size})}
 }

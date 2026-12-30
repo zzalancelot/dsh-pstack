@@ -2,6 +2,7 @@ import {DatabaseSync} from 'node:sqlite'
 import {randomUUID,createHash} from 'node:crypto'
 import {statSync,realpathSync,chmodSync} from 'node:fs'
 import assert from 'node:assert/strict'
+import {version} from './r48-files.mjs'
 export const hash=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex')
 export function physical(path){
  const {dev,ino}=statSync(path)
@@ -15,6 +16,19 @@ export function full(file,root){
  db.exec('CREATE TABLE IF NOT EXISTS state(id INTEGER PRIMARY KEY,body TEXT)')
  const read=()=>JSON.parse(db.prepare('SELECT body FROM state WHERE id=1').get()?.body??'null')
  const emit=(s,type,data={})=>s.events.push({...data,seq:s.events.length+1,at:Date.now(),type})
+ const listeners=new Set()
+ function subscribe(cursor,callback){
+   assert.ok(Number.isSafeInteger(cursor)&&cursor>=0&&cursor<=read().events.length)
+   const listener=events=>{
+     for(const e of events)if(e.seq>cursor){
+       cursor=e.seq
+       callback(structuredClone(e))
+     }
+   }
+   listeners.add(listener)
+   try{listener(read().events)}catch(e){listeners.delete(listener);throw e}
+   return ()=>listeners.delete(listener)
+ }
  function tx(fn,boot=false){
    db.exec('BEGIN IMMEDIATE')
    try{
@@ -25,10 +39,57 @@ export function full(file,root){
      const value=fn(s)
      db.prepare('INSERT OR REPLACE INTO state VALUES(1,?)').run(JSON.stringify(s))
      db.exec('COMMIT')
+     for(const fn of listeners)try{fn(s.events)}catch{listeners.delete(fn)}
      return structuredClone(value)
    }catch(e){db.exec('ROLLBACK');throw e}
  }
- tx(s=>{s.epoch=epoch;s.sessions={};emit(s,'boot')},true)
+ tx(s=>{
+   s.epoch=epoch;s.sessions={}
+   emit(s,'boot')
+   for(const t of s.todos)if(t.state==='running'){
+     t.state='blocked';t.reason='interrupted: reconcile before resume';t.generation++
+     emit(s,'blocked',{task:t.id,reason:t.reason})
+   }
+ },true)
+ function refresh(){
+   tx(s=>{
+     for(const t of s.todos)if(['submitted','accepted'].includes(t.state)){
+       let fresh=false
+       try{fresh=t.evidence.files.every(f=>version(root,f.file)===f.digest)}catch{}
+       if(!fresh||t.deps.some(d=>!['submitted','accepted'].includes(s.todos[d-1].state))){
+         t.state='stale';t.reason='version changed'
+         emit(s,'stale',{task:t.id,reason:t.reason})
+       }
+     }
+   })
+ }
+ function snapshot(){
+   refresh()
+   const {events,todos}=read()
+   const slots=new Map(),queue=new Map(),locks=new Map(),waits=new Map(),progress=new Map()
+   const unknown=new Set(),preemptions=[]
+   for(const e of events){
+     if(e.type==='boot'){
+       for(const l of locks.values())for(const f of l.files)unknown.add(f)
+       locks.clear();slots.clear();queue.clear();waits.clear()
+     }
+     if(e.type==='queue')queue.set(e.id,e)
+     if(e.type==='start'){slots.set(e.id,e);queue.delete(e.id)}
+     if(e.type==='end')slots.delete(e.id)
+     if(e.type==='drop')queue.delete(e.id)
+     if(e.type==='preempt')preemptions.push(e)
+     if(e.type==='file-wait')waits.set(e.op,e)
+     if(['file-wake','file-drop'].includes(e.type))waits.delete(e.op)
+     if(e.type==='dispatch')locks.set(e.op,e)
+     if(['confirmed','unknown'].includes(e.type))locks.delete(e.op)
+     if(e.type==='unknown')for(const f of e.files)unknown.add(f)
+     if(['read','confirmed','settle','submitted','blocked','stale'].includes(e.type))progress.set(e.task,e)
+   }
+   return {cursor:events.length,todos:todos.map(t=>({...t,progress:progress.get(t.id),
+     dependencies:t.deps.filter(id=>!['submitted','accepted'].includes(todos[id-1].state))})),
+     slots:[...slots.values()],queue:[...queue.values()],locks:[...locks.values()],
+     waits:[...waits.values()],quarantine:[...unknown],preemptions}
+ }
  const handles=new WeakMap()
  function bind(p,event,path){
    assert.match(p,/^[1-9]\d*P$/)
@@ -57,6 +118,7 @@ export function full(file,root){
    return result
  }
  function control(x){
+   refresh()
    assert.ok(typeof x.op==='string'&&x.op.length)
    return tx(s=>once(s,['human',x.op],x,()=>{
      const {action,text,priority=0,deps=[]}=x
@@ -87,6 +149,7 @@ export function full(file,root){
    }))
  }
  function claim(h,id,revision,op){
+   refresh()
    return tx(s=>{
      const a=who(s,h)
      assert.ok(op)
@@ -123,7 +186,7 @@ export function full(file,root){
      emit(s,'submitted',{task:t.id,p:t.owner,revision:t.revision,evidence})
    })
  }
- return {read,control,bind,claim,report,submit,check:(h,v)=>{
+ return {read,snapshot,subscribe,control,bind,claim,report,submit,check:(h,v)=>{
    const s=read();assert.equal(s.epoch,epoch,'fenced');return valid(s,h,v)
  },
    record:(type,data)=>tx(s=>emit(s,type,data)),close:()=>db.close()}
