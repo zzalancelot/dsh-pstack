@@ -112,12 +112,41 @@ export function authorize(file){
  assert.ok(['dsh-deeptime','supervisor'].includes(spec.credentialSource))
  const q=spec.quote
  assert.ok(q.currency==='USD'&&q.armTokens<=4000000&&q.totalTokens<=12000000&&q.armMoney<=2000000&&q.totalMoney<=6000000,'Outside the agreed USD or token ceiling')
+ checkEvidence(spec)
+ assert.ok(hex(spec.review))
+ assert.equal(spec.review,digest(readFileSync(spec.reviewPath,'utf8')))
+}
+
+// Explicit local operator invocation only. Never fall back from a signed run.
+export function personalOnce(file){
+ verifyPins()
+ for(const registry of ['/etc/pstack-r458.json',userInfo().homedir+'/.pstack-r458']){
+   try{lstatSync(registry);throw Error('Use the registered signed channel')}catch(e){if(e.code!=='ENOENT')throw e}
+ }
+ const s=lstatSync(file)
+ assert.ok(s.isFile()&&s.uid===process.getuid()&&s.nlink===1&&!(s.mode&0o077)&&realpathSync(file)===file)
+ const plan=JSON.parse(readFileSync(file))
+ const {nativeRoot,nativeDigest:proof,preflight,preflightDigest:fast,faults,faultReport,cli,app,issued}=plan
+ const scope={mode:'local-once',series:sourceId(),pins,model,arms:['single','old','todo'],seconds:600,upgrade:'isolated-task-only',armTokens:4000000,totalTokens:12000000,armMoney:2000000,totalMoney:6000000}
+ assert.deepEqual(plan.scope,scope)
+ assert.ok(Number.isSafeInteger(issued)&&issued<=Date.now()&&issued>Date.now()-600000)
+ privateDir(nativeRoot)
+ assert.ok(/^\/private\/tmp\/r458-[a-zA-Z0-9]+$/.test(nativeRoot))
+ const expires=issued+3600000
+ // Conservative accounting estimate only. No assertion about provider billing.
+ const quote={...scope,input:476600,output:476600,currency:'USD',context:128000,completion:4096,expires,estimate:true}
+ const spec={nativeRoot,nativeDigest:proof,preflight,preflightDigest:fast,faults,faultReport,cli,app,profile,quote,expires,
+   endpoint:'https://tokenapi.deeptimetoken.com/v1/chat/completions',credentialSource:'dsh-deeptime',nonce:digest(['local-once',proof])}
+ checkEvidence(spec)
+ consume(nativeRoot,spec)
+ return spec
+}
+function checkEvidence(spec){
  assert.equal(spec.nativeDigest,nativeDigest(spec.nativeRoot))
  assert.deepEqual(spec.profile,profile)
  assert.equal(spec.preflightDigest,preflightDigest(spec.preflight))
  assert.equal(spec.faultReport,faultsDigest(spec.faults))
- assert.ok(hex(spec.review)&&hex(spec.cli)&&hex(spec.app))
- assert.equal(spec.review,digest(readFileSync(spec.reviewPath,'utf8')))
+ assert.ok(hex(spec.cli)&&hex(spec.app))
  assert.equal(spec.app,createHash('sha256').update(readFileSync('/Applications/DeepSeek Harness.app/Contents/Resources/app.asar')).digest('hex'))
  assert.equal(spec.cli,digest(readFileSync('/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh','utf8')))
  consume(trust.ledger,spec)

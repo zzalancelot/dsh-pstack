@@ -35,12 +35,14 @@ export function wallet(q){
  }}
 }
 export function completion(body){
- const chunks=body.startsWith('data:')?body.trim().split(/\r?\n/).filter(Boolean).map(line=>{
+ const lines=body.trim().split(/\r?\n/).filter(line=>line.trim()&&!line.startsWith(':'))
+ const stream=lines[0]?.startsWith('data:')
+ const chunks=stream?lines.map(line=>{
    assert.ok(line.startsWith('data:'))
    const value=line.slice(5).trim()
    return value==='[DONE]'?null:JSON.parse(value)
  }):[JSON.parse(body)]
- if(body.startsWith('data:'))assert.equal(chunks.pop(),null)
+ if(stream)assert.equal(chunks.pop(),null)
  const meters=chunks.filter(c=>c.usage)
  assert.equal(meters.length,1,'missing/duplicate usage')
  return meters[0].usage

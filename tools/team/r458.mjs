@@ -12,7 +12,7 @@ import {sourceId,validateUpgrade} from './r45-safety.mjs'
 import {digest} from './r-business.mjs'
 import {writes} from './r458-writes.mjs'
 import {profile as nativeProfile,stream} from './r458-native.mjs'
-import {authorize} from './r458-grant.mjs'
+import {authorize,personalOnce} from './r458-grant.mjs'
 import {readFileSync,lstatSync,realpathSync} from 'node:fs'
 import {userInfo} from 'node:os'
 import {preflightDigest,nativeDigest} from './r458-grant.mjs'
@@ -76,8 +76,8 @@ export function routeStatus(){
  try{result.credentialAvailable=resolve(false)}catch{}
  return result
 }
-function liveSession(file){
- const spec=authorize(file)
+function liveSession(file,personal){
+ const spec=personal?personalOnce(file):authorize(file)
  const key=spec.credentialSource==='dsh-deeptime'?resolve(true):process.env.PSTACK_R458_TOKEN
  if(!key||spec.endpoint!==endpoint)throw Error('No bound credential')
  const request=(body,signal)=>fetch(endpoint,{method:'POST',signal,redirect:'error',headers:{authorization:'Bearer '+key,'content-type':'application/json'},body:JSON.stringify(body)})
@@ -180,7 +180,7 @@ async function brokerFor(spec,meter,state,fault,fail,signal,remaining,journal,gu
        guard()
        state.outbound++
        const response=await spec.request(body,deadline)
-       assert.ok(response.ok,'provider failure')
+       assert.ok(response.ok,'provider HTTP '+response.status)
        text=await response.text()
      }else{
        if(['timeout','pending','unknown','late','concurrent'].includes(fault))await wait(60000,null,{signal:deadline})
@@ -338,10 +338,10 @@ async function observe(row,spec,meter,fault,scale){
  save(join(dir,'evidence/audit458.json'),state.quality)
  return state
 }
-export async function run({grant,fault,native=false,scale=native?10:5}={}){
+export async function run({grant,personal=false,fault,native=false,scale=native?10:5}={}){
  process.umask(0o077)
  if(grant)assert.ok(!native&&!fault,'incompatible flags')
- const spec=grant?liveSession(grant):native?{native:true,profile:nativeProfile,quote:{...fake,context:128000,completion:4096,armTokens:4000000,totalTokens:12000000,armMoney:8000000,totalMoney:24000000}}:{quote:fake,profile:{base:'',patch:'@BROKER@\\n@OBSERVER@\\n    @SETTINGS@',package:{}}}
+ const spec=grant?liveSession(grant,personal):native?{native:true,profile:nativeProfile,quote:{...fake,context:128000,completion:4096,armTokens:4000000,totalTokens:12000000,armMoney:8000000,totalMoney:24000000}}:{quote:fake,profile:{base:'',patch:'@BROKER@\\n@OBSERVER@\\n    @SETTINGS@',package:{}}}
  if(grant){assert.ok(!native);assert.ok(spec.endpoint&&!fault&&spec.request);scale=1000}
  assert.ok(Number.isSafeInteger(scale)&&scale>=2&&scale<=1000)
  const root=fs.mkdtempSync('/private/tmp/r458-')
@@ -374,8 +374,8 @@ if(process.argv[1]===fileURLToPath(import.meta.url)){
    process.exit()
  }
  const native=args.length===1&&args[0]==='--native-local'
- assert.ok(native||!args.length||args.length===2&&args[0]==='--authorized-once'&&args[1])
- const results=await run({grant:args[1],native})
+ assert.ok(native||!args.length||args.length===2&&['--authorized-once','--personal-once'].includes(args[0])&&args[1])
+ const results=await run({grant:args[1],personal:args[0]==='--personal-once',native})
  for(const r of results)console.log(r.identity[2],r.stopReason??r.elapsed,r.outbound,r.quality)
  if(results.length!==3||results.some(r=>r.aborted||!r.quality.executed))process.exitCode=1
  else if(native){
