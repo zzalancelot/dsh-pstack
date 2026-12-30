@@ -7,7 +7,7 @@ import {applyGuidance} from './r458-guidance.mjs'
 import {boundary} from './r458-boundary.mjs'
 
 export const scope=Object.freeze({...historical,workers:4,slots:2,writers:2,checks:1,
- endpoint:'https://tokenapi.deeptimetoken.com/v1/chat/completions',scenario:'shared48.7-v1'})
+ endpoint:'https://tokenapi.deeptimetoken.com/v1/chat/completions',scenario:'shared48.8-v1'})
 
 // No route fallback. Only an explicitly supplied transport can answer.
 export function guard(root,project,rt,send,offline){
@@ -67,8 +67,9 @@ export function guard(root,project,rt,send,offline){
      if(!offline)state.outbound++
      state.sends++
      call.sent=elapsed()
+     const response=send(safe,signal,p,row.requests.length)
      flush()
-     const chunk=await send(safe,signal,p,row.requests.length)
+     const chunk=await response
      stage='usage'
      assert.ok(chunk.trimStart().startsWith('data:'))
      const usage=completion(chunk)

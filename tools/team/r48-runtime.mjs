@@ -92,11 +92,13 @@ export function runtime(root,api,max=200,dynamic=false){
      assert.ok(![...io.tickets.values()].some(r=>r.data.task===t.id),'pending write')
      const verify=()=>resources.use('check',t,async()=>{
        const stamps=()=>scope.map(file=>({file,digest:version(root,file)}))
+       const offset=api.read().events.length
        const before=stamps()
        assert.ok(before.length&&before.every(x=>x.digest&&!io.quarantine.has(x.file)))
        const contents=Object.fromEntries(scope.map(f=>[f,readFileSync(join(root,f),'utf8')]))
        assert.equal(await checker(contents),true,'check failed')
        assert.deepEqual(stamps(),before)
+       assert.ok(!api.read().events.slice(offset).some(e=>['dispatch','confirmed','unknown'].includes(e.type)&&e.files.some(f=>scope.includes(f))),'write during check')
        assert.ok(outputs.every(f=>scope.includes(f)))
        return {passed:true,files:before.filter(v=>outputs.includes(v.file)),inputs:before}
      },signal)

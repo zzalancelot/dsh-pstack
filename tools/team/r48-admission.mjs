@@ -115,14 +115,19 @@ export function audit(root){
    coverage:summary.coverage,business:summary.business,states:state.todos.map(t=>t.state)}
 }
 export async function preflight(){
- const root=fs.mkdtempSync('/private/tmp/r487-check-')
+ const root=fs.mkdtempSync('/private/tmp/r488-check-')
  console.log(root)
  const version=build()
  const {responder}=await import('./r48-fixture.mjs')
  await exercise(root,responder(),true)
  const report=audit(root)
+ eligible(report)
  fs.writeFileSync(join(root,'proof.json'),JSON.stringify({issued:Date.now(),version,report}),{flag:'wx',mode:0o600})
  console.log(report)
+}
+export function eligible(report){
+ assert.ok(report.auditConsistent&&report.offline===true&&report.outbound===0&&!report.stopped&&
+   report.businessSuccess&&report.unresolved===0&&report.states.length===4&&report.states.every(x=>x==='submitted'))
 }
 export function validatePlan(plan,version,now){
  assert.deepEqual(plan.version,version)
@@ -133,8 +138,8 @@ export function validatePlan(plan,version,now){
 export function consume(){
  const [,,action,proof,commit]=process.argv
  assert.equal(fs.realpathSync(process.argv[1]),new URL('./r48-release.mjs',import.meta.url).pathname)
- assert.equal(action,'--approved-r487')
- assert.match(proof,/^\/private\/tmp\/r487-check-[A-Za-z0-9]{6}$/)
+ assert.equal(action,'--approved-r488')
+ assert.match(proof,/^\/private\/tmp\/r488-check-[A-Za-z0-9]{6}$/)
  const dir=fs.lstatSync(proof)
  assert.ok(dir.isDirectory()&&dir.uid===process.getuid()&&!(dir.mode&0o077))
  const plan=JSON.parse(fs.readFileSync(join(proof,'proof.json')))
@@ -142,9 +147,10 @@ export function consume(){
  validatePlan(plan,current,Date.now())
  assert.equal(commit,current.commit)
  assert.deepEqual(plan.report,audit(proof))
- const root=fs.mkdtempSync('/private/tmp/r487-run-')
+ eligible(plan.report)
+ const root=fs.mkdtempSync('/private/tmp/r488-run-')
  const record=JSON.stringify({root,current,issued:Date.now(),proof,digest:hash(plan)})
- fs.writeFileSync('/private/tmp/r487-462f22dc-aeb9-4a2a-b587-33697630a61b.used',record,{flag:'wx',mode:0o600})
+ fs.writeFileSync('/private/tmp/r488-bf446053-b573-4805-9af1-a51ee27cf27f.used',record,{flag:'wx',mode:0o600})
  fs.writeFileSync(join(root,'plan.json'),record,{flag:'wx',mode:0o600})
  console.log(root)
  return root
