@@ -4,9 +4,21 @@ import fs from 'node:fs'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {guard,scope} from './r48-guard.mjs'
+import {action} from './r48-scope.mjs'
 import {validatePlan} from './r48-admission.mjs'
 import {standIn} from './r47-standin.mjs'
 
+test('R48.9 binds a single four-worker budget and requires an in-process admission',()=>{
+ assert.equal(action,'--approved-r489-1017')
+ assert.equal(scope.model,'deeptime/deepseek-v4.1-flash-1017')
+ assert.equal(scope.endpoint,'https://tokenapi.deeptimetoken.com/v1/chat/completions')
+ assert.deepEqual([scope.workers,scope.slots,scope.writers,scope.checks],[4,2,2,1])
+ assert.deepEqual([scope.seconds,scope.armTokens,scope.totalTokens],[600,4000000,4000000])
+ assert.deepEqual([scope.currency,scope.estimate,scope.armMoney,scope.totalMoney],['USD',true,2000000,2000000])
+ assert.throws(()=>guard('unapproved','project',{},assert.fail,false),/no unused R48.9 admission/)
+ assert.throws(()=>guard(undefined,'project',{},assert.fail,false),/no unused R48.9 admission/)
+ assert.throws(()=>guard('unapproved','project',{},assert.fail),{code:'ERR_ASSERTION'})
+})
 function fixture(t,fn){
  const root=fs.mkdtempSync(join(tmpdir(),'r487-guard-'))
  let stopped=false

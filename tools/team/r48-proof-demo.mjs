@@ -18,6 +18,8 @@ for(const [name,mutate] of Object.entries({
  omitted:p=>delete p.report.reason,
  tampered:p=>p.report.total.tokens++,
  stopped:p=>{p.report.stopped=true;p.report.reason='unsafe tool'},
+ offlineOnly:p=>p.version.scope.scenario='shared48.9-offline',
+ wrongBuild:p=>p.version.commit='0'.repeat(40),
  legacy:p=>p.version.scope.scenario='shared48.8-v1',
  expired:p=>p.issued=Date.now()-600001
 })){
@@ -29,6 +31,11 @@ for(const [name,mutate] of Object.entries({
  }finally{fs.writeFileSync(path,bytes)}
  positive()
  console.log(name,'rejected, original verified')
+}
+for(const prefix of ['r488-check-','r489-check-']){
+ const former=root.replace('r489-1017-check-',prefix)
+ assert.throws(()=>verifyAdmission(former,commit),{code:'ERR_ASSERTION'})
+ console.log(prefix,'namespace rejected')
 }
 assert.throws(()=>verifyAdmission(root,'0'.repeat(40)),{code:'ERR_ASSERTION'})
 positive()

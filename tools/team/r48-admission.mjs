@@ -6,9 +6,8 @@ import assert from 'node:assert/strict'
 import {DatabaseSync} from 'node:sqlite'
 import {physical,hash} from './r48-full.mjs'
 import {version} from './r48-files.mjs'
-import {scope} from './r48-guard.mjs'
+import {scope,action as approvedAction} from './r48-scope.mjs'
 import {account} from './r48-account.mjs'
-import {exercise} from './r48-exercise.mjs'
 
 function build(){
  const git=(...args)=>execFileSync('git',args,{encoding:'utf8'}).trim()
@@ -122,9 +121,10 @@ export function audit(root){
    coverage:summary.coverage,business:summary.business,states:state.todos.map(t=>t.state)}
 }
 export async function preflight(){
- const root=fs.mkdtempSync('/private/tmp/r489-check-')
+ const root=fs.mkdtempSync('/private/tmp/r489-1017-check-')
  console.log(root)
  const version=build()
+ const {exercise}=await import('./r48-exercise.mjs')
  const {responder}=await import('./r48-fixture.mjs')
  await exercise(root,responder(),true)
  const report=audit(root)
@@ -142,10 +142,10 @@ export function validatePlan(plan,version,now){
  assert.deepEqual(plan.version,version)
  assert.ok(Number.isSafeInteger(plan.issued)&&plan.issued<=now&&plan.issued>now-600000&&plan.report.offline===true&&plan.report.outbound===0)
 }
-const marker='/private/tmp/r488-bf446053-b573-4805-9af1-a51ee27cf27f.used'
+const marker='/private/tmp/r489-1017-09734b50-140d-4e33-9c9e-8bfec6a3f558.used'
 // Read-only. Never accept a caller-supplied build, audit or clock.
 export function verifyAdmission(proof,commit){
- assert.match(proof,/^\/private\/tmp\/r489-check-[A-Za-z0-9]{6}$/)
+ assert.match(proof,/^\/private\/tmp\/r489-1017-check-[A-Za-z0-9]{6}$/)
  const dir=fs.lstatSync(proof)
  assert.ok(dir.isDirectory()&&dir.uid===process.getuid()&&!(dir.mode&0o077))
  const path=join(proof,'proof.json'),stat=fs.lstatSync(path)
@@ -156,6 +156,7 @@ export function verifyAdmission(proof,commit){
  assert.equal(commit,current.commit)
  assert.deepEqual(plan.report,audit(proof))
  eligible(plan.report)
+ assert.equal(fs.lstatSync(marker,{throwIfNoEntry:false}),undefined,'already consumed')
  return {current,plan}
 }
 // Identity and the exclusive write belong only to the release path.
@@ -163,14 +164,21 @@ export function consume(){
  assert.equal(process.argv.length,5)
  const [,,action,proof,commit]=process.argv
  assert.equal(fs.realpathSync(process.argv[1]),new URL('./r48-release.mjs',import.meta.url).pathname)
- assert.equal(action,'--approved-r488')
- assert.equal(scope.scenario,'shared48.8-v1','offline scenario cannot authorize release')
- assert.equal(fs.lstatSync(marker,{throwIfNoEntry:false}),undefined,'already consumed')
+ assert.equal(action,approvedAction)
  const {current,plan}=verifyAdmission(proof,commit)
- const root=fs.mkdtempSync('/private/tmp/r488-run-')
+ const root=fs.mkdtempSync('/private/tmp/r489-1017-run-')
  const record=JSON.stringify({root,current,issued:Date.now(),proof,digest:hash(plan)})
  fs.writeFileSync(marker,record,{flag:'wx',mode:0o600})
  fs.writeFileSync(join(root,'plan.json'),record,{flag:'wx',mode:0o600})
  console.log(root)
+ authorizedRoot=root
  return root
+}
+
+// A proof or a previous run directory alone cannot start a paid gateway.
+// Only this process can claim the fresh root, once, after exclusive creation.
+let authorizedRoot
+export function claimRun(root){
+ assert.ok(authorizedRoot&&root===authorizedRoot,'no unused R48.9 admission')
+ authorizedRoot=undefined
 }

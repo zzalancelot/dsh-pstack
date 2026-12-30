@@ -1,5 +1,6 @@
 // Operator-only. Never invoked by build, audit or preflight.
-if(process.argv.length!==5||process.argv[2]!=='--approved-r488')throw Error('explicit separate approval required')
+import {action} from './r48-scope.mjs'
+if(process.argv.length!==5||process.argv[2]!==action)throw Error('explicit separate approval required')
 try{
  const {launchApproved48}=await import('./r458.mjs')
  await launchApproved48()

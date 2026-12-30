@@ -1,17 +1,18 @@
 import {writeFileSync,renameSync} from 'node:fs'
 import {join} from 'node:path'
 import assert from 'node:assert/strict'
-import {scope as historical} from './r47-gateway.mjs'
+import {scope} from './r48-scope.mjs'
+import {claimRun} from './r48-admission.mjs'
 import {wallet,completion} from './r458-meter.mjs'
 import {applyGuidance} from './r458-guidance.mjs'
 import {boundary} from './r458-boundary.mjs'
 
-export const scope=Object.freeze({...historical,workers:4,slots:2,writers:2,checks:1,
- endpoint:'https://tokenapi.deeptimetoken.com/v1/chat/completions',scenario:'shared48.9-offline'})
+export {scope}
 
 // No route fallback. Only an explicitly supplied transport can answer.
 export function guard(root,project,rt,send,offline){
- assert.equal(offline,true,'R48.9 offline only')
+ assert.equal(typeof offline,'boolean')
+ if(!offline)claimRun(root)
  const start=process.hrtime.bigint(),end=start+BigInt(scope.seconds)*1000000000n
  const elapsed=()=>Number(process.hrtime.bigint()-start)/1e6
  const quote={...scope,expires:Date.now()+600000}
