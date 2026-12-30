@@ -91,7 +91,7 @@ export function runtime(root,api,max=200){
  const unsubscribe=api.subscribe(api.read().events.length,e=>{
    if(e.type==='reconciled')io.inspected(e.file)
    if(e.type==='priority')resources.adjust(e.task,e.priority)
-   if(['pause','cancel','revise','append'].includes(e.type)){
+   if(['pause','cancel','revise','append','dependency-changed'].includes(e.type)){
      const j=active.get(e.task)
      j?.abort.abort()
      if(j)queueMicrotask(()=>j.retire())

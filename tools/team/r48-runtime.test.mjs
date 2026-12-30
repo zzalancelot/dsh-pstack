@@ -145,6 +145,52 @@ test('unchanged pending and lost versions invalidate submitted and accepted evid
  assert.equal(db.read().todos[0].state,'stale')
  assert.throws(()=>db.control({action:'confirm',id:1,revision:1,op:'late'}))
 })
+test('replacement with identical content fences A -> B -> C and preserves D',async t=>{
+ const {api,rt,open,root}=setup(t)
+ let op=0
+ async function publish(j,body){
+   const f=j.scope[0],id='p'+(++op)
+   rt.io.observe(j.t,j.t.session,f,version(root,f))
+   await rt.io.begin(j.t,j.t.session,id,[f],[f],j.check,j.signal)
+   fs.writeFileSync(join(root,f),body)
+   rt.io.finish(id,true)
+   await j.deliver(v=>v[f]===body)
+ }
+ const a=open(1)
+ await publish(a,'unchanged')
+ const b=open(2,[1])
+ await publish(b,'old')
+ const c=open(3,[2]),d=open(4)
+ const old=api.read().todos[0].submission
+ api.control({action:'revise',id:1,revision:1,text:'v2',op:'v2'})
+ await publish(rt.open(a.h,api.claim(a.h,1,2,'v2'),a.scope),'unchanged')
+ assert.notEqual(api.read().todos[0].submission,old)
+ assert.equal(api.read().todos[1].state,'stale')
+ await assert.rejects(publish(c,'bad'),/inactive|stale/)
+ assert.equal(fs.existsSync(join(root,c.scope[0])),false)
+ assert.equal(api.read().events.filter(e=>e.task===3&&e.type==='submitted').length,0)
+ await publish(d,'ok')
+ for(const j of [b,c]){
+   api.control({action:'resume',id:j.t.id,revision:1,op:'resume'+j.t.id})
+   await publish(rt.open(j.h,api.claim(j.h,j.t.id,1,'fresh'),j.scope),'new')
+ }
+ assert.deepEqual(api.read().todos.map(x=>x.state),Array(4).fill('submitted'))
+})
+test('old B cannot submit after A changes during B check',async t=>{
+ const {api,rt,open,root}=setup(t)
+ for(const i of [1,2]){
+   const j=open(i,i===2?[1]:[]),f=j.scope[0]
+   await rt.io.begin(j.t,j.t.session,'w'+i,[f],[f],j.check,j.signal)
+   fs.writeFileSync(join(root,f),'body')
+   rt.io.finish('w'+i,true)
+   if(i===1)await j.deliver(()=>true)
+   else await assert.rejects(j.deliver(()=>{
+     api.control({action:'revise',id:1,revision:1,text:'v2',op:'revise'})
+     return true
+   }))
+ }
+ assert.equal(api.read().events.filter(e=>e.task===2&&e.type==='submitted').length,0)
+})
 for(const reason of ['meter','budget','external'])test('no new requests after '+reason,async t=>{
  const {rt,open}=setup(t,1)
  const p=open(1),q=open(2)

@@ -63,11 +63,25 @@ export function full(file,root){
    return s.unknown.includes(file)||s.pending.some(e=>e.files.includes(file))
  }
  function refresh(){tx(()=>{})}
+ function bindings(s,t){
+   return t.deps.map(id=>{
+     const d=s.todos[id-1]
+     return {id,revision:d.revision,submission:d.submission,proof:hash(d.evidence??null)}
+   })
+ }
+ function current(s,t){
+   return t.deps.every(id=>['submitted','accepted'].includes(s.todos[id-1].state))&&hash(t.frozen??[])===hash(bindings(s,t))
+ }
  function invalidate(s){
-     for(const t of s.todos)if(['submitted','accepted'].includes(t.state)){
+     // Dependencies only point backwards, so a forward pass also fences descendants.
+     for(const t of s.todos)if(['running','claimed'].includes(t.state)&&!current(s,t)){
+       if(t.state==='running')t.draining={revision:t.revision,generation:t.generation,session:t.session}
+       t.state='blocked';t.reason='dependency changed';t.generation++
+       emit(s,'dependency-changed',{task:t.id,revision:t.revision})
+     }else if(['submitted','accepted'].includes(t.state)){
        let fresh=false
        try{fresh=(t.evidence.inputs??t.evidence.files).every(f=>!unsafe(s,f.file)&&version(root,f.file)===f.digest)}catch{}
-       if(!fresh||t.deps.some(d=>!['submitted','accepted'].includes(s.todos[d-1].state))){
+       if(!fresh||!current(s,t)){
          t.state='stale';t.reason='version changed'
          emit(s,'stale',{task:t.id,reason:t.reason})
        }
@@ -153,7 +167,7 @@ export function full(file,root){
          if(t.state==='running')t.draining={revision:x.revision,generation:t.generation,session:t.session}
          t.generation++
          t.state=action==='cancel'?'cancelled':action==='pause'?'paused':'open'
-         delete t.owner;delete t.session;delete t.reason;delete t.evidence
+         delete t.owner;delete t.session;delete t.reason;delete t.evidence;delete t.submission;delete t.frozen
        }
      }
      emit(s,action,{task:t.id,revision:t.revision,state:t.state,priority:t.priority})
@@ -171,8 +185,8 @@ export function full(file,root){
        assert.ok(!t.draining,'draining')
        assert.ok(!s.todos.some(c=>c.draining?.session===a.session||c.owner===a.p&&['claimed','running'].includes(c.state)),'busy')
        assert.ok(t.deps.every(d=>['submitted','accepted'].includes(s.todos[d-1].state)),'dependency')
-       Object.assign(t,{state:'claimed',owner:a.p,session:a.session,generation:t.generation+1})
-       emit(s,'claim',{task:id,revision,generation:t.generation,...a})
+       Object.assign(t,{frozen:bindings(s,t),state:'claimed',owner:a.p,session:a.session,generation:t.generation+1})
+       emit(s,'claim',{task:id,revision,generation:t.generation,frozen:t.frozen,...a})
        return t
      })
    })
@@ -180,6 +194,7 @@ export function full(file,root){
  function valid(s,h,v,status='running'){
    const a=who(s,h),t=s.todos[v.id-1]
    assert.ok(t?.state===status&&v.session===a.session&&t.session===a.session&&t.revision===v.revision&&t.generation===v.generation,'stale receipt')
+   assert.ok(current(s,t),'dependency changed')
    return t
  }
  function activate(h,v){
@@ -207,13 +222,14 @@ export function full(file,root){
    })
  }
  function submit(h,v,evidence){
+   refresh()
    return tx(s=>{
      const t=valid(s,h,v)
      assert.ok(evidence?.passed&&evidence.inputs?.length&&evidence.inputs.every(x=>!unsafe(s,x.file)&&version(root,x.file)===x.digest)&&evidence.files?.length&&evidence.files.every(({file,digest})=>
        s.events.some(e=>e.type==='confirmed'&&e.task===t.id&&e.generation===t.generation&&e.files.includes(file)&&e.after[e.files.indexOf(file)]===digest)),'unverified')
      assert.ok(evidence.files.every(x=>evidence.inputs.some(v=>v.file===x.file&&v.digest===x.digest)),'incomplete scope')
-     t.state='submitted';t.evidence=evidence
-     emit(s,'submitted',{task:t.id,p:t.owner,revision:t.revision,evidence})
+     t.state='submitted';t.evidence=evidence;t.submission=randomUUID()
+     emit(s,'submitted',{task:t.id,p:t.owner,revision:t.revision,submission:t.submission,frozen:t.frozen,evidence})
    })
  }
  function reconcile(file,digest,reason){
@@ -226,6 +242,10 @@ export function full(file,root){
  }
  function record(type,data){
    return tx(s=>{
+     if(type==='dispatch'&&data.generation!=null){
+       const t=s.todos[data.task-1]
+       assert.ok(t?.state==='running'&&t.generation===data.generation&&t.revision===data.revision&&current(s,t),'stale dispatch')
+     }
      if(type==='dispatch'){
        assert.ok(data.op&&data.files.every(f=>!unsafe(s,f))&&!s.events.some(e=>e.type==='dispatch'&&e.op===data.op),'unsafe dispatch')
        s.pending.push(data)
@@ -241,6 +261,7 @@ export function full(file,root){
    })
  }
  return {read,snapshot,subscribe,control,bind,claim,activate,release,report,submit,reconcile,check:(h,v)=>{
+   refresh()
    const s=read();assert.equal(s.epoch,epoch,'fenced');return valid(s,h,v)
  },
    record,close:()=>db.close()}
