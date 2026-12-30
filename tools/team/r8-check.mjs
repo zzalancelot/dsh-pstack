@@ -9,11 +9,12 @@ import {edition} from './r-edition.mjs'
 import {plan} from './r-pairs.mjs'
 
 const auditOnly=process.argv.includes("--r24")
-const delivery=process.argv.includes('--r29')
+const full=process.argv.includes('--r36')
+const delivery=full||process.argv.includes('--r29')
 if(delivery&&auditOnly)throw Error('Select one offline stage')
 const combined=delivery||auditOnly||process.argv.includes('--r21')
 const latest=combined||process.argv.includes('--r18')
-const stage=delivery?'r29':combined?'r21':latest?'r18':'r12'
+const stage=full?'r36':delivery?'r29':combined?'r21':latest?'r18':'r12'
 const matrix=latest||process.argv.includes('--r12')
 const prefix=matrix?stage+'-':'r8-'
 const start=performance.now()
@@ -74,7 +75,9 @@ async function host(fixed=false){
 }
 const lanes=await Promise.allSettled([
  repo(),host(),...latest?[host(true)]:[],
- ...combined?[run('replay',process.execPath,[auditOnly?'tools/team/r24-replay.mjs':'tools/team/r-matrix.mjs','artifacts/v5',out,...delivery?['r29']:[]])]:[],
+ ...full&&process.argv.includes('--desktop')?[run('electron-delivery','/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness',
+   ['--test','--test-concurrency=2',...globSync('tools/team/r3[1-5].test.mjs').sort()],root,{ELECTRON_RUN_AS_NODE:'1',TEAM_R_STAGE:stage})]:[],
+ ...combined?[run('replay',process.execPath,[full?'tools/team/r36-replay.mjs':auditOnly?'tools/team/r24-replay.mjs':'tools/team/r-matrix.mjs','artifacts/v5',out,...delivery?['r29']:[]])]:[],
  run('team',process.execPath,
   ['--test','--test-concurrency=2',...globSync('tools/team/*.test.mjs').sort()],root,{TEAM_R_MATRIX:matrix?'1':'0',TEAM_R_STAGE:latest?stage:''})])
 if(combined&&lanes.every(x=>x.status==='fulfilled')){
