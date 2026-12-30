@@ -104,4 +104,31 @@ async function changedInput(tree, task, beforeStart = false) {`],
  ['const stale = await changedInput(tree, task);\n        if (stale) return { accepted: false, reason: stale };',`const stale = await changedInput(tree, task)??componentIssue(tree.cwd,task)
         if (stale) return { accepted: false, reason: stale };`])
  patch('workspace-brief',['pointing to a focused .test.mjs.', 'using the assigned test itself or a .test.mjs directly importing your output. Retry the same failing component.'])
+ if(stage<35)return
+ include('r-product')
+ patch('r-ledger',["session.isOwnSeq?.(event.seq)===false||typeof source.rpcId!=='string')return",`session.isOwnSeq?.(event.seq)===false)return
+ if(typeof source.rpcId!=='string')return Number.isSafeInteger(event.seq)?session.id+'/human-event/'+event.seq:undefined`],['import {closeout}',"import {outcomes} from './r-product.mjs'\nimport {closeout}"],
+   ['return {closeout:closeout(data),','return {outcomes:outcomes(data),closeout:closeout(data),'])
+ patch('workspace-full',
+   ['const pending=closeout(data)',`const outcomes=overview(data)?.outcomes??[]
+        const open=outcomes.filter(o=>!o.settled)
+        if(open.length)return guidance+" 未核对的输入必须逐项解释。核查当前入口、撤销和跨需求回归，缺失项交由原范围成员修复，禁止推断交付。详见 delivery.outcomes "+JSON.stringify(open.slice(-6).map(x=>[x.input,x.state]))
+        const pending=closeout(data)`])
+ patch('workspace-goals',
+   ['const decision = repairDecision(goal, group, last, owner);',`if(goal.teamId&&(goal.withdrawal||group.some(t=>t.paused||t.pendingWrite||t.approvalId||t.stopReason)||owner.status!=="completed"||owner.retriedBy)){
+        goal.repairBlock={review:last.id,owner:owner.id,route:"coordinator",reason:"unsafe-repair"}
+        stage(goal,"failed")
+        continue
+      }
+      const decision = repairDecision(goal, group, last, owner);`],
+   ['const prior=regressions(tree.data,goal,deliverables)',`if(goal.teamId&&goal.parallel){
+      acceptance.criteria[0]=(acceptance.criteria[0]??"")+" Verify current behavior through the public entry for each deliverable. For missing behavior report ISSUES, implementation, responsible task and failing evidence. Check withdrawals and regressions."
+      if(goal.repairs)acceptance.mandatorySuites=[...new Set(group.filter(x=>x.role==="acceptance").flatMap(x=>x.mandatorySuites??[]))]
+    }
+    const prior=regressions(tree.data,goal,deliverables)`],
+   ['acceptance.mandatorySuites=["node"]','acceptance.mandatorySuites=[...new Set([...(acceptance.mandatorySuites??[]),"node"])]'])
+ patch('r-integration',
+   ['if(!t||t.status!==\'failed\'','if(!t||t.paused||t.resumeTicket||t.checkpoint||t.status!==\'failed\''],
+   ['const next=create(t)',`if(t.paused||t.pendingWrite||goal.withdrawal||t.retriedBy||goal.revision!==t.revision||goal.status==="cancelled")continue
+      const next=create(t)`])
 }
