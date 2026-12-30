@@ -10,8 +10,14 @@ export function isolateChecks(dest,patch){
     (args,exec)=>worker({action:"check",suite:args.suite,unsupported:Object.keys(args).some(k=>k!=="suite")},exec)`],
  ['For loopback websites use test and pstack_check runtime with curl.','No network probes.'])
  patch('workspace-full',['if (args.action === "check") {',`if (args.action === "check") {
-      if(args.unsupported||args.suite!=="node"||args.script!==undefined)
-        return {accepted:false,passed:false,kind:"unavailable",reason:"Only pstack_check with suite=node is available. Do not retry unsupported tools."}`])
+      if(args.unsupported||args.suite!=="node"||args.script!==undefined)return locked(id,async()=>{
+        const tree=await open(id),t=active(tree)
+        const faults=t.protocolFaults??=[]
+        if(faults.length<2)faults.push({at:Date.now(),kind:"unavailable"})
+        if(faults.length>=2)t.stopReason="Unsupported check limit"
+        await save(tree)
+        return {accepted:false,passed:false,kind:"unavailable",reason:"Only pstack_check with suite=node is available. Do not retry unsupported tools."}
+      })`])
  patch('workspace-brief',['function workerProtocol(task, policy, history) {',`function workerProtocol(task, policy, history) {
   if(!task.routing&&!task.clarifying&&(task.role==="acceptance"||task.todoOwner||task.todoChild)){
     const role=task.role==="acceptance"?"Independent read-only acceptance. Verify every condition against current files and actual behavior. No edits or delegation.":policy.readOnly?"Read only.":"Own scoped delivery and repair. Read latest files, use native write/edit within permission. Respect holds, grants, helper integration and explicit approval."

@@ -32,4 +32,28 @@ import { controlReceipt }`],
  patch('todo-board',['const prior=new Map(b.todos','b.stream??=globalThis.crypto.randomUUID();const prior=new Map(b.todos'],['tasks:rows.map(t=>({id:t.id,',`tasks:rows.map(t=>({id:t.id,role:t.role,agent:t.sessionId,phase:t.phase,blockers:t.blockers??[],
        checks:t.checks?.map(c=>({id:c.id,passed:c.passed})),activity:t.activity?.at(-1)?.tool,report:t.report?.verdict,
        resources:t.resourceLease?.resources?.map(r=>r.name),`])
+ include('todo-proof')
+ patch('todo-board',['// Durable',`import { deliveryFacts } from './todo-proof.mjs'
+// Durable`],['status:g.status,withdrawn:', 'status:g.status,delivery:deliveryFacts(g,rows),withdrawn:'])
+ patch('workspace-full',['if (t.finalAttempt && (args.action', 'if(t.reclose||t.stopReason==="Unsupported check limit")throw Error("Task protocol stopped");if (t.finalAttempt && (args.action'],
+ ['if (task.finalAttempt &&',`if(task.stopReason==="Unsupported check limit")return "Task protocol stopped"
+    if(task.reclose&&name!=="pstack_closeout")return "Closeout only. Do not repeat development."
+    if (task.finalAttempt &&`])
+ patch('workspace-lifecycle',
+ ['import { interrupted, recoveryChecks }',`import { canReclose } from './todo-proof.mjs'
+import { interrupted, recoveryChecks }`],
+ ['text: task.goalId ? goalBrief(tree, task, environment) : brief(task)',`text: task.reclose?"Renew the invalidated receipt only. No edits or other tools. Call pstack_closeout last, then give PASS only if verified or report the blocker.":task.goalId ? goalBrief(tree, task, environment) : brief(task)`],
+ ['const receipt = delivery(child, task);',`let receipt
+          try{receipt=delivery(child,task)}catch(error){
+            if(!/pstack_closeout must be the last/.test(message(error))||!task.goalId||
+               !canReclose(task,lookup(tree,task.goalId),await projectFingerprint(tree.cwd,task.auditLog,task.writeScopes))||
+               stopReason(stageUsage(taskEvents(child,task)),task,stageLimits??{})||abortRequested(tree)||writing(task)||
+               runtime.query?.(task.sessionId)?.closeout?.verdict==="NOT_VERIFIED")throw error
+            task.reclose={at:Date.now(),revision:task.revision,session:task.sessionId}
+            record(lookup(tree,task.goalId),"renew-receipt",task.id)
+            delete task.promptRequestId
+            task.status="queued"
+            task.updatedAt=Date.now()
+            return
+          }`])
 }
