@@ -115,14 +115,14 @@ const cli='/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin
 const save=(file,o)=>fs.writeFileSync(file,JSON.stringify(o,null,2),{flag:'wx',mode:0o600})
 const load=file=>fs.readFileSync(file,'utf8')
 export const fake={model,input:1000000,output:2000000,currency:'TST',context:64,completion:16,armTokens:200,totalTokens:500,armMoney:300,totalMoney:900,expires:Date.now()+3600000}
-function policy(read,write=[],port,cwd){
+export function policy(read,write=[],port,cwd){
  const paths=list=>list.map(p=>'(subpath '+JSON.stringify(p)+')').join('')
  return '(version 1)(allow default)(deny network*)(deny file-read-data)(deny file-write*)'+
    '(allow file-read-data (literal "/") '+(cwd?'(literal '+JSON.stringify(cwd)+')':'')+paths(['/private/var/db/dyld','/private/var/db/timezone','/usr','/System','/Library/Apple','/dev','/bin','/sbin','/private/etc',dirname(process.execPath),...read])+')'+
    '(allow file-write* (literal "/dev/null")'+paths(write)+')'+
    (port?'(allow network-outbound (remote ip "localhost:'+port+'"))':'')
 }
-function profile(home,runtime,spec,broker,manifest){
+export function profile(home,runtime,spec,broker,manifest){
  const path=join(home,'profiles/short'),tools=join(runtime,'tools/team')
  fs.mkdirSync(join(path,'node_modules'),{recursive:true})
  fs.mkdirSync(tools,{recursive:true})
