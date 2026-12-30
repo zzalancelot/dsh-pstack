@@ -1,5 +1,5 @@
 import {hostCases} from './r-host-tests.mjs'
-hostCases('r45',3,`
+hostCases('r45',5,`
 test('r45 project archive degrades on unsafe, missing and oversized inputs',async t=>{
  const f=await fullFixture(t,{team:'lite'})
  const {stamp,archive,recoverCopy}=await import('../lib/r46-version.mjs')
@@ -30,10 +30,10 @@ test('r45 project archive degrades on unsafe, missing and oversized inputs',asyn
  await symlink('a.test.mjs',join(f.cwd,'a.mjs'))
  assert.equal((await snapshot()).kind,'incomplete')
 })
-test('r45 nested dependency replacement stales a sealed goal',async t=>{
+for(const spec of ["'./nested.mjs'","/* local */ './nested.mjs'","\\n // local\\n './nested.mjs'"])test('r45 nested dependency replacement stales a sealed goal '+spec,async t=>{
  const f=await fullFixture(t,{team:'lite'})
  await writeFile(join(f.cwd,'nested.mjs'),'export const a=1')
- await writeFile(join(f.cwd,'b.mjs'),"export * from './nested.mjs'")
+ await writeFile(join(f.cwd,'b.mjs'),"export * from "+spec)
  const a=await f.started((await teamBatch(f,'nested',[{id:'a',prompt:'a'}])).tasks[0])
  await f.tasks.withWriteLease(f.agents.get(a.sessionId).session,f.cwd,{path:'index.mjs'},()=>writeFile(join(f.cwd,'index.mjs'),"export * from './b.mjs'"))
  await f.finish(a)

@@ -32,7 +32,10 @@ export function project(root,manifest){
      if(dep.startsWith('../')||!files.has(dep))throw Error('missing-or-outside')
      deps.push(dep)
    }
-   graph.set(file,deps)
+   // Token matching is only an optimization for simple static imports.
+   // Comments, computed module access and escapes can hide graph edges.
+   const opaque=/\/[*/]|[\\\x60]|\b(?:require|eval|Function|createRequire|import\s*\()/.test(text)
+   graph.set(file,opaque?[...files.keys()]:deps)
  }
  return {graph,config}
 }
