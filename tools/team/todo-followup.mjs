@@ -1,6 +1,5 @@
 import {delivery46} from './r46-edition.mjs'
 export function followup(patch,include){
- delivery46(patch,include)
  include('todo-receipts')
  patch('workspace-full',
  ['async function dispatch(agent, args, callId, followUpOf, parallel) {', 'async function dispatch(agent, args, callId, followUpOf, parallel) {'],
@@ -188,4 +187,5 @@ import { controlReceipt }`],
       }
       if(args.action==="withdraw"){`],
  ['const tree=await open(session.id)\n        const action=holdAction', 'const tree=await open(session.id)\n        if(invalidate(tree))await save(tree)\n        const action=holdAction'])
+ delivery46(patch,include)
 }
