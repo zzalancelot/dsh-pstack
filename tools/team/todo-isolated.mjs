@@ -23,4 +23,6 @@ export function isolateChecks(dest,patch){
     const role=task.role==="acceptance"?"Independent read-only acceptance. Verify every condition against current files and actual behavior. No edits or delegation.":policy.readOnly?"Read only.":"Own scoped delivery and repair. Read latest files, use native write/edit within permission. Respect holds, grants, helper integration and explicit approval."
     return role+" Host restrictions apply. Only isolated pstack_check with suite=node. No commands or file URLs. Inspect coverage. Report uncovered requirements or blocked proof. Use pstack_work report with verdict, evidence and coverage per criterion. Verify when required. "+(task.mode==="lite"?"Lite: no delegation.":"Complete all tools before pstack_closeout as the last tool.")
   }`])
+ if(code.includes('enum: ["ready","blocked"')) patch('workspace-brief',['return role+" Host restrictions apply.',`if(task.todoOwner||task.todoChild)return role+" Use native edits, no manual locks, internal todo or closeout. Use pstack_work ready with revision and evidence only when you judge your work ready for independent review. Runtime runs isolated pstack_check suite=node. Use blocked with evidence for unresolved conditions. No shell or file URLs."
+    return role+" Host restrictions apply.`])
 }

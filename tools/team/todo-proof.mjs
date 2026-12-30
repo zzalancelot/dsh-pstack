@@ -10,7 +10,7 @@ export function deliveryFacts(g,rows){
    const receipt=t.report?.verdict
    const check=g.status==='stale'?'stale':!last?'missing':last.passed&&last.fingerprint?'recorded':last.terminal?'failed':'unavailable'
    const protocol=t.protocolFaults?.length??0
-   const stop=t.pendingWrite?'unconfirmed':t.stopReason==='Unsupported check limit'?'protocol':
+   const stop=t.ownerReview?.kind==='plan-residue'?'plan-review':t.pendingWrite?'unconfirmed':t.stopReason==='Unsupported check limit'?'protocol':
      t.stopReason?'limit':t.paused?'paused':t.status==='cancelled'?'cancelled':t.error?'execution':undefined
    const recovery=g.status==='stale'?'reverify':stop==='unconfirmed'?'quarantine':stop==='paused'?'explicit-resume':
      stop||receipt==='BLOCKED'?'review':t.reclose&&t.status==='queued'?'closeout-only':'none'

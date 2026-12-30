@@ -61,7 +61,7 @@ export const previousTodo={revision:'1fb1b9f',fingerprint:'670a872f66bf81099c11b
 export const pins={
   "single": "2d4e715d4f38937bfabf29635b5a86fbeda440de8ae588185b2a5173b9a94c76",
   "old": "43f88fb77049167e8c6641e646291ac027cc45137decee2a89f8e166f84b6711",
-  "todo": "e15d4ee239441e957aff8c9e4f47e986db3222ce51e2552709213210786f5358"
+  "todo": "8fe1b7f2b60c77976dc0f1d422ed4ea054babebc52ac52b61170592fa39264d2"
 }
 export function* due(seconds,cursor=0){
  if(!Number.isInteger(cursor)||cursor<0||cursor>timeline.length||!Number.isFinite(seconds)||seconds<0||seconds>=600)throw Error('Clock or cursor')
