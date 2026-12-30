@@ -1,0 +1,38 @@
+// Copied into the private CLI profile only. No dispatch from chat text.
+import {apply as install} from './r458-observer.mjs'
+export const name='shared-project-guard'
+export const inject=['agents','subagents']
+export function apply(ctx){
+ const endpoint=new URL(process.env.BROKER+'/tool')
+ if(endpoint.protocol!=='http:'||endpoint.hostname!=='127.0.0.1')throw Error('offline only')
+ install({get:k=>k==='userQuestions'?undefined:ctx.get(k),provide:ctx.provide.bind(ctx),effect:ctx.effect.bind(ctx),on:ctx.on.bind(ctx)})
+ const open=new Map()
+ let root
+ const post=async data=>{
+   const result=await fetch(endpoint,{method:'POST',redirect:'error',body:JSON.stringify(data),signal:AbortSignal.timeout(15000)})
+   if(!result.ok)throw Error('dispatch unavailable')
+   return result.json()
+ }
+ ctx.on('session/event',(s,{type,data})=>{
+   if(type==='user/message'&&!s.header?.parentSession)root??=s.id
+   if(type!=='tool/result')return
+   const op=s.id+'/'+data.message?.toolCallId
+   if(!open.delete(op))return
+   post({op,stage:'finish',ok:data.message.isError===false}).catch(()=>process.exit(74))
+ })
+ ctx.on('tools/pre-execute',async(exec,next)=>{
+   const deny=reason=>({kind:'deny',reason})
+   const s=exec.agent?.session,a=exec.arguments??{}
+   if(!root||!s||!exec.callId)return deny('missing session')
+   // No escape through shell, patch, filesystem management, custom checks or jobs.
+   if(['todo_write','list_agents','wait_agent','subagent','subagent_fork'].includes(exec.name))return next()
+   if(!['write','read','edit'].includes(exec.name))return deny('unsupported in shared experiment')
+   const file=a.file_path??a.path
+   if(!file||[a.path,a.file_path].some(x=>x!==undefined&&x!==file)||a.cwd)return deny('ambiguous path')
+   const op=s.id+'/'+exec.callId
+   const result=await post({stage:'begin',op,agent:s.id,file,tool:exec.name,root})
+   if(!result.ok)return deny(result.reason)
+   open.set(op,true)
+   return next()
+ },{prepend:true})
+}
