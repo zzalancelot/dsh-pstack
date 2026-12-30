@@ -1,0 +1,28 @@
+import {hostCases} from './r-host-tests.mjs'
+hostCases('r45',1,`
+test('r45 control committed once even when its reply is lost and dispatch follows',async t=>{
+ const f=await fullFixture(t,{team:'lite'})
+ const input=(rpcId,text)=>f.root.session.append('user/message',{source:{kind:'user',rpcId},content:[{type:'text',text}]})
+ input('one','original')
+ const r=await teamBatch(f,'original',[{id:'one',prompt:'original'}])
+ input('two','revise label')
+ f.tasks.full.observeIntake(f.root.session,{type:'turn/end'})
+ f.ctx.hooks.get('agent/inbox/claimed')({agent:f.root,message:{source:{kind:'user',rpcId:'two'},content:[{type:'text',text:'revise label'}]}})
+ const args={action:'revise',goalId:r.goalId,revision:1,taskIds:[r.tasks[0].id],prompt:'revise label'}
+ const control=id=>f.definitions.get('pstack_task_control').definition.execute(args,{agent:f.root,callId:id})
+ const [a,b]=await Promise.all([control('edit'),control('retry')])
+ assert.equal(a.revision,2)
+ assert.ok(a.jobs.every(j=>j[2]!=null))
+ assert.ok(b.replayed)
+ const replay=await teamBatch(f,'duplicate',[{id:'two',prompt:'revise label'}])
+ assert.equal(replay.goalId,r.goalId)
+ const d=await savedR(f)
+ const {controlReceipt}=await import('../lib/todo-receipts.mjs')
+ assert.deepEqual(controlReceipt(d,'two',args).tasks.map(t=>t.id),[d.tasks[1].id])
+ assert.equal(d.goals.length,1)
+ assert.equal(d.tasks.length,2)
+ assert.throws(()=>controlReceipt(d,'two',{...args,revision:2}),/Conflicting/)
+ input('three','revise label')
+ assert.notEqual((await teamBatch(f,'independent',[{id:'three',prompt:'revise label'}])).goalId,r.goalId)
+})
+`)
