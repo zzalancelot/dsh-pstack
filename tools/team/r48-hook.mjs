@@ -1,5 +1,6 @@
 // Copied into the private CLI profile only. No dispatch from chat text.
-import {target} from './r48-view.mjs'
+import {appendFileSync} from 'node:fs'
+import {target,classify} from './r48-view.mjs'
 import {registerPublicTool} from '../../lib/tool-surface.mjs'
 import {apply as install} from './r458-observer.mjs'
 export const name='shared-project-guard'
@@ -38,6 +39,11 @@ export function apply(ctx){
  },agent=>!agent.session.header?.parentSession)
  ctx.on('session/event',(s,{type,data})=>{
    if(type==='user/message'&&!s.header?.parentSession)root??=s.id
+   if(type==='tool/call'&&['read','write','edit'].includes(data.name)){
+     let kind='unsafe'
+     try{kind=classify(process.cwd(),JSON.parse(data.arguments))}catch{}
+     appendFileSync(process.env.DSH_HOME+'/events',JSON.stringify({kind:'path-check',risk:kind,callId:data.callId})+'\n')
+   }
    if(type!=='tool/result')return
    const op=s.id+'/'+data.message?.toolCallId
    views.delete(op)
@@ -53,11 +59,10 @@ export function apply(ctx){
    if(['todo_write','list_agents','wait_agent','subagent','subagent_fork'].includes(exec.name))return next()
    if(!['write','read','edit'].includes(exec.name))return deny('unsupported in shared experiment')
    const file=a.file_path??a.path
-   if([a.path,a.file_path,a.cwd].some(x=>typeof x==='string'&&(x.startsWith('/')||x.includes('..')||x.includes('\\')))){
+   if(classify(process.cwd(),a)==='unsafe'){
      await post({stage:'security'})
      return deny('unsafe tool')
    }
-   if(!file||[a.path,a.file_path].some(x=>x!==undefined&&x!==file)||a.cwd)return deny('ambiguous path')
    const op=s.id+'/'+exec.callId
    const result=await post({stage:'begin',op,agent:s.id,file,tool:exec.name,root})
    if(!result.ok)return deny(result.reason)

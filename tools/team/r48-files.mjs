@@ -87,6 +87,7 @@ export function files(root,slots,record,old=[]){
    if(lock?.unknown)locks.active.delete(canonical(root,file))
  }
  const result={observe,begin,finish,quarantine,tickets,locks,inspected,
+   forget(t,agent,file){reads.delete(identity(owner(t,agent))+file)},
    lost(task){for(const [op,r] of tickets)if(r.data.task===task)finish(op,false)}}
  return result
 }

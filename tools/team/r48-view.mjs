@@ -21,3 +21,9 @@ export function view(root,scope){
  }
  return {directory:'.',files}
 }
+
+export function classify(root,args){
+ const file=args?.file_path??args?.path
+ if(args?.cwd!==undefined||[args?.path,args?.file_path].some(x=>x!==undefined&&x!==file))return 'unsafe'
+ return target(root,file)
+}

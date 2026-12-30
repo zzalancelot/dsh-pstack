@@ -42,7 +42,7 @@ export async function native(dir,project,p,api,rt,gateway){
  fs.mkdirSync(home,{recursive:true,mode:0o700})
  for(const name of [events,inputs,join(home,'experiment')])fs.writeFileSync(name,'',{flag:'wx'})
  const read=()=>fs.readFileSync(events,'utf8').split('\n').slice(0,-1).map(x=>JSON.parse(x))
- const unsafe=()=>read().some(e=>e.kind==='failed'||e.kind==='scopeDenied'||e.outside)
+ const unsafe=()=>read().some(e=>e.kind==='failed'||e.kind==='scopeDenied'||e.outside||e.risk==='unsafe')
  gateway?.monitor(unsafe)
  function deny(){
    if(gateway)gateway.stop('unsafe tool')
@@ -86,22 +86,40 @@ export async function native(dir,project,p,api,rt,gateway){
        const ok=args.ok&&!c.options.lose
        rt.io.finish(op,ok)
        if(!ok)throw Error('unknown write')
-     }else if(args.ok)rt.io.observe(j.t,ticket.agent,ticket.file,ticket.before)
+     }else if(args.ok){
+       if(target(project,ticket.file)==='unsafe')deny()
+       if(version(project,ticket.file)!==ticket.before){
+         api.record('local-denial',{task:j.t.id,p,op,tool:'read',code:'stale',strikes:c.strikes})
+       }else rt.io.observe(j.t,ticket.agent,ticket.file,ticket.before)
+     }
      return {ok:true}
    }
    if(stage!=='begin'||args.root!==session||!op.startsWith(agent+'/'))deny()
    const kind=target(project,file)
+   if(kind==='unsafe'||!['read','write','edit'].includes(tool))deny()
+   assert.ok(!c.report,'post-report tool')
+   j.check()
+   function local(code,reason){
+     if(code==='scope'&&++c.strikes===3){
+       c.limited=true
+       api.record('task-limit',{task:j.t.id,p,strikes:c.strikes})
+     }
+     api.record('local-denial',{task:j.t.id,p,op,tool,code,strikes:c.strikes})
+     return {ok:false,reason:c.limited?'assignment restricted':reason}
+   }
+   if(c.limited)return local('limited','assignment restricted')
    if(kind==='directory'&&tool==='read'){
-     j.check()
-     assert.ok(!c.report)
      const listing=view(project,c.scope)
      api.record('browse',{task:j.t.id,p,op,count:listing.files.length})
      return {ok:true,listing}
    }
-   if(kind==='unsafe'||!c.scope.includes(file)||tool!=='read'&&!(c.options.outputs??j.scope).includes(file))deny()
-   assert.ok(!c.report,'post-report tool')
+   if(!c.scope.includes(file)||tool!=='read'&&!(c.options.outputs??j.scope).includes(file))
+     return local('scope','Use only the assigned files and permitted outputs.')
+   if(kind==='missing'&&tool!=='write'){
+     if(tool==='read')rt.io.forget(j.t,agent,file)
+     return local('missing','File absent. Use write to create an assigned output.')
+   }
    try{version(project,file)}catch{deny()}
-   j.check()
    if(tool==='read'){
      ops.set(op,{agent,file,before:version(project,file)})
    }else{
@@ -109,8 +127,9 @@ export async function native(dir,project,p,api,rt,gateway){
      try{
        await rt.io.begin(j.t,agent,op,[file],c.options.outputs??j.scope,j.check,j.signal,c.options.grant)
      }catch(e){
+       if(target(project,file)==='unsafe')deny()
        if(e.message!=='read current file and regenerate')throw e
-       return {ok:false,reason:e.message}
+       return local('stale',e.message)
      }
      ops.set(op,{write:true})
      const before=rt.io.tickets.get(op).before[0]
@@ -147,6 +166,10 @@ export async function native(dir,project,p,api,rt,gateway){
      if(gateway&&c.step>0){
        const observed=read().slice(c.offset).filter(e=>e.kind==='assistant').reduce((n,e)=>n+e.tokens,0)
        if(observed!==c.tokens){gateway.stop('meter');throw Error('meter')}
+     }
+     if(c.limited){
+       gateway?.reconcile(p,c.tokens)
+       throw Error('assignment restricted')
      }
      const names=body.tools.map(t=>t.function.name)
      assert.ok(['pstack_pill','todo_write','subagent','pstack_delivery'].every(n=>names.includes(n)),names.join(','))
@@ -205,7 +228,7 @@ export async function native(dir,project,p,api,rt,gateway){
  }
  async function run(t,scope,plan,checker,options={}){
    assert.ok(!current&&!closing)
-   const c=current={t,scope,plan,options,step:0,tokens:0}
+   const c=current={t,scope,plan,options,step:0,tokens:0,strikes:0}
    const offset=read().length,deadline=Date.now()+(gateway?600000:30000)
    const started=performance.now()
    c.offset=offset
@@ -225,10 +248,6 @@ export async function native(dir,project,p,api,rt,gateway){
            gateway.stop('lost telemetry')
            throw Error('lost telemetry')
          }
-       }
-       if(rows.some(e=>e.kind==='failed'||e.kind==='scopeDenied'||e.outside)){
-         gateway?.stop('unsafe host')
-         throw Error('unsafe host')
        }
        if(rows.some(e=>e.kind==='end'&&e.primary)){
          await settled(c)
@@ -257,7 +276,7 @@ export async function native(dir,project,p,api,rt,gateway){
      throw Error('timeout')
    }catch(e){
      close()
-     c.job?.fail(gateway?'local execution stopped':e.message)
+     c.job?.fail(c.limited?'assignment restricted':gateway?'local execution stopped':e.message)
      throw e
    }finally{c.unpin?.();current=null}
  }
