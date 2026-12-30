@@ -1,3 +1,4 @@
+import {isolation} from './r45-audit.mjs'
 import {createHash,randomUUID} from 'node:crypto'
 const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex')
 export const receipt=(context,event,row)=>digest([context.series,context.runId,context.arm,context.fingerprint,event.id,event.input,event.at,row.sent,row.received,row.outcome,row.usage])
@@ -22,9 +23,10 @@ export function traceIssues(x,timeline){
  if(total!==x?.tokens)errors.add('meter')
  return [...errors]
 }
-export function pairing(rows,cap,issues){
+export function pairing(rows,cap,issues,records=new Map()){
  if(!Array.isArray(rows)||rows.length!==3)return ['incomplete']
- const errors=rows.flatMap(x=>issues(x,cap))
+ const errors=rows.flatMap(x=>issues(x,cap,records.get(x?.runId)))
+ if(!isolation(rows))errors.push('directory')
  for(const key of ['runId','arm','home','project'])if(rows.some(x=>!x?.[key])||new Set(rows.map(x=>x?.[key])).size!==3)errors.push(key)
  const receipts=rows.flatMap(x=>Array.isArray(x?.inputs)?x.inputs.map(r=>r?.receipt):[])
  if(receipts.length!==new Set(receipts).size)errors.push('duplicate-receipt')

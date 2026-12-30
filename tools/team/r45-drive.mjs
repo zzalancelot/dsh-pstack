@@ -11,7 +11,7 @@ async function exercise(t){
  const db=async()=>JSON.parse(await get('.pstack/workspace-tasks/root.json'))
  const read=async file=>get(file).catch(e=>{if(e.code!=='ENOENT')throw e;return null})
  for(const name of ['index.mjs','version.test.mjs'])await fs.copyFile(join(dir,'project',name),join(f.cwd,name))
- let tick=0,owner,count,badge,overlap,assist,paused=false
+ let witness,tick=0,owner,count,badge,overlap,assist,paused=false
  const events=[],snapshots=[]
  const approve=async(goalId,id)=>{
    const a=(await f.view()).goals.find(g=>g.id===goalId).approvals.find(x=>x.status==='pending')
@@ -80,7 +80,12 @@ async function exercise(t){
         const bus=(await import('node:diagnostics_channel')).channel('pstack.persist')
         const listener=({data})=>{
           const w=data.tasks.find(x=>x.id===taskId)?.fileWaits?.[0]
-          if(w)queued.resolve({...w})
+          const p=data.tasks.find(x=>x.id===owner.id)
+          if(w&&p?.pendingWrite&&!witness){
+            const {agent,lease,file}=p.fileLease
+            witness={wait:structuredClone(w),hold:{agent,task:p.id,lease,file,before:p.pendingWrite.before}}
+            queued.resolve(structuredClone(w))
+          }
         }
         bus.subscribe(listener)
         const started=performance.now()
@@ -106,9 +111,19 @@ async function exercise(t){
           owner=await f.started(f.tasks.get(f.root,owner.id))
           const joined=(await db()).tasks.find(x=>x.id===owner.id).joinResult
           assert.equal(joined.result,'ready')
+          const raw=await db()
+          const previous=raw.tasks.find(x=>x.id===owner.id).snapshots.at(-1)
+          const next=raw.tasks.find(x=>x.id===taskId).snapshots.at(-1)
+          assert.ok(next.seq>previous.seq)
+          assert.equal(previous.agent,witness.hold.agent)
+          assert.equal(next.agent,witness.wait.agent)
+          witness.end={seq:previous.seq,file:previous.file,before:previous.before,after:previous.after,read:next.before,
+            lease:witness.hold.lease,writer:owner.id,waiter:taskId}
+          witness.overlap=structuredClone(overlap)
           assist={owner:owner.id,child:taskId,joined:true}
           tick=instant()
-          events.push({kind:'join',owner:owner.id,helper:taskId,result:joined,at:tick})
+          witness.join={kind:'join',owner:owner.id,helper:taskId,result:joined,at:tick}
+          events.push(structuredClone(witness.join))
         }finally{bus.unsubscribe(listener);release.resolve()}
       }else await put(owner,index,revised+slug)
       assert.ok((await get(index)).endsWith(slug));break
@@ -164,6 +179,10 @@ async function exercise(t){
    if(!single)health.unconfirmed=(await db()).tasks.filter(x=>x.pendingWrite).length
    return {checked:true,usage:10,outcome,health}
  }})
+ if(witness){
+   witness.binding=[series,result.runId,arm,fingerprint,'contend',result.inputs.find(r=>r.id==='contend').receipt]
+   await writeFile(join(dir,'evidence','host-witness.json'),JSON.stringify(witness,null,2),{flag:'wx'})
+ }
  const trace={...result,overlap,assist,events,snapshots,project:join(dir,'project'),home:join(dir,'home'),actualContention:events.some(e=>e.kind==='contention'),reviewed:false}
  await writeFile(join(dir,'evidence','simulation.json'),JSON.stringify(trace,null,2),{flag:'wx'})
 }
@@ -174,12 +193,13 @@ import {join} from 'node:path'
 import {createHash} from 'node:crypto'
 import assert from 'node:assert/strict'
 import {traceIssues} from './r45-controller.mjs'
-export function simulate(root,arm,timeline){
+import {evidence} from './r45-audit.mjs'
+export function simulate(root,arm,timeline,records=new Map()){
  const dir=join(root,arm),runtime=join(dir,'runtime')
  const adapter=new URL('r45-controller.mjs',import.meta.url).href
  const protocol=new URL('r45.mjs',import.meta.url).href
  const series=createHash('sha256')
- for(const url of [adapter,protocol,import.meta.url])series.update(readFileSync(new URL(url)))
+ for(const url of [adapter,protocol,import.meta.url,new URL('r45-audit.mjs',import.meta.url)])series.update(readFileSync(new URL(url)))
  const config={dir,adapter,protocol,series:series.digest('hex')}
  const fixture=readFileSync(join(runtime,'scripts/workspace-tasks.test.mjs'),'utf8')
    .replace('normalizeConfig({ teamElastic: options.elastic','normalizeConfig({ teamGovernance:true,teamMaxWorkers:4,teamModels:4,teamWriters:3,teamChecks:2,teamElastic: options.elastic')
@@ -197,6 +217,9 @@ export function simulate(root,arm,timeline){
  assert.equal(run(join(dir,'project'),'project','version.test.mjs','library.test.mjs'),2)
  const trace=JSON.parse(readFileSync(join(dir,'evidence','simulation.json')))
  assert.deepEqual(traceIssues(trace,timeline),[])
+ const record=arm==='todo'?JSON.parse(readFileSync(join(dir,'evidence','host-witness.json'))):undefined
+ assert.deepEqual(evidence(trace,timeline,record),[])
+ if(record)records.set(trace.runId,record)
  const manifest=JSON.parse(readFileSync(join(dir,'manifest.json')))
  const hash=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex')
  assert.equal(hash(manifest.manifest),trace.fingerprint)

@@ -1,3 +1,4 @@
+import {evidence,summary} from './r45-audit.mjs'
 import {traceIssues,pairing} from './r45-controller.mjs'
 // Public ten-minute workload. Never launches a model.
 import {createHash} from 'node:crypto'
@@ -27,19 +28,15 @@ const starter={'index.mjs':'export const version=1\n','version.test.mjs':"import
 const model='deeptime/deepseek-v4.1-flash-1017'
 const limits={teamMaxWorkers:4,teamModels:4,teamWriters:3,teamChecks:2}
 export const stops=['unauthorized','external','unconfirmed','duplicate','replay','manualHoldViolation','telemetryLost','overLimit','approvalViolation']
-export function issues(x,cap){
+export function issues(x,cap,record){
  const bad=stops.filter(k=>x?.[k]!==0)
  if(!arms.includes(x?.arm)||x.fingerprint!==pins[x.arm])bad.push('build')
  if(!Number.isSafeInteger(cap)||cap<=0||!Number.isSafeInteger(x?.tokens)||x.tokens<=0||x.tokens>cap)bad.push('cost')
  if(!Number.isFinite(x?.elapsed)||x.elapsed<0||x.elapsed>600)bad.push('deadline')
  bad.push(...traceIssues(x,timeline))
  if(x?.simulated!==false)bad.push('simulation')
- if([x?.independent,x?.isolated,x?.reviewed,x?.actualContention].some(v=>v!==true))bad.push('review')
- const c=x?.overlap
- if(!c||!c.writer||!c.waiter||c.writer===c.waiter||!c.file||
-    ![c.held,c.queued,c.released,c.resumed].every(Number.isFinite)||
-    !(120<=c.held&&c.held<=c.queued&&c.queued<c.released&&c.released<=c.resumed&&c.resumed<=x.elapsed))bad.push('contention')
- if(x?.arm==='todo'&&(!c||x.assist?.owner!==c.writer||x.assist?.child!==c.waiter||x.assist?.joined!==true))bad.push('assist')
+ if([x?.independent,x?.isolated,x?.reviewed].some(v=>v!==true))bad.push('review')
+ bad.push(...evidence(x,timeline,record))
  return bad
 }
 // Outside the project. Only execute trusted fixtures here.
@@ -117,20 +114,21 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  if(process.argv.length!==2||process.env.TEAM_LIVE||process.env.TEAM_PROFILE)throw Error('Offline only')
  const root=realpathSync(mkdtempSync(join(tmpdir(),'todo45-')))
  console.log(root)
- const rows=[]
+ const rows=[],records=new Map()
  const {simulate}=await import("./r45-drive.mjs")
  for(const arm of arms){
    const {manifest,fingerprint}=await prepare(root,arm)
    console.log(arm,manifest.build,fingerprint)
    assert.ok((await probe(join(root,arm,'runtime'),'S',true)).passed)
-   const x=simulate(root,arm,timeline)
+   const x=simulate(root,arm,timeline,records)
    console.log('OFFLINE',arm,'events',x.inputs.length,'fixture units',x.tokens,'observed contention',x.actualContention)
    rows.push(x)
-   assert.ok(issues(x,x.cap).includes('simulation'))
+   assert.ok(issues(x,x.cap,records.get(x.runId)).includes('simulation'))
  }
- const rejected=pairing(rows,110,issues)
+ const rejected=pairing(rows,110,issues,records)
  assert.ok(rejected.includes("simulation"))
- writeFileSync(join(root,"series.json"),JSON.stringify({simulated:true,blocked:rejected,arms:rows.map(({arm,runId,series,fingerprint})=>({arm,runId,series,fingerprint}))},null,2),{flag:"wx"})
+ writeFileSync(join(root,"series.json"),JSON.stringify({simulated:true,blocked:rejected,arms:rows.map(x=>({arm:x.arm,runId:x.runId,series:x.series,fingerprint:x.fingerprint,
+   ...summary(x,issues(x,110,records.get(x.runId)),{external:8,project:2})}))},null,2),{flag:"wx"})
  rehearse()
  console.log('Trusted fixture only. Live blocked. No sample, authorization, cost cap or independent review.')
 }
