@@ -22,4 +22,14 @@ export function followup(patch,include){
  ['return { goalId: goal.id, status: state(tree, goal),','return { goalId: goal.id, revision:goal.revision, status: state(tree, goal),'],
  ['import { outcome,joinDetails }',`import { controlReceipt } from './todo-receipts.mjs'
 import { outcome,joinDetails }`])
+ include('todo-feed')
+ patch('workspace-tasks',['import { projectTodos, boardView }',`import { publish } from './todo-feed.mjs'
+import { projectTodos, boardView }`],['await persist(tree);signalTurns(data.tasks)','await persist(tree);publish(canonical,data.todoBoard);signalTurns(data.tasks)'])
+ patch('workspace-full',['import { controlReceipt }',`import { subscribe,currentProgress } from './todo-feed.mjs'
+import { controlReceipt }`],
+ ['return { recoverIntake, preview:',`return { subscribeProgress:(id,listener,cursor)=>locked(id,async()=>subscribe(await open(id),listener,cursor)), recoverIntake, preview:`],
+ ['Report only verified outcomes."','Report only verified outcomes. Prefer these committed states over old receipts: "+currentProgress(trees.get(agent.session.id)?.data.todoBoard)'])
+ patch('todo-board',['const prior=new Map(b.todos','b.stream??=globalThis.crypto.randomUUID();const prior=new Map(b.todos'],['tasks:rows.map(t=>({id:t.id,',`tasks:rows.map(t=>({id:t.id,role:t.role,agent:t.sessionId,phase:t.phase,blockers:t.blockers??[],
+       checks:t.checks?.map(c=>({id:c.id,passed:c.passed})),activity:t.activity?.at(-1)?.tool,report:t.report?.verdict,
+       resources:t.resourceLease?.resources?.map(r=>r.name),`])
 }
