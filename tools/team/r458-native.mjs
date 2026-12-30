@@ -1,3 +1,4 @@
+import {scenarioTurn} from './r46-scenario.mjs'
 export const profile={
  base:'[]',
  package:{name:'dsh-profile-short',private:true,dsh:{profile:{bundles:['@deepseek-ai/dsh-base','@deepseek-ai/dsh-headless','ds-harness-pstack']}}},
@@ -53,7 +54,8 @@ export function stream(body,state){
  }
  const msg={role:'assistant',content:'Local test only.'}
  const issue=(name,args)=>{msg.tool_calls=[{id:'call_'+state.frames.length,type:'function',index:0,function:{name,arguments:JSON.stringify(args)}}]}
- if(state.acceptReport&&!state.acceptClose&&receipt?.accepted===true&&receipt.verdict==='PASS'&&tools.includes('pstack_closeout')){
+ if(state.scenario)scenarioTurn(state,tools,issue,receipt,msg)
+ else if(state.acceptReport&&!state.acceptClose&&receipt?.accepted===true&&receipt.verdict==='PASS'&&tools.includes('pstack_closeout')){
    state.acceptClose=true
    issue('pstack_closeout',{kind:'read-only'})
  }else if(tools.includes('pstack_task_parallel')&&!state.sentTask){
@@ -86,7 +88,10 @@ export function stream(body,state){
      issue('pstack_check',{suite:'node'})
    }else if(tools.includes('pstack_work')&&state.checked&&!state.reported&&receipt?.passed===true&&receipt.terminal===true){
      state.reported=true
-     issue('pstack_work',{action:'report',verdict:'PASS',evidence:'node suite preserved version'})
+     if(state.identity[2]==='todo'){
+       state.closed=true
+       issue('pstack_work',{action:'ready',revision:1,evidence:'node suite preserved version'})
+     }else issue('pstack_work',{action:'report',verdict:'PASS',evidence:'node suite preserved version'})
    }else if(state.reported&&!state.closed&&receipt?.accepted===true&&receipt.verdict==='PASS'&&tools.includes('pstack_closeout')){
      state.closed=true
      issue('pstack_closeout',{kind:'code'})

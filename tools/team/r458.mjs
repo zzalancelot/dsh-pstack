@@ -171,7 +171,7 @@ async function brokerFor(spec,meter,state,fault,fail,signal,remaining,journal,gu
    let reserved=false
    try{
      if(req.method==='POST'&&req.url===route+'/node-check'){
-       assert.ok((spec.native||spec.endpoint)&&checks<2&&remaining()>0)
+       assert.ok((spec.native||spec.endpoint)&&checks<(spec.scenario?16:2)&&remaining()>0)
        guard()
        checks++
        const abort=new AbortController()
@@ -256,7 +256,7 @@ function audit(dir,manifest){
 }
 async function observe(row,spec,meter,fault,scale){
  const {project,home,arm,manifest}=row,dir=dirname(home),runtime=join(dir,'runtime')
- const state={identity:identity(row),inputs:[],events:[],outbound:0,simulated:!spec.endpoint,eligible:false,scale,meter}
+ const state={scenario:spec.scenario,identity:identity(row),inputs:[],events:[],outbound:0,simulated:!spec.endpoint,eligible:false,scale,meter}
  const journal=()=>fs.appendFileSync(join(dir,'evidence/ledger'),JSON.stringify(meter)+'\n',{flush:true})
  const controller=new AbortController(),{signal}=controller
  let error,child,watch,end,timer,closed=false,offset=0,beat=0
@@ -359,11 +359,21 @@ async function observe(row,spec,meter,fault,scale){
      assert.equal(inputs.filter(e=>!e.rpcId).length,1)
      assert.equal(state.guidedRequests,meter.calls.length)
      if(spec.native){
-       assert.equal(state.writes.filter(w=>w.phase==='confirmed').length,2)
+       assert.equal(state.writes.filter(w=>w.phase==='confirmed').length,spec.scenario?8:2)
        assert.ok(state.frames.every(f=>f.stream===true&&f.usage?.include_usage===true))
-       assert.equal(state.put,2)
+       if(!spec.scenario)assert.equal(state.put,2)
        if(arm!=='single'){
-         assert.equal(used.size,1)
+         if(spec.scenario){
+           const session=state.events.find(e=>e.kind==='input'&&e.primary).session
+           assert.match(session,/^[\w-]+$/)
+           const db=JSON.parse(load(join(project,'.pstack/workspace-tasks',session+'.json')))
+           const workers=db.tasks.filter(t=>t.role==='worker')
+           assert.equal(workers.length,8)
+           assert.ok(workers.at(-1).parentReadOnly&&workers.at(-1).mode==='lite')
+           assert.ok(workers.slice(0,-1).every(t=>t.mode==='standard'&&t.requiredMode==='standard'))
+           assert.equal(used.size,7)
+           assert.deepEqual(state.events.filter(e=>e.kind==='upgrade').map(e=>[e.task,e.revision]),workers.slice(0,-1).map(t=>[t.id,t.revision]))
+         }else assert.equal(used.size,1)
          assert.ok(state.events.some(e=>e.kind==='saved'&&e.mode==='standard'&&e.session))
        }
      }
@@ -403,11 +413,12 @@ async function observe(row,spec,meter,fault,scale){
  save(join(dir,'evidence/audit458.json'),state.quality)
  return state
 }
-export async function run({grant,personal=false,todo=false,fault,native=false,scale=native?10:5}={}){
+export async function run({scenario=false,grant,personal=false,todo=false,fault,native=false,scale=native?10:5}={}){
  process.umask(0o077)
+ if(scenario)assert.ok(native&&todo&&!grant&&!fault&&scale===100)
  const selected=selection(todo),labels=Object.keys(selected)
  if(grant)assert.ok(!native&&!fault&&(!todo||personal),'incompatible flags')
- const spec=grant?liveSession(grant,personal,todo):native?{native:true,profile:nativeProfile,quote:{...fake,context:128000,completion:4096,armTokens:4000000,totalTokens:12000000,armMoney:8000000,totalMoney:24000000}}:{quote:fake,profile:{base:'',patch:'@BROKER@\\n@OBSERVER@\\n    @SETTINGS@',package:{}}}
+ const spec=grant?liveSession(grant,personal,todo):native?{native:true,scenario,profile:nativeProfile,quote:{...fake,context:128000,completion:4096,armTokens:4000000,totalTokens:12000000,armMoney:8000000,totalMoney:24000000}}:{quote:fake,profile:{base:'',patch:'@BROKER@\\n@OBSERVER@\\n    @SETTINGS@',package:{}}}
  if(grant){assert.ok(!native);assert.ok(spec.endpoint&&!fault&&spec.request);scale=1000}
  assert.ok(Number.isSafeInteger(scale)&&scale>=2&&scale<=1000)
  const root=fs.mkdtempSync('/private/tmp/r458-')
