@@ -78,7 +78,13 @@ export function apply(ctx){
      return {running:agent.status!=='idle',queue:[...agent.inbox.nextTurn,...agent.inbox.nextStep],pendingInput:null}
    },
    async wait({sessionId}){await find(sessionId).whenIdle();return this.state({sessionId})},
-   async cancel({sessionId}){return find(sessionId).abort()},
+   async cancel({sessionId}){
+     const agent=find(sessionId)
+     if(agent.status==='idle')return {accepted:true}
+     if(typeof agent.cancel!=='function')throw Error('Unsupported cancellation')
+     const response=await agent.cancel({kind:'user'})
+     return {accepted:response!==false&&response?.accepted!==false}
+   },
    async prompt({sessionId,requestId,content}){
    const {createUserMessage}=await import('file:///Applications/DeepSeek%20Harness.app/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-llm/lib/index.js')
    const agent=ctx.get('agents').get(sessionId)

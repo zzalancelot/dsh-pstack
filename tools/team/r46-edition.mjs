@@ -1,4 +1,5 @@
 export function delivery46(patch,include){
+ stage5(patch,include)
  stage2(patch,include)
  stage3(patch,include)
  stage4(patch,include)
@@ -102,5 +103,44 @@ function stage4(patch,include){
             stopReason(stageUsage(taskEvents(child,task)),task,stageLimits??{})||runtime.query?.(task.sessionId)?.closeout?.verdict==="NOT_VERIFIED")throw Error("Ready requires owner review")
         }
         if (task.goalId && (task.runtimeReady || task.mode === "lite" || task.report && task.report.verdict !== "PASS")) {`])
+}
+function stage5(patch,include){
+ include('r46-operations')
+ patch('workspace-full',['const active = (tree) => {','const active = (tree) => {if(signal.aborted)throw Error("Stale worker host")'])
+ patch('workspace-tasks',['goalId: string,\n      revision: {type:"integer",minimum:1},',`goalId: string,
+      operationId: string,
+      revision: {type:"integer",minimum:1},`],
+ ['if (goalId) return full.control(agent.session.id, { ...args, action: args.action ?? "", goalId });','if (goalId) return full.control(agent.session.id, { ...args, action: args.action ?? "", goalId },"parent",agent);'],
+ ['if (recoverWaiter(task)) recoveredQueue = true;',`if (recoverWaiter(task)) recoveredQueue = true;
+      if(task.status==="running"&&task.sessionId&&!task.pendingWrite&&!task.fileWaits?.length&&
+         data.goals?.some(g=>g.todo&&g.id===task.goalId)&&!task.report&&
+         (task.role==="acceptance"||task.checks?.at(-1)?.version&&!task.checks.at(-1).outputHash)){
+        const runtimeState=await stateOf(task.sessionId).catch(()=>null)
+        if(!runtimeState?.running&&!runtimeState?.queue?.length&&!runtimeState?.pendingInput?.length){
+          task.status="failed";task.stopReason="Interrupted review or check; owner review required"
+          task.error=task.stopReason;task.granted=false;recoveredQueue=true
+        }
+      }`])
+ patch('workspace-full',['async function control(id, args, actor = "parent") {',`const operations=new Map()
+  async function control(id,args,actor="parent",agent){
+    const apply=async()=>{
+      if(args.action==="resume"&&/^hold-\\d+$/.test(args.goalId)){
+        const tree=await open(id),h=tree.data.todoHolds?.find(x=>x.id===args.goalId)
+        if(!h)throw Error("Unknown hold")
+        if(h.status==="resumed"&&h.goal)return {goalId:h.goal,holdId:h.id,replayed:true}
+        const raw=tree.session.snapshotEvents?.().findLast(requestBoundary)
+        const action=holdAction(tree.data,identity(tree.session,raw),requestText(raw))
+        if(!agent||agent.session.id!==id||h.status!=="paused"||h.revision!==args.revision||action?.type!=="resume"||action.id!==h.id)throw Error("Explicit matching resume required")
+        return dispatch(agent,undefined,"resume-"+h.id,undefined,{tasks:[{}]},h.id)
+      }
+      return controlOnce(id,args,actor)
+    }
+    if(args.operationId===undefined)return apply()
+    return operate(operations,id,args,actor,locked,open,save,apply)
+  }
+  async function controlOnce(id, args, actor = "parent") {`],
+ ['import { subscribe,currentProgress }',"import {operate} from './r46-operations.mjs'\nimport { subscribe,currentProgress }"],
+ ['async function dispatch(agent, args, callId, followUpOf, parallel) {','async function dispatch(agent, args, callId, followUpOf, parallel, resumeHold) {'],
+ ['if(pendingHold&&pendingHold.type!', 'if(resumeHold&&(pendingHold?.type!=="resume"||pendingHold.id!==resumeHold))throw Error("Resume input changed");if(pendingHold&&pendingHold.type!'])
 }
 // end
