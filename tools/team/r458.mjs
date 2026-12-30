@@ -16,6 +16,7 @@ import {authorize,personalOnce} from './r458-grant.mjs'
 import {readFileSync,lstatSync,realpathSync} from 'node:fs'
 import {userInfo} from 'node:os'
 import {preflightDigest,nativeDigest} from './r458-grant.mjs'
+import {transport,recover,provedUnsent} from './r458-connect.mjs'
 import {applyGuidance,guidance} from './r458-guidance.mjs'
 import {wallet,model,completion} from './r458-meter.mjs'
 // No-argument entry never contacts a provider. Private artifacts are outside the checkout.
@@ -89,6 +90,7 @@ export async function receiveOnce(request,body,signal){
    }
    return await response.text()
  }catch(error){
+   if(provedUnsent(error))throw error
    const code=error?.cause?.code??error?.code
    const known=['EPIPE','ECONNRESET','ECONNREFUSED','ENOTFOUND','EAI_AGAIN','ETIMEDOUT','ENETUNREACH','EHOSTUNREACH','UND_ERR_SOCKET','UND_ERR_CONNECT_TIMEOUT','UND_ERR_HEADERS_TIMEOUT','UND_ERR_BODY_TIMEOUT','CERT_HAS_EXPIRED','UNABLE_TO_VERIFY_LEAF_SIGNATURE']
    throw Error('provider '+stage+' '+(signal.aborted?'aborted':known.includes(code)?code:'unknown'))
@@ -98,7 +100,7 @@ function liveSession(file,personal){
  const spec=personal?personalOnce(file):authorize(file)
  const key=spec.credentialSource==='dsh-deeptime'?resolve(true):process.env.PSTACK_R458_TOKEN
  if(!key||spec.endpoint!==endpoint)throw Error('No bound credential')
- const request=(body,signal)=>fetch(endpoint,{method:'POST',signal,redirect:'error',headers:{authorization:'Bearer '+key,'content-type':'application/json'},body:JSON.stringify(body)})
+ const request=transport(endpoint,key)
  return {...spec,request}
 }
 const local=name=>fileURLToPath(new URL(name+'.mjs',import.meta.url))
@@ -201,8 +203,20 @@ async function brokerFor(spec,meter,state,fault,fail,signal,remaining,journal,gu
      if(spec.endpoint){
        assert.ok(remaining()>0&&!signal.aborted)
        guard()
-       state.outbound++
-       text=await receiveOnce(spec.request,body,deadline)
+       const call=meter.calls.length
+       try{
+         text=await recover(()=>{
+           guard()
+           assert.ok(remaining()>100&&spec.expires>Date.now()&&spec.quote.expires>Date.now()&&!deadline.aborted)
+           state.outbound++
+           return receiveOnce(spec.request,body,deadline)
+         },deadline,remaining,event=>(state.transport??=[]).push({call,...event}))
+       }catch(e){
+         if(!provedUnsent(e))throw e
+         settle.unsent(e)
+         journal()
+         throw Error('connection unavailable before send')
+       }
      }else{
        if(['timeout','pending','unknown','late','concurrent'].includes(fault))await wait(60000,null,{signal:deadline})
        text=spec.native?stream(body,state):JSON.stringify({usage:fault==='missing'?undefined:{prompt_tokens:7,completion_tokens:2,total_tokens:9}})

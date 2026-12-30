@@ -1,3 +1,4 @@
+import {provedUnsent} from './r458-connect.mjs'
 import assert from 'node:assert/strict'
 export const model='deeptime/deepseek-v4.1-flash-1017'
 const pos=n=>Number.isSafeInteger(n)&&n>0
@@ -23,13 +24,19 @@ export function wallet(q){
      for(const account of [arm,total]){account.tokens+=tokens;account.money+=money}
      const entry={tokens,money,status:'reserved'}
      calls.push(entry)
-     return usage=>{
+     const settle=usage=>{
        const {prompt_tokens:i,completion_tokens:o,total_tokens:n}=usage??{}
        assert.ok(entry.status==='reserved'&&pos(i)&&Number.isSafeInteger(o)&&o>=0&&i<=q.context&&o<=q.completion&&i+o===n,'usage missing or inconsistent')
        const paid=cost(i,o)
        for(const account of [arm,total]){account.tokens-=tokens-n;account.money-=money-paid}
        Object.assign(entry,{status:'settled',i,o,paid})
      }
+     settle.unsent=error=>{
+       assert.ok(entry.status==='reserved'&&provedUnsent(error))
+       for(const account of [arm,total]){account.tokens-=tokens;account.money-=money}
+       entry.status='unsent'
+     }
+     return settle
    }
    return {arm,calls,reserve}
  }}
