@@ -676,7 +676,7 @@ function businessRepair(tree:Tree,goal:Goal,review:GoalTask,group:GoalTask[],ava
   stage(goal,'repair')
 }
 
-export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: () => Capabilities | undefined = () => undefined, roundLimit = 20) {
+export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: () => Capabilities | undefined = () => undefined, roundLimit = 0) {
   const pending = []
   // One disk snapshot for all previously verified outputs, including roots.
   const verified = (tree.data.goals ?? []).filter(g => g.teamId && g.status === 'verified')

@@ -1,3 +1,4 @@
+import { fileWriter, shellWriter } from './write-tools.mjs'
 import type { SessionEvent } from './workspace-domain.mjs'
 
 // Decisions are scoped to one assignment. They describe who acts next,
@@ -19,7 +20,7 @@ export function recoveryDecision(state:{
 }
 
 const observations=new Set(['read','glob','grep','pstack_check','pstack_route','pstack_worker'])
-const mutators=new Set(['write','edit','apply_patch','bash','delete','rename'])
+const mutates=(name:string)=>fileWriter(name)||shellWriter(name)||name==='delete'||name==='rename'
 export function unresolvedEffects(events:SessionEvent[]){
   const pending=new Map<string,string>()
   const completed=new Set<string>()
@@ -34,7 +35,7 @@ export function unresolvedEffects(events:SessionEvent[]){
     const message=data.message
     const id=message?.toolCallId??message?.source?.callId
     if(!id||!pending.has(id))continue
-    if(mutators.has(pending.get(id)!)&&(message?.isError!==false||message.content?.some(p=>p.isError)))return true
+    if(mutates(pending.get(id)!)&&(message?.isError!==false||message.content?.some(p=>p.isError)))return true
     pending.delete(id)
     completed.add(id)
   }

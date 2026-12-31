@@ -81,7 +81,7 @@ async function configuration(stage, load) {
     if (stage !== 'baseline')
         expected.discussionAgents = 2;
     if (stage === 'rollback') {
-        expected.stageLimits.modelCalls = 12;
+        expected.stageLimits.executionTokens = 12;
         expected.models['bug-fix'] = 'demo/new';
     }
     assert.deepEqual(raw, expected);
@@ -90,7 +90,7 @@ async function configuration(stage, load) {
     if (stage === 'rollback')
         return;
     const patch = stage === 'baseline' ? { discussionAgents: 2 }
-        : { stageLimits: { modelCalls: 12 }, models: { 'bug-fix': 'demo/new' } };
+        : { stageLimits: { executionTokens: 12 }, models: { 'bug-fix': 'demo/new' } };
     await saveConfiguration(editor, entry, revision, patch);
     await assert.rejects(saveConfiguration(editor, entry, revision, { discussionAgents: 5 }), { status: 409 });
 }

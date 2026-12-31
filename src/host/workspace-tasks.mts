@@ -993,12 +993,6 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
         const usage = stageUsage(taskEvents(payload.agent.session, task))
         task.stageUsage = usage
         correction = usage.recovery
-        const cap = limits.modelCalls
-        if (task.role === 'worker' && cap && !task.report && !task.routing) {
-          const left = cap - usage.models
-          if (left > 0 && left <= 5) correction ??=
-            'Model calls left including this one: ' + left + '. Finish the authorized work and tests now. Submit pstack_work report before the limit, with honest gaps if blocked.'
-        }
         const reason = task.finalAttempt?.reason ?? stopReason(usage, task, limits)
         // One bounded delivery step on repeated tool failures only. Hard ceilings,
         // cancellations, approval holds and explicit stop requests always win.
@@ -1056,7 +1050,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
           source: { kind: 'pstack-audit', form: 'notice', summary: '工具调用修正' },
           content: [{ type: 'text', text: correction }] }]
       }
-      const limit = limits.acceptanceRounds ?? 20
+      const limit = limits.acceptanceRounds
       if (decision.kind === 'enter' && task?.role === 'acceptance' && limit) {
         const remaining = limit - (task.priorRounds ?? 0) - (task.stageUsage?.rounds ?? 0)
         if (remaining <= 4 || remaining === 8) return { ...decision, messages: [...decision.messages, {

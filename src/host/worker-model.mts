@@ -1,6 +1,5 @@
 import { isNativeRoute, nativeKey, routeDisabled } from '../shared/models.mjs'
-import { occupied, taskEvents } from './workspace-state.mjs'
-import { stageUsage } from './stage-limits.mjs'
+import { occupied } from './workspace-state.mjs'
 import type { FullOptions } from './workspace-services.mjs'
 import type { Task } from './workspace-domain.mjs'
 
@@ -15,7 +14,7 @@ export function memberRoutes({ctx, settings}: Pick<Options,'ctx'|'settings'>) {
 }
 
 export async function switchMember(options: Options, task: Task, key?: string) {
-  const {ctx, settings, assignment, controller, stateOf} = options
+  const {ctx, assignment, controller, stateOf} = options
   const id = task.sessionId
   const allowed = () => memberRoutes(options).find(r => nativeKey(r) === key)
   const route = allowed()
@@ -29,8 +28,6 @@ export async function switchMember(options: Options, task: Task, key?: string) {
   const state = await stateOf(id)
   if (!state || occupied(state) || !task.paused || task.sessionId !== id || agent.session.id !== id ||
       assignment(agent.session)?.taskId !== task.id || !allowed()) throw new Error('Session busy or authorization changed')
-  const cap = settings.stageLimits?.modelCalls
-  if (cap && stageUsage(taskEvents(agent.session,task)).models >= cap) throw new Error('Model budget exhausted')
   const previous = model.current()
   if (!previous) throw new Error('无法确认当前模型，可选择新会话交接')
   try {

@@ -89,7 +89,7 @@ export const Config = schema === undefined
     persistentTeam: schema.union([schema.const('off'), schema.const('lite'), schema.const('standard')]).default('off').description('Full 常驻团队，standard 工程任务逐单申请升级'),
     defaultTaskMode: schema.union([schema.const('standard'), schema.const('full')]).default(DEFAULTS.defaultTaskMode).description('新会话默认模式 standard 或 full'),
     stageLimits: schema.object(Object.fromEntries(Object.entries(DEFAULTS.stageLimits)
-      .map(([name, value]) => [name, schema.number().min(0).default(value)]))).description('Full 阶段预算和修订上限'),
+      .map(([name, value]) => [name, schema.number().min(0).default(value)]))).description('Full 阶段预算与止损，0 表示不限'),
     taskConcurrency: schema.number().min(0).max(8).default(DEFAULTS.taskConcurrency).description('多会话默认不限并发（0），可指定 1–8。'),
     discussionAgents: schema.number().min(1).max(5).default(DEFAULTS.discussionAgents).description('每阶段参与 Agent 的人数上限，整数 1–5，默认 3；工作阶段默认使用上限，独立评审阶段默认 1。'),
     efforts: schema

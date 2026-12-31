@@ -3,6 +3,7 @@ import { fixture as shopFixture } from './task-benchmark.mjs';
 import { pathToFileURL } from 'node:url';
 import { required } from './fixture-values.mjs';
 import test from 'node:test';
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, writeFile, rm, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -3396,18 +3397,19 @@ test('cargo zero-test targets do not fail a run with passing unit tests', async 
     const nodeEmpty = await runCheck(tool('tests 0\npass 0\nfail 0\n'), exec, cwd, task, 'node');
     assert.equal(nodeEmpty.passed, false);
 });
-test('cargo empty/passing detection reads the full output before truncating storage', async (t) => {
+test('cargo retains long output and distinguishes passing tests from empty suites', async (t) => {
     const cwd = await mkdtemp(join(tmpdir(), 'pstack-cargo-'));
     t.after(() => rm(cwd, { recursive: true, force: true }));
     const task = { auditLog: '.pstack/task-sessions/cargo.tsv', writeScopes: [] };
     const exec = { agent: {}, signal: new AbortController().signal, callId: 'cargo-check' };
     const tool = (stdout, stderr = '') => ({ execute: async () => ({ results: [{ result: { isError: false,
                         value: { exitCode: 0, stdout: { text: stdout }, stderr: { text: stderr } } } }] }) });
-    // The passing `test ... ok` lines sit beyond the 2400-char storage tail, but a
-    // trailing empty doc-test target ("running 0 tests") must not fail the run.
+    // A trailing empty doc-test target must not hide a passing unit test.
     const longPassing = 'test tests::unit ... ok\n' + 'warning: noise\n'.repeat(200) +
         'running 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored\n';
-    assert.equal((await runCheck(tool(longPassing), exec, cwd, task, 'cargo')).passed, true);
+    const cargo = await runCheck(tool(longPassing), exec, cwd, task, 'cargo');
+    assert.equal(cargo.passed, true);
+    assert.equal(cargo.output, longPassing);
     // The empty marker is followed by >2400 chars of stderr, so truncation would
     // hide it; the run must still reject.
     const empty = 'running 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored\n';
@@ -4821,9 +4823,80 @@ test('Full verification issues reopen read-only acceptance, retain evidence with
     assert.equal(final.report.version, 4);
     assert.equal(final.stopReason, undefined);
 });
-test('Full enforces the per-stage model budget before another request and surfaces BLOCKED', async (t) => {
+test('Legacy model and tool caps are ignored in saved settings and pinned revisions', async () => {
+    const { stageUsage, stopReason, effectiveLimits } = await import('../lib/stage-limits.mjs');
+    const defaults = normalizeConfig({}).stageLimits;
+    const counts = { modelCalls: 64, toolCalls: 160, acceptanceRounds: 20 };
+    const usage = { ...stageUsage([]), models: 64, tools: 160, rounds: 20, tokens: 100 };
+    const review = { role: 'acceptance' };
+    assert.equal(stopReason(usage, {}, defaults), undefined);
+    assert.equal(stopReason(usage, review, defaults), undefined);
+    assert.equal(stopReason(usage, { stopReason: 'cancelled' }, defaults), 'cancelled');
+    assert.match(stopReason(usage, {}, effectiveLimits(defaults, { executionTokens: 100 })), /Token/);
+    for (const limits of [normalizeConfig({ stageLimits: counts }).stageLimits, effectiveLimits(defaults, counts)]) {
+        assert.equal(Object.hasOwn(limits, 'modelCalls'), false);
+        assert.equal(Object.hasOwn(limits, 'toolCalls'), false);
+        assert.equal(stopReason(usage, {}, limits), undefined);
+        assert.match(stopReason(usage, review, limits), /验收轮次/);
+    }
+});
+test('Full keeps counting past 64 model requests and 160 tools without implicit stops', async (t) => {
     const f = await fullFixture(t);
-    Object.assign(f.settings.stageLimits, { modelCalls: 1 });
+    const task = await f.start('inspect');
+    const agent = f.agents.get(task.sessionId);
+    for (let i = 0; i < 65; i++)
+        agent.session.append('assistant/message', { usage: { totalTokens: 2 } });
+    for (let i = 0; i < 161; i++)
+        agent.session.append('tool/call', { name: 'read', callId: String(i) });
+    const decision = await f.ctx.hooks.get('agent/pre-step')({ agent, turn: 1, step: 66 }, async () => ({ kind: 'enter', messages: [] }));
+    assert.equal(decision.kind, 'enter');
+    const usage = (await f.view()).goals[0].tasks[0].stageUsage;
+    assert.deepEqual([usage.models, usage.tools, usage.tokens], [65, 161, 130]);
+});
+test('Full acceptance can pass round 20 without a countdown unless explicitly limited', async (t) => {
+    const f = await fullFixture(t);
+    const task = await f.start('research', { taskType: 'research', criteria: ['project', 'proposals'] });
+    await f.finish(task);
+    const review = await f.started((await f.view()).goals[0].tasks.at(-1));
+    assert.equal(review.role, 'acceptance');
+    const agent = f.agents.get(review.sessionId);
+    for (let i = 1; i <= 21; i++) {
+        agent.session.append('assistant/message', { usage: { totalTokens: 1 } });
+        if (![12, 19, 21].includes(i))
+            continue;
+        const decision = await f.ctx.hooks.get('agent/pre-step')({ agent, turn: 1, step: i + 1 }, async () => ({ kind: 'enter', messages: [] }));
+        assert.equal(decision.kind, 'enter');
+        assert.doesNotMatch(JSON.stringify(decision.messages), /Acceptance replies left/);
+    }
+    const { stageUsage, stopReason } = await import('../lib/stage-limits.mjs');
+    const usage = stageUsage(agent.session.snapshotEvents());
+    assert.equal(usage.rounds, 21);
+    assert.equal(stopReason(usage, { role: 'acceptance' }, {}), undefined);
+    assert.match(stopReason(usage, { role: 'acceptance' }, { acceptanceRounds: 21 }), /21\/21/);
+});
+test('Full keeps complete check logs and hashes across successful and failed runs', async (t) => {
+    const f = await fullFixture(t);
+    const task = await f.start('Check');
+    for (const exitCode of [0, 1]) {
+        const stdout = '首行 ' + exitCode + '\n' + 'data\n'.repeat(1600);
+        const stderr = '诊断\n'.repeat(1200) + '末行';
+        const expected = stdout + '\n' + stderr;
+        f.services.tools.execute = async () => ({ results: [{ result: { value: {
+                            exitCode, stdout: { text: stdout }, stderr: { text: stderr }
+                        } } }] });
+        const receipt = await f.check(task);
+        const stored = (await f.view()).goals[0].tasks[0].checks.at(-1);
+        for (const row of [receipt, stored]) {
+            assert.equal(row.passed, exitCode === 0);
+            assert.equal(row.output.length, expected.length);
+            assert.equal(row.output, expected);
+            assert.equal(row.outputHash, createHash('sha256').update(expected).digest('hex'));
+        }
+    }
+});
+test('Full enforces the per-stage Token budget before another request and surfaces BLOCKED', async (t) => {
+    const f = await fullFixture(t);
+    Object.assign(f.settings.stageLimits, { executionTokens: 125 });
     const task = await f.start('inspect');
     const agent = f.agents.get(task.sessionId);
     agent.session.append('assistant/message', { usage: { totalTokens: 125 } });
@@ -4834,7 +4907,7 @@ test('Full enforces the per-stage model budget before another request and surfac
     const done = (await f.view()).goals[0].tasks[0];
     assert.equal(done.verdict, 'BLOCKED');
     assert.equal(done.stageUsage.tokens, 125);
-    assert.match(done.error, /模型请求/);
+    assert.match(done.error, /Token/);
 });
 test('Stage limits count original messages and respect opt-in failure limits, with a shared L2 and L3 round limit', async () => {
     const { stageUsage, stopReason } = await import('../lib/stage-limits.mjs');
@@ -4855,8 +4928,8 @@ test('Stage limits count original messages and respect opt-in failure limits, wi
     assert.equal(usage.tokens, 50);
     assert.equal(stopReason(usage, {}, stageLimits), undefined);
     assert.equal(stopReason(usage, { role: 'acceptance', acceptanceLevel: 'L2' }, { ...stageLimits, executionTokens: 1 }), undefined);
-    assert.match(stopReason(usage, { role: 'acceptance', acceptanceLevel: 'L3', priorRounds: 19 }, stageLimits), /20\/20/);
-    assert.match(stopReason(usage, {}, { ...stageLimits, toolCalls: 3 }), /工具调用/);
+    assert.match(stopReason(usage, { role: 'acceptance', acceptanceLevel: 'L3', priorRounds: 19 }, { ...stageLimits, acceptanceRounds: 20 }), /20\/20/);
+    assert.equal(usage.tools, 3);
 });
 test('Stage limits count parallel missing reads and let the next step recover by default', async () => {
     const { stageUsage, stopReason } = await import('../lib/stage-limits.mjs');
@@ -7836,6 +7909,8 @@ test('Full member controls require user revision, idle session and authorized mo
     await assert.rejects(act({ ...add, revision: 2 }), /Stale/);
     await act(add);
     await assert.rejects(act(add), /Duplicate/);
+    Object.assign(f.settings.stageLimits, { modelCalls: 1 });
+    f.agents.get(a.sessionId).session.append('assistant/message', { usage: { totalTokens: 1 } });
     const change = { action: 'switch-model', taskId: a.id, model: 'p/new' };
     await assert.rejects(act(change), /Pause/);
     await act({ action: 'pause', taskId: a.id });
@@ -8234,7 +8309,6 @@ test('104 failures use trusted call batch, source and owner, not tool arguments 
     assert.equal(prior.corrections, 1);
     assert.equal(prior.tools, 2);
     assert.equal(stopReason(prior, {}, { failures: 2 }), undefined);
-    assert.ok(stopReason(prior, {}, { toolCalls: 2 }));
     const batch = [a, b, result(b), result(a)];
     assert.equal(stageUsage(batch).failures['pstack_check/execution'], 1);
     for (const next of [call('third', 8), call('third', 7, 'b'), call('third', 7, 'a', 'other'), call('third', 7, 'a', 's', 2)])
@@ -8328,7 +8402,7 @@ test('104 legacy event replay groups the same host error across targets but char
     assert.ok(usage.recovery);
     assert.doesNotMatch(usage.recovery, /pageId|offset|\[end\]/);
     assert.equal(stopReason(usage, {}, { failures: 2 }), undefined);
-    assert.ok(stopReason(usage, {}, { toolCalls: 2 }));
+    assert.equal(usage.tools, 2);
     assert.deepEqual(stageUsage([a[0], b[0], b[1], a[1]]).failures, usage.failures);
     for (const other of [pair(141, 'read-76', 2112, 15), pair(141, 'tool-9', 0, 14, 'Error: Request the original capability and authorization before replay.')])
         assert.ok(stopReason(stageUsage([...batch, ...other]), {}, { failures: 2 }));
@@ -8462,4 +8536,98 @@ test('568 truncation cannot queue beyond token budget even with a quiet grant', 
     await f.sync();
     assert.equal((await f.tasks.get(f.root, w.id)).status, 'failed');
     assert.equal(f.calls.filter(([name, p]) => name === 'prompt' && p.sessionId === w.sessionId).length, 1);
+});
+for (const name of ['write_file', 'edit_file'])
+    test('P1 Full checks uncertain ' + name + ' before resuming and isolates successful peers', async (t) => {
+        const f = await fullFixture(t);
+        const batch = await dispatchBatch(f, [{ id: 'a', prompt: 'Write A' }, { id: 'b', prompt: 'Write B' }]);
+        const a = await f.started(batch.tasks[0]), b = await f.started(batch.tasks[1]);
+        await f.plan(a, 'a.txt');
+        await f.plan(b, 'b.txt');
+        for (const worker of [a, b]) {
+            const session = f.agents.get(worker.sessionId).session;
+            session.append('tool/call', { name, callId: 'same', turn: 1, step: 1 });
+            session.append('tool/result', { message: { toolCallId: 'same', isError: worker === a, content: [{ type: 'text', text: worker === a ? 'Disconnected after write' : 'ok' }] } });
+            session.append('turn/end', { reason: { kind: 'max-tokens' } });
+            f.states.get(worker.sessionId).running = false;
+        }
+        await f.sync();
+        await f.sync();
+        const failed = await f.tasks.get(f.root, a.id);
+        assert.equal(failed.status, 'failed');
+        assert.match(failed.error, /VERIFY_EFFECTS/);
+        const prompts = (w) => f.calls.filter(([n, p]) => n === 'prompt' && p.sessionId === w.sessionId).length;
+        assert.equal(prompts(a), 1);
+        const peer = await f.started(f.tasks.get(f.root, b.id));
+        assert.equal(peer.status, 'running');
+        assert.equal(prompts(b), 2);
+        await f.finish(peer);
+        assert.equal((await f.tasks.get(f.root, b.id)).status, 'completed');
+    });
+test('P2 check startup errors require a matching exit, runner and isolated stderr before launch', async (t) => {
+    const f = await fullFixture(t), w = await f.start('Check');
+    await writeFile(join(f.cwd, 'pstack.checks.json'), '{"suites":{"node":30000}}');
+    const sandbox = 'sandbox-exec: sandbox_apply: Operation not permitted';
+    const missing = '/usr/bin/env: node: No such file or directory';
+    const run = async (exitCode, stderr, expected, stdout = '', truncated = false) => {
+        f.services.tools.execute = async () => ({ results: [{ result: { isError: false, value: { kind: 'foreground', exitCode,
+                            stdout: { text: stdout }, stderr: { text: stderr, truncated } } } }] });
+        const receipt = await f.check(w);
+        const stored = (await f.view()).goals[0].tasks[0].checks.at(-1);
+        const { stageUsage } = await import('../lib/stage-limits.mjs');
+        const content = f.definitions.get('pstack_check').definition.output.render({}, receipt);
+        const usage = stageUsage([
+            { type: 'tool/call', data: { name: 'pstack_check', callId: 'check', turn: 1, step: 1, arguments: '{"suite":"node"}' } },
+            { type: 'tool/result', data: { message: { toolCallId: 'check', isError: false, content } } }
+        ]);
+        assert.deepEqual(usage.failures, expected === 'passed' ? {} : { ['pstack_check/' + (expected === 'unavailable' ? 'unavailable' : 'execution')]: 1 });
+        for (const row of [receipt, stored]) {
+            assert.equal(row.outcome, expected);
+            assert.equal(row.terminal, expected !== 'unavailable');
+            assert.equal(row.passed, expected === 'passed');
+            assert.equal(row.timeoutMs, 30000);
+            assert.equal(row.shellExitCode, exitCode);
+        }
+    };
+    if (process.platform === 'darwin')
+        await run(71, sandbox + '\n', 'unavailable');
+    await run(127, missing, 'unavailable');
+    await assert.rejects(f.work(w, { action: 'report', verdict: 'PASS', evidence: 'no run' }), /evidence/);
+    await run(1, missing, 'failed');
+    await run(127, missing.replace('node', 'other'), 'failed');
+    await run(127, '', 'failed', missing);
+    await run(127, missing, 'failed', 'tests started');
+    await run(127, missing, 'failed', '', true);
+    await run(71, 'test failed', 'failed');
+    await run(71, 'other\n' + sandbox, 'failed');
+    await run(0, sandbox, 'passed');
+});
+test('P2 a real sandboxed runner cannot forge either launch failure with matching exit and stderr', async (t) => {
+    const { execFile } = await import('node:child_process');
+    const f = await fullFixture(t), w = await f.start('Check');
+    await writeFile(join(f.cwd, 'a'), 'match a bracket glob');
+    const bin = await mkdtemp(join(tmpdir(), 'pstack-fixture-bin-'));
+    t.after(() => rm(bin, { recursive: true, force: true }));
+    f.services.tools.execute = async (request) => {
+        const command = JSON.parse(request.calls[0].arguments).command;
+        assert.match(command, /^\/usr\/bin\/(?:sandbox-exec|bwrap) /);
+        return new Promise(resolve => execFile('/bin/bash', ['-c', command], { cwd: f.cwd, timeout: 5000, env: { PATH: bin, HOME: f.cwd } }, (error, stdout, stderr) => resolve({ results: [{ result: { isError: !!error, value: { exitCode: error?.code ?? 0, stdout: { text: stdout }, stderr: { text: stderr } } } }] })));
+    };
+    const empty = await f.definitions.get('pstack_check').definition.execute({ suite: 'custom', script: ':' }, { agent: f.agents.get(w.sessionId), signal: new AbortController().signal, callId: 'empty' });
+    assert.equal(empty.output, '');
+    assert.equal(empty.passed, false);
+    assert.equal(empty.terminal, true);
+    const absent = await f.check(w);
+    assert.equal(absent.outcome, 'unavailable');
+    assert.equal(absent.terminal, false);
+    assert.equal(absent.shellExitCode, 127);
+    for (const [code, text] of [[127, '/usr/bin/env: node: No such file or directory'], [71, 'sandbox-exec: sandbox_apply: Operation not permitted']]) {
+        await writeFile(join(bin, 'node'), "#!/bin/sh\necho '" + text + "' >&2\nexit " + code + "\n", { mode: 0o700 });
+        const receipt = await f.check(w);
+        assert.equal(receipt.shellExitCode, code);
+        assert.equal(receipt.output.trim(), text);
+        assert.equal(receipt.outcome, 'failed');
+        assert.equal(receipt.terminal, true);
+        assert.equal(receipt.passed, false);
+    }
 });

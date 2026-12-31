@@ -1,3 +1,4 @@
+import { writers } from './write-tools.mjs'
 import { idleDefaults, isIdlePolicy, type IdlePolicy, type ToolGroup } from '../shared/tool-idle.mjs'
 import { isRecord } from '../shared/contracts.mjs'
 import type { Agent, CapabilityContext, Entry, Event, Job, Prompt, Session, State, TaskView, Tool } from './capability-services.mjs'
@@ -15,7 +16,7 @@ export const observations = new Set([
   'remote_list_workspaces', 'remote_list_presets', 'remote_list_host_web_services', 'remote_get_operation',
 ])
 export const leasedTool = (name: string) => /^(?:artemis_|mobile_|browser_)/.test(name)
-export const writers = new Set(['write','edit','write_file','edit_file'])
+export { writers }
 const core = new Set(['pstack_work','pstack_check','pstack_resource'])
 const standard = new Set(['pstack_verify','pstack_closeout','pstack_collaboration','pstack_subagent','pstack_implement','wait_agent','close_agent'])
 export const selectable = ['filesystem.read', 'filesystem.write', 'browser', 'mobile', 'remote.read']

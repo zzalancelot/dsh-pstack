@@ -1,3 +1,4 @@
+import { fileWriter, shellWriter } from './write-tools.mjs'
 import { createNative,installCreationGuard } from './creation.mjs'
 import { createCloseout, type DeliveryIssue, type DeliveryReview } from './closeout.mjs'
 import { preflightSession, workspaceOf, type Preflight, type Candidate, type Observations } from './preflight.mjs'
@@ -38,8 +39,6 @@ const selectionUsageError = (args: Arguments) => explicitSelection(args) && (
   !['provider', 'model'].every(key => typeof args[key] === 'string' && args[key].trim()) ||
   (args.reasoning_effort !== undefined && (typeof args.reasoning_effort !== 'string' || !args.reasoning_effort.trim()))
 ) ? 'pstack: 原生 subagent 要求同时提供非空 provider 和 model；reasoning_effort 也不能单独提供或为空。请用 pstack_implement 或 pstack_subagent 自动解析绑定。' : ''
-const fileWriter = (name: string) => /^(write|edit|apply_patch|write_file|edit_file)$/.test(name)
-const shellWriter = (name: string) => /^(bash|shell)$/.test(name)
 const codingRoles = new Set(['feature-refactoring', 'bug-fix', 'perf-issue', 'hillclimb'])
 
 /** Preflight waits for entry consent, then reads the host's effective policy. */

@@ -1,3 +1,4 @@
+import { writers } from './write-tools.mjs'
 import { taskCwd } from './team-workspace.mjs'
 import { existsSync, readFileSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
@@ -94,7 +95,7 @@ export function createWorkerAssignments(ctx: WorkspaceContext, options: Assignme
         'schedule_create', 'schedule_edit', 'schedule_list', 'schedule_view', 'job_kill', 'job_list', 'job_output')
       if (job.mode === 'lite') deny.push('subagent', 'subagent_fork', 'spawn_agent', 'list_agents', 'send_message', 'wait_agent', 'list_subagent_models')
     }
-    if (policy?.readOnly) deny.push('write', 'edit', 'write_file', 'edit_file', 'apply_patch', 'pstack_implement')
+    if (policy?.readOnly) deny.push(...writers, 'apply_patch', 'pstack_implement')
     if (policy?.noDelegation) deny.push('subagent', 'subagent_fork', 'spawn_agent', 'workflow', 'pstack_delegate', 'pstack_subagent', 'pstack_implement')
     const dispose = scoped.restrict({ deny: [...new Set(deny)] })
     prior?.dispose?.()

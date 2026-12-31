@@ -24,9 +24,7 @@ class RequestError extends Error {
 }
 const stageDefaults = Object.freeze({
   executionTokens: 0,
-  acceptanceRounds: 20,
-  modelCalls: 64,
-  toolCalls: 160,
+  acceptanceRounds: 0,
   failures: 0
 });
 export {

@@ -1,3 +1,4 @@
+import { stageDefaults } from '../shared/contracts.mjs'
 import {recoveryDecision} from './worker-recovery.mjs'
 import type { StageLimits } from './settings.mjs'
 
@@ -142,6 +143,7 @@ export function stageUsage(events: StageEvent[]) {
     const checkFailed=check&&!msg.isError&&receipt.passed===false&&receipt.stopped!==true&&
       typeof receipt.id==='string'&&receipt.suite===args.suite&&typeof receipt.terminal==='boolean'&&
       Number.isInteger(receipt.exitCode)&&Number.isInteger(receipt.shellExitCode)
+    const launchFailed=checkFailed && receipt.terminal===false && receipt.outcome==='unavailable'
     const failed = checkFailed || msg.isError || msg.content?.some(p => p.type === 'tool-result' && p.isError)
     // Warn about a read loop without treating valid reads as failures.
     if (!failed && call.name === 'read' && typeof args.file_path === 'string') {
@@ -159,7 +161,7 @@ export function stageUsage(events: StageEvent[]) {
       const cause = call.name === 'read' && /^Error: cannot read ".*": not found$/.test(message)
         ? 'missing path' : message
       // Page IDs and offsets select data, not the cause of a failed replay.
-      const batch = batchKey(JSON.stringify([checkFailed?'execution':'host',cause]))
+      const batch = batchKey(JSON.stringify([launchFailed?'unavailable':checkFailed?'execution':'host',cause]))
       if (batches.has(batch)) continue
       batches.add(batch)
     }
@@ -173,7 +175,7 @@ export function stageUsage(events: StageEvent[]) {
     }
     if (call.name === 'pstack_check') {
       const interrupted=/^(?:Error: )?\[PSTACK_CHECK_(TIMEOUT|CANCELLED|UNAVAILABLE|INCOMPLETE|INVALID_CONFIG)\]/.exec(text)?.[1]
-      const category = checkFailed||!failed?'execution': interrupted?.toLowerCase() ?? (/no sandbox backend|sandbox.*unavailable/i.test(text) ? 'sandbox' :
+      const category = launchFailed?'unavailable':checkFailed||!failed?'execution': interrupted?.toLowerCase() ?? (/no sandbox backend|sandbox.*unavailable/i.test(text) ? 'sandbox' :
         /Inventory only supports|Inventory requires|policy|permission denied/i.test(text) ? 'policy' :
         /Invalid|accepts no|do not accept scripts|unknown suite/i.test(text) ? 'arguments' : 'execution')
       const reason = key + '/' + category
@@ -189,10 +191,13 @@ export function stageUsage(events: StageEvent[]) {
 // Reuse the admission ceiling during idle recovery. A revision may have
 // pinned a tighter limit than the current plugin setting.
 export function effectiveLimits(settings?:Partial<StageLimits>,pinned?:Partial<StageLimits>){
-  const limits={...settings}
-  if(pinned)for(const key of Object.keys(pinned) as (keyof StageLimits)[]){
-    const n=pinned[key]
-    if(n&&(!limits[key]||n<limits[key]!))limits[key]=n
+  // Old revisions can carry retired settings. Only merge supported limits.
+  const limits: StageLimits = { ...stageDefaults }
+  for (const key of Object.keys(stageDefaults) as (keyof StageLimits)[]) {
+    const current = settings?.[key]
+    const saved = pinned?.[key]
+    if (saved && (!current || saved < current)) limits[key] = saved
+    else if (current !== undefined) limits[key] = current
   }
   return limits
 }
@@ -200,13 +205,11 @@ export function effectiveLimits(settings?:Partial<StageLimits>,pinned?:Partial<S
 export function stopReason(usage: ReturnType<typeof stageUsage>, task: BudgetTask, limits: Partial<StageLimits>) {
   if (task.stopReason) return task.stopReason
   const acceptance = task.role === 'acceptance'
-  const limit = limits.acceptanceRounds ?? 20
+  const limit = limits.acceptanceRounds
   const used = (task.priorRounds ?? 0) + usage.rounds
   if (acceptance && limit && used >= limit) return '验收轮次已用完（' + used + '/' + limit + '）'
   const budget = !acceptance && limits.executionTokens
   if (budget && usage.tokens >= budget) return 'Token 预算已用完（' + usage.tokens + '/' + budget + '）'
-  if (!acceptance && limits.modelCalls && usage.models >= limits.modelCalls) return '模型请求达到上限 ' + limits.modelCalls
-  if (limits.toolCalls && usage.tools >= limits.toolCalls) return '工具调用达到上限 ' + limits.toolCalls
   for (const [key, count] of Object.entries(usage.failures)) {
     if (limits.failures && count >= limits.failures) return key + ' 连续失败 ' + count + ' 次'
   }

@@ -1,3 +1,4 @@
+import { fileWriter } from './write-tools.mjs'
 interface Agent {
   session: { header: { agentPreset?: string }; append(type: 'sandbox/mode', data: {mode: 'read-only'}): void }
 }
@@ -23,7 +24,7 @@ export function readonlyDenial(exec: Execution) {
   if (exec.agent?.session.header.agentPreset !== READONLY_PRESET) return
   const reason = exec.arguments?.sandbox_permissions !== undefined
     ? '只读研究代理不能申请扩大沙箱权限。'
-    : /^(?:write|edit|apply_patch|write_file|edit_file|subagent(?:_fork)?|pstack_delegate|pstack_subagent|pstack_implement|pstack_resource|pstack_task_\w+|pstack_pill)$/.test(exec.name)
+    : fileWriter(exec.name) || /^(?:subagent(?:_fork)?|pstack_delegate|pstack_subagent|pstack_implement|pstack_resource|pstack_task_\w+|pstack_pill)$/.test(exec.name)
       ? '只读研究代理不能写入文件或继续委派。' : ''
   if (reason) return { reason: `[${READONLY_CODE}] ${reason}`, info: { code: READONLY_CODE } }
   return undefined

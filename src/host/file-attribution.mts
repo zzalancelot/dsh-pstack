@@ -1,3 +1,4 @@
+import { writers } from './write-tools.mjs'
 import { isRecord } from '../shared/contracts.mjs'
 
 interface Proof { path: string; beforeHash: string; afterHash: string }
@@ -89,7 +90,7 @@ export function createFileAttribution(cwd: string, decisionLog: string, getRoute
       const id = identified ? `${actor}:${callId}` : Symbol('unidentified-mutator')
       if (records.has(id)) return records.get(id)
       const path = isRecord(args) ? args.file_path ?? args.path : undefined
-      const known = identified && /^(write|edit|write_file|edit_file)$/.test(name) && typeof path === 'string'
+      const known = identified && writers.has(name) && typeof path === 'string'
       const canonical = known ? target(path, actorCwd) : null
       const paths = canonical ? [canonical] : []
       const record: Mutation = { id, callId, actor, runId, name, known, paths, route: getRoute(actor), conflict: false, done: false,

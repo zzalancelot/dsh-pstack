@@ -861,3 +861,25 @@ test('568 Standard defers duplicate transport events to native recovery and stop
     assert.equal(await finish('d', async () => { ctrl.abort(); return { kind: 'retry' }; }), undefined);
     assert.equal(blocked, 1);
 });
+test('P1 Standard checks write aliases before native retry and accepts successful receipts', async (t) => {
+    const f = await fixture(t);
+    const { standardWorkers } = await import('../lib/standard-workers.mjs');
+    const parent = { id: 'parent', snapshotEvents: () => [] };
+    f.services.sessions = { get: () => parent };
+    const blocked = [];
+    const workers = standardWorkers(f.ctx, { isActive: () => true, transport: (_, id) => blocked.push(id) }, f.make(), f.abort.signal);
+    for (const name of ['write_file', 'edit_file'])
+        for (const failure of [true, false]) {
+            const id = name + String(failure);
+            const events = [{ type: 'turn/start', seq: 0, data: { turn: 1 } }, { type: 'tool/call', seq: 1, data: { name, callId: 'write' } },
+                { type: 'tool/result', seq: 2, data: { message: { source: { callId: 'write' }, isError: failure, content: [] } } }];
+            const agent = { session: { id, header: { parentSession: 'parent', origin: 'subagent', agentPreset: 'pstack-readonly' }, snapshotEvents: () => events },
+                followup: () => assert.fail('must not replay a mutation') };
+            workers.attach(agent);
+            let native = 0;
+            await f.hooks['agent/request-finish']({ agent, signal: f.abort.signal, turn: 1, step: 2, attemptId: 'attempt',
+                reason: { kind: 'error', failure: { code: 'TRANSPORT' } } }, async () => { native++; return { kind: 'retry' }; });
+            assert.equal(native, failure ? 0 : 1);
+            assert.equal(blocked.includes(id), failure);
+        }
+});

@@ -84,10 +84,10 @@ async function configuration(stage: string, load: LoadModule) {
   const entry = { options: { config: await json(file) } }
   const editor = { async edit(_: unknown, change: (current: Fixture) => object) { await save(file, change(await json(file))) } }
   const { raw, revision, config } = readConfiguration({ fiber: { entry }, get: () => editor }, {})
-  const expected: typeof original & { discussionAgents?: number; stageLimits: { modelCalls?: number } } = structuredClone(original)
+  const expected: typeof original & { discussionAgents?: number; stageLimits: { executionTokens?: number } } = structuredClone(original)
   if (stage !== 'baseline') expected.discussionAgents = 2
   if (stage === 'rollback') {
-    expected.stageLimits.modelCalls = 12
+    expected.stageLimits.executionTokens = 12
     expected.models['bug-fix'] = 'demo/new'
   }
   assert.deepEqual(raw, expected)
@@ -95,7 +95,7 @@ async function configuration(stage: string, load: LoadModule) {
   assert.equal(config.autoAuthorizeModels, false)
   if (stage === 'rollback') return
   const patch = stage === 'baseline' ? { discussionAgents: 2 }
-    : { stageLimits: { modelCalls: 12 }, models: { 'bug-fix': 'demo/new' } }
+    : { stageLimits: { executionTokens: 12 }, models: { 'bug-fix': 'demo/new' } }
   await saveConfiguration(editor, entry, revision, patch)
   await assert.rejects(saveConfiguration(editor, entry, revision, { discussionAgents: 5 }), { status: 409 })
 }

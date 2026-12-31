@@ -22,7 +22,7 @@ interface Terminal {
   sandbox?:{denied?:boolean}
   exitCode?: number
   stdout?: {text?: string}
-  stderr?: {text?: string}
+  stderr?: {text?: string, truncated?: boolean}
   aborted?: boolean
   timedOut?: boolean
 }
@@ -270,6 +270,21 @@ export function localRead(request:string,suite:string,script?:string){
   if(!urls?.includes(match[2]))return
   return {port:Number(match[3]),command:'/usr/bin/curl -q --noproxy '+quote('*')+' -fsS -- '+quote(match[2])}
 }
+// The launcher runs inside the existing sandbox. Emit a prefix before any
+// project code can print a lookalike launch diagnostic. Forward argv verbatim.
+const startedPrefix='[pstack:runner-started]'
+const launcher='/bin/sh -c '+quote(
+  'if command -v "$1" >/dev/null; then printf "%s\\n" "'+startedPrefix+'" >&2 || exit 1; fi; exec /usr/bin/env "$@"'
+)+' pstack-check '
+function launchUnavailable(value:Terminal, runner:string) {
+  if(value.stdout?.text || value.stderr?.truncated)return false
+  const stderr=value.stderr?.text?.trimEnd()
+  if(value.exitCode===71 && process.platform==='darwin')
+    return stderr==='sandbox-exec: sandbox_apply: Operation not permitted'
+  return value.exitCode===127 && (stderr==='/usr/bin/env: '+runner+': No such file or directory' ||
+    stderr==='env: '+runner+': No such file or directory' || stderr==='/usr/bin/env: ‘'+runner+'’: No such file or directory')
+}
+
 export async function runCheck(tools: Registry, exec: Execution, cwd: string, task: Task, suite: string, script?: string, provider?: SeatbeltProvider, pinnedFile?:string,request='',shell?:ShellLimits,root=cwd,jobs?:CheckJobs) {
   const timeoutMs=await checkTimeout(root,suite,suiteNames,request,shell)
   const cancelled=()=>new CheckInterrupted('cancelled','Check cancelled.',timeoutMs)
@@ -299,7 +314,7 @@ export async function runCheck(tools: Registry, exec: Execution, cwd: string, ta
       scratch.push('PSTACK_TASK_' + name.toUpperCase() + '=' + quote(path))
     }
     if (suite === 'build') scratch.push('GRADLE_USER_HOME=' + quote(join(dir, 'gradle')))
-    const inner = '/usr/bin/env GIT_OPTIONAL_LOCKS=0 PYTHONDONTWRITEBYTECODE=1 ' + scratch.join(' ') + ' ' + body
+    const inner = '/usr/bin/env GIT_OPTIONAL_LOCKS=0 PYTHONDONTWRITEBYTECODE=1 ' + scratch.join(' ') + ' ' + launcher + body
     const command = sandbox + ' ' + inner
     const before = await projectFingerprint(cwd, task.auditLog, task.writeScopes)
     const started = Date.now()
@@ -343,19 +358,19 @@ export async function runCheck(tools: Registry, exec: Execution, cwd: string, ta
       throw new CheckInterrupted('incomplete','No terminal test result. Report BLOCKED.',timeoutMs)
     const after=await projectFingerprint(cwd,task.auditLog,task.writeScopes)
     if(exec.signal?.aborted)throw cancelled()
-    const full = [value.stdout?.text, value.stderr?.text].filter(Boolean).join('\n')
+    const unavailable=launchUnavailable(value,body.split(' ',1)[0]!)
+    const stderr=value.stderr?.text??''
+    const diagnostic=stderr.startsWith(startedPrefix+'\n')?stderr.slice(startedPrefix.length+1):stderr===startedPrefix?'':stderr
+    const full = [value.stdout?.text, diagnostic].filter(Boolean).join('\n')
     // A logging tail can exit successfully after a failed inner command.
-    // Inspect the full stream, before truncation. Keep both exit codes.
+    // Keep both exit codes and the same host output used for the digest.
     const failures = script ? [...full.matchAll(/(?:^|\s)((?:[\w.-]+[_-])?(?:exit(?:[ _-]?code)?|rc))\s*[:=]\s*(-?\d+)\b/gim)]
       .filter(m => Number(m[2]) !== 0).slice(0, 32).map(m => ({ name: m[1], exitCode: Number(m[2]) })) : []
     const innerCode = failures[0]?.exitCode
     const exitCode = value.exitCode || innerCode || 0
-    const output = full.slice(-2400)
     // "0 tests" / "tests 0" normally proves an empty suite. Cargo prints
     // "running 0 tests" for its empty doc-test target after a passing unit-test
     // run, so only reject it when the run shows no actual passing test line.
-    // Classify on the full combined output so a long run cannot hide either
-    // marker behind the storage truncation.
     const empty = /\b(?:tests 0|0 tests)\b/i.test(full)
     const cargoPassed = suite === 'cargo' && /^test\s+.+?\.\.\.\s+ok$/im.test(full)
     const digest = (text: string) => createHash('sha256').update(text).digest('hex')
@@ -365,10 +380,10 @@ export async function runCheck(tools: Registry, exec: Execution, cwd: string, ta
       const name=line.match(/^(?:not )?ok \d+ - (.+)$/)?.[1]?.trim()
       return name&&!name.endsWith(pinnedFile)
     })
-    const terminal=namedCase && before===after && (!result.isError||value.exitCode!==0)
+    const terminal=!unavailable && namedCase && before===after && (!result.isError||value.exitCode!==0)
     const passed=terminal && (!script||!!full.trim()) && !result.isError && exitCode===0 && !(empty&&!cargoPassed)
-    const outcome:CheckOutcome=!terminal?'incomplete':passed?'passed':'failed'
+    const outcome:CheckOutcome=unavailable?'unavailable':!terminal?'incomplete':passed?'passed':'failed'
     return {suite,terminal,timeoutMs,outcome,at:Date.now(),durationMs:Date.now()-started,commandHash:digest(body),
-      outputHash:digest(full),output,failures,exitCode,shellExitCode:value.exitCode,fingerprint:before,passed}
+      outputHash:digest(full),output:full,failures,exitCode,shellExitCode:value.exitCode,fingerprint:before,passed}
   } finally { await rm(dir, { recursive: true, force: true }) }
 }

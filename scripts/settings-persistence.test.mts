@@ -72,12 +72,16 @@ test('HTTP settings require a version and reject stale saves while preserving un
   assert.equal(latest.revision, configRevision(entry.options.config))
 
   // A second editor saved fields that did not exist at plugin startup.
-  entry.options.config.stageLimits = { revisions: 7, futureBudget: 60 }
+  entry.options.config.stageLimits = { revisions: 7, futureBudget: 60, modelCalls: 1, toolCalls: 2 }
   const fresh = (await request('GET')).data
-  assert.equal((await request('POST', { revision: fresh.revision, stageLimits: { modelCalls: 12 } })).status, 200)
+  for (const key of ['modelCalls', 'toolCalls']) {
+    assert.equal(Object.hasOwn(fresh.config.stageLimits, key), false)
+    assert.equal((await request('POST', { revision: fresh.revision, stageLimits: { [key]: 12 } })).status, 400)
+  }
+  assert.equal((await request('POST', { revision: fresh.revision, stageLimits: { executionTokens: 12 } })).status, 200)
   assert.equal(entry.options.config.stageLimits.revisions, 7)
   assert.equal(entry.options.config.stageLimits.futureBudget, 60)
-  assert.equal(entry.options.config.stageLimits.modelCalls, 12)
+  assert.equal(entry.options.config.stageLimits.executionTokens, 12)
 
   for (const collaboration of ['per-task', 'always', 'gated']) {
     const { revision } = (await request('GET')).data
