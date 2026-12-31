@@ -49,8 +49,8 @@ DSH 按 `cordis.patch.yml` 和 `dsh-plugin.json` 加载插件。根入口 `index
 | parallel-work、workspace-dependencies | 解析检查点与 FIFO 队列。hostEvents.pairs 给出不同会话间实际工具活动重叠的任务对及毫秒数，同一会话的重叠工具只计一次 | 无时间记录时不能从占槽推断执行重叠。历史仍按原任务记录保留 |
 | workspace-progress | 任务中心的并行 Goal 提供 monitor 状态、等待原因与 blockers。仅检查当前修订，外部阻塞者可能属于其他协调者 | 无轮询。静默本身不触发抢锁、恢复、取消或模型请求 |
 | workspace-repair | 验收 ISSUES 可附 issueType。implementation 走修复校验，state、resource、approval、evidence 分别指向协调、调度、审批、复核。拒派时记录 repairBlock | 分类只收紧自动修复。跨 Goal、旧版本或未完成的 taskId 均不能作为修复负责人 |
-| delivery-dependencies、project-checks | 完整检查结束时封存工程摘要和相关文件版本。跨轮复用时在内存中比对可归属的变化，启动和提交分别核验 | 仅允许有回执的变化进入复验。提交和独立验收核对当前工程的完整检查，不自动重放历史命令 |
-| check-identity、worker-checks | 按套件和可选的自定义验收项编号记录最后启动的检查。回执提示、恢复和提交共用这一顺序 | 其他编号或未标号的成功检查无法覆盖已绑定的失败项 |
+| delivery-dependencies、project-checks | 完整检查结束时封存工程摘要和相关文件版本。跨轮复用时在内存中比对可归属的变化，启动和提交分别核验 | 仅允许有回执的变化进入复验。发布者对过期的绑定专项使用来源任务 ID 和验收项编号补验，写入后核对最终专项和全量检查。独立验收复核原标准，不自动重放历史命令 |
+| check-identity、worker-checks | 按套件和可选的自定义验收项编号记录最后启动的检查。回执提示、恢复和提交共用这一顺序。提交和结束时用 `passEvidence` 分别核对当时的工程版本 | 其他编号或未标号的成功检查无法覆盖已绑定的失败项 |
 | worker-delivery | deliveryRecovery 记录当前检查编号与待补套件。父会话用宿主汇总请求 ID 匹配未完成的回复 | 不从部分文本推断通过。保留阶段预算、原有只读限制、最终指纹校验及独立验收 |
 
 ## Full 如何把追问交回原 Worker
@@ -69,7 +69,7 @@ DSH 按 `cordis.patch.yml` 和 `dsh-plugin.json` 加载插件。根入口 `index
 1. **接单时**，`workspace-full` 从父会话取得原文。缺少关联编号时，`refersToLast` 识别对上一轮回答的明确引用，跳过换话题的请求。`worker-continuity.selectFollowUp` 只在本父会话的任务树里查找关联目标。`coordinator-messages` 用通知编号匹配已验证的公开答复，保留至多两轮相关问答供回退使用。
 2. **分配时**，`workspace-lifecycle` 调用 `worker-continuity.planContinuation`。它区分跨 Goal 的追问和同一 Goal 的阶段续用。实际占用检查在锁外执行，提交前回到父会话锁内复核归属和释放状态。[状态与恢复](STATE-MACHINES.md#工作会话交接)列出了两种路径的失败处理。
 3. **执行时**，`worker-assignment` 核对工作目录，按本轮任务设置权限、可用工具和协议。`workspace-brief` 与历史隔离逻辑都依据 `resumedFrom` 判断交接是否发生。直接续聊时使用原会话历史，避免向模型重复发送旧问答。执行或验收结束后再追问，若已匹配到相关公开问答，宿主通过 DSH 的历史压缩接口将已完成的工具交互移出模型上下文，并在接单时附上最近两轮相关公开问答。原始事件按序号保留，仍可核对先前任务的用量和交付。
-4. **L2 验收时**，`workspace-brief` 提供交付范围、待核对的简短结论和可复跑的内置套件名称。执行者报告不作为验收证据。验收者只读核查并提交报告。通过后只保留复核与收尾工具，报告重开时恢复验收工具。
+4. **L2 验收时**，`workspace-brief` 提供交付范围、待核对的简短结论和可复跑的内置套件名称。执行者报告不作为验收证据。验收者只读核查并提交报告。未配置外部评审时，支持结束回合的宿主在报告持久化并释放协调锁后直接运行只读收尾，回执绑定验收任务和报告版本。收尾失败、需独立评审或宿主不支持时保留显式工具路径。报告重开时恢复验收工具。
 5. **交付时**，`workspace-state` 定义每个任务的事件区间。交付、证据回放与 `workspace-usage` 共用区间边界，`coordinator-messages` 生成父会话收到的结果。
 
 ## 并发与维护

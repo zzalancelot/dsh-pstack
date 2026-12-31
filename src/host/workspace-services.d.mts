@@ -93,6 +93,7 @@ interface WorkspaceHost {
   logger?: {warn?(message: string): void}
 }
 export interface WorkspaceRuntime {
+  closeout?(agent: Agent, kind: string): Promise<{verdict:string,verificationId?:string,message?:string}>
   units?:import('./work-units.mjs').WorkUnits
   trace?: import('./native-trace.mjs').NativeTrace
   enabled: boolean

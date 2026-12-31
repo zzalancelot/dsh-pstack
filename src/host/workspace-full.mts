@@ -1,5 +1,5 @@
 import {bindDeliveries,copyDeliveryLinks,validateReusedDeliveries} from './delivery-dependencies.mjs'
-import {verificationFingerprint,missingNodeEvidence} from './task-verification.mjs'
+import {verificationFingerprint} from './task-verification.mjs'
 import { creationIssue,freshTarget } from './creation.mjs'
 import {pinMap} from './verification-map.mjs'
 import { planOptions } from './team-speculation.mjs'
@@ -52,7 +52,7 @@ import {
 } from './workspace-goals.mjs'
 import { hasScopeBarrier } from './workspace-scheduler.mjs'
 import { resourceIssue } from './workspace-resources.mjs'
-import { checkStatus, validateStages, validatePartial, hasReportEvidence, isCheck } from './workspace-checks.mjs'
+import { passEvidence, validateStages, validatePartial, hasReportEvidence, isCheck } from './workspace-checks.mjs'
 
 export { coordinatorNotice } from './coordinator-intake.mjs'
 export { createTaskUsage }
@@ -567,7 +567,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
       try { return await check(args, exec, job, active) }
       finally { budget.release('checks',key) }
     }
-    return locked(id, async () => {
+    const response = await locked(id, async () => {
       const tree = await open(id), task = active(tree), goal = lookup(tree, task.goalId)
       if (task.resourceLease) throw new Error('Release leases first')
       if (task.phase === 'reported' && !(task.role === 'acceptance' && args.action === 'report' && task.report?.verdict === 'PASS')) throw new Error('Already reported')
@@ -580,7 +580,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
       if (args.action === 'checkpoint' || (args.action === 'report' && args.verdict === 'PASS')) {
         const issue=await creationIssue(job.cwd,task,exec.agent.session)
         if(issue)return {accepted:false,recoverable:true,source:'precondition',code:'PSTACK_WRITE_REQUIRED',reason:issue}
-        const stale = await changedInput(tree, task)
+        const stale = await changedInput(tree, task, false, 'diagnose')
         if (stale) return { accepted: false, reason: stale }
       }
       let version: Task['outputVersion']
@@ -667,10 +667,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
             if (!task.granted && task.role !== 'acceptance') throw new Error('Unregistered worker')
             if (resourceIssue(task)) throw new Error(resourceIssue(task))
             const hash = await verificationFingerprint(job.cwd,task)
-            const { latest, missing } = checkStatus(task.checks, hash, task.boundCriteria)
-            if(missingNodeEvidence(task,goal)&&!missing.includes('node'))
-              missing.push('node')
-            if(task.recheckFiles&&!task.checks?.some(c=>c.terminal&&c.passed&&c.suite!=='inventory'&&c.fingerprint===hash))missing.push('fresh executable recheck')
+            const { latest, missing } = passEvidence(task, goal, hash)
             if (!latest.size || missing.length) {
               const message = 'Current passing pstack_check evidence required' + (missing.length ? ' for: ' + missing.join(', ') : '')
               throw Object.assign(new Error(message), { code: 'PSTACK_CHECK_REQUIRED' })
@@ -786,6 +783,26 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
           ? 'Granted. Batch reads of latest targets, then batch independent short edits.'
           : 'Check your allowed tools. Request filesystem.write if unavailable.' } : {}) })
     })
+    // The report is durable. Run the usual read-only closeout outside the
+    // coordinator lock. Explicit reviews and older hosts keep their tool step.
+    if (job.role === 'acceptance' && job.acceptanceLevel === 'L2' && args.action === 'report' &&
+        !settings.verificationCli && !settings.verificationModel && runtime.closeout && exec.concludeTurn &&
+        'version' in response && response.accepted && response.verdict === 'PASS' && response.version) {
+      const current = () => {
+        const live = assignment(exec.agent.session)
+        return live?.taskId === job.taskId && live.reportVersion === response.version && !exec.signal.aborted
+      }
+      if (!current()) throw Error('Acceptance report changed')
+      const receipt = await runtime.closeout(exec.agent, 'read-only')
+      if (!current()) throw Error('Acceptance report changed')
+      if (receipt.verdict === 'VERIFIED' || receipt.verdict === 'VERIFIED_WITH_DEGRADATION') {
+        exec.concludeTurn()
+        return { accepted:true, verdict:'PASS', closeout:{ verdict:receipt.verdict, verificationId:receipt.verificationId,
+          acceptanceTask:job.taskId, reportVersion:response.version } }
+      }
+      return { ...response, reason:receipt.message }
+    }
+    return response
   }
 
   function notify(tree: Tree, goal: Goal, approval: Approval) {

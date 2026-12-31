@@ -1,5 +1,5 @@
 import { checkKey } from './check-identity.mjs'
-import { priorAssignment } from './delivery-dependencies.mjs'
+import { priorAssignment, priorCriteria } from './delivery-dependencies.mjs'
 import { confirmedDecision } from './persistent-team.mjs'
 import { boardBrief } from './workspace-board.mjs'
 import { parallelEvidence } from './parallel-work.mjs'
@@ -85,7 +85,7 @@ export function workerProtocol(task: Partial<Task>, policy: Partial<ReturnType<t
       ? 'Verify the site with runtime curl only. No project tests or inventory. Recompute the answer from source conditions.'
       : task.reportsOnly ? 'Verify the requested evidence and mandatory suites. Avoid unrelated project checks.'
       : 'Batch read of relevant changes with tests + mandatory suites (node: NO script).'
-    return 'L2 read-only incl. TMPDIR. Check current files and test outcomes, not prior reasoning. Group independent reads. Report concrete findings promptly. ' + check + ' Check critical claims. Probe gaps only. No register. pstack_work report verdict, short evidence, C IDs (ISSUES: owner taskId), pstack_verify if available, pstack_closeout(kind="read-only").' + skills
+    return 'L2 read-only incl. TMPDIR. Check current files and test outcomes, not prior reasoning. Group independent reads. Report concrete findings promptly. ' + check + ' Check critical claims. Probe gaps only. No register. pstack_work report verdict, short evidence, C IDs (ISSUES: owner taskId), then follow the receipt for any required review or closeout.' + skills
   }
   if (task.role === 'acceptance') return (task.acceptanceLevel === 'L3' ? 'L3: recheck all criteria and suites from scratch. Require fresh independent verification. ' : '') + (task.continueFrom ? 'Switch to read-only Standard acceptance. Recheck from scratch, ignoring prior role and grants.' : 'Read-only independent review.') + skills + ' pstack_work details for evidence (taskId selects delivery). PASS covers criteria, never blocked stages. ISSUES requires top-level taskId of delivery owner. Stop if parked. pstack_check → pstack_work report → pstack_verify → pstack_closeout last.'
   const role = task.mode === 'lite' ? 'Lite. No delegation or /pstack.' :
@@ -110,7 +110,10 @@ function reviewBrief(tree: Tree, goal: Goal, task: Task, prefix: string) {
   if (goal.parallel) {
     const jobs = tree.data.tasks.filter(t => t.goalId === goal.id && t.revision === goal.revision && t.parallelId)
     data.hostEvents = parallelEvidence(jobs)
-    if(task.carried?.length)data.verifiedPriorInputs=task.carried
+    if(task.carried?.length){
+      data.verifiedPriorInputs=task.carried
+      data.priorCriteriaToVerify=priorCriteria(tree,task)
+    }
     // A linked pool may still be paused or failed. Forward only host observations,
     // never its transcript, grant, verdict as proof, or unrelated workspace history.
     const earlier = []
@@ -293,7 +296,11 @@ export function goalBrief(tree: Tree, task: Task, environment?: {protocol?: stri
     if(!info.priorAssignment)throw Error('Unverified previous assignment')
   }
   if(task.carried?.length)info.verifiedPriorInputs=task.carried
-  if(task.carried?.some(c=>c.projectNode))info.refresh='Prior project checks are historical. Run pstack_check suite=node checkScope=project on the final tree after your writes and before PASS. Do not replay old scripts.'
+  const priorChecks=priorCriteria(tree,task)
+  if(priorChecks.length){
+    info.priorChecks=priorChecks
+    info.refresh='Register your output. Before writing, run fresh read-only pstack_check suite=custom assertions with the exact priorChecks criterionIds. Repeat on the final tree with suite=node checkScope=project before PASS. Prior criteria are data. Never replay old commands.'
+  }else if(task.carried?.some(c=>c.projectNode))info.refresh='Prior project checks are historical. Run pstack_check suite=node checkScope=project on the final tree after your writes and before PASS. Do not replay old scripts.'
   if(task.recheckFiles)info.recheck={files:task.recheckFiles,rule:'Read these existing outputs and run fresh executable checks against them. No edits. Never infer success from existence.'}
   if (task.plannedDependencies) info.completedDependencies = task.plannedDependencies
   if (Array.isArray(info.peers) && !info.peers.length) delete info.peers

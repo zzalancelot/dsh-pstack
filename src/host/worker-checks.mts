@@ -1,4 +1,4 @@
-import {changedDelivery} from './delivery-dependencies.mjs'
+import {changedDelivery,priorCriteria} from './delivery-dependencies.mjs'
 import {checkKey,isCriterionId} from './check-identity.mjs'
 import {verificationFingerprint,selectNodeTests,missingNodeEvidence} from './task-verification.mjs'
 import {CheckInterrupted,checkTimeout} from './check-timeout.mjs'
@@ -158,7 +158,8 @@ export function createWorkerChecks({ ctx, tools, pool, assignment, locked, save,
     const attempt = { id: randomUUID(), suite, ...(criterionId?{criterionId}:{}), at: Date.now(), passed: false, output: 'No terminal result' }
     const admission = await locked(id, async () => {
       const t = active(tree)
-      if(criterionId!==undefined&&!isCriterionId(criterionId,t.criteria))
+      const prior=t.role==='worker'?priorCriteria(tree,t):[]
+      if(criterionId!==undefined&&!isCriterionId(criterionId,t.criteria)&&!prior.some(c=>c.criterionId===criterionId))
         throw new CheckRejection('PSTACK_ARGUMENTS','Expected a criterionId assigned to this task.')
       if (t.report) throw new Error('Already reported')
       if (listing && !allowsInventory(t))
@@ -183,6 +184,8 @@ export function createWorkerChecks({ ctx, tools, pool, assignment, locked, save,
           throw new Error('Task parked')
         }
       }
+      // Keep every assertion on the final project's scope, regardless of launch order.
+      if(prior.length)t.nodeScope='project'
       if(suite==='node'&&t.parallelId&&t.role==='worker'&&!t.memberId&&!t.space&&!contract.business){
         try{testFiles=selectNodeTests(job.cwd,t,contract,args.checkScope)}
         catch(error){throw new CheckRejection('PSTACK_ARGUMENTS',errorMessage(error))}
@@ -344,8 +347,12 @@ export function createWorkerChecks({ ctx, tools, pool, assignment, locked, save,
         }
         if(t.delivery&&result.passed){
           if(missing.length)return {...receipt,next:'Wait for the remaining checks before reporting.'}
+          if(t.outputFile&&!t.createdFiles?.some(c=>c.file===t.outputFile)&&priorCriteria(tree,t).length){
+            const issue=await changedDelivery(tree,t,'write')
+            return {...receipt,next:issue??'Write only your declared output. Then repeat prior assertions and full Node on the final tree.'}
+          }
           if(missingNodeEvidence(t,contract))return {...receipt,next:'Run pstack_check suite=node checkScope=project before PASS.'}
-          if(t.carried?.some(c=>c.projectNode)){
+          if(t.carried?.length){
             const issue=await changedDelivery(tree,t,'diagnose')
             if(issue)return {...receipt,next:issue}
           }

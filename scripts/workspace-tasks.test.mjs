@@ -6297,6 +6297,57 @@ test('Full accepts an individually verified stage with a repeated check UUID, ne
     await f.sync();
     assert.equal((await f.view()).goals[0].status, 'acceptance');
 });
+for (const mode of ['single', 'stale', 'blocked', 'reviewer', 'strict', 'changed'])
+    test('Full single-step acceptance: ' + mode, async (t) => {
+        const f = await fullFixture(t);
+        let closed = 0, ended = 0;
+        f.runtime.closeout = async (agent, kind) => {
+            assert.equal(kind, 'read-only');
+            assert.equal(agent.session.id, review.sessionId);
+            closed++;
+            return mode === 'blocked' ? { verdict: 'NOT_VERIFIED', message: 'Missing evidence' } : { verdict: 'VERIFIED' };
+        };
+        if (mode === 'reviewer')
+            f.settings.verificationModel = 'review';
+        const task = await f.start('test', mode === 'strict' ? { acceptanceLevel: 'L3' } : {});
+        await f.finish(task);
+        const review = await f.started((await f.view()).goals[0].tasks.at(-1));
+        await f.check(review);
+        const agent = f.agents.get(review.sessionId), session = agent.session;
+        if (mode === 'single') {
+            const hooks = new Map();
+            const host = registerSessionRuntime({ ...f.ctx, on: (key, fn) => hooks.set(key, fn) }, f.settings, { isActive: (s) => s.active });
+            host.attachWorkspaceTasks(f.tasks);
+            session.deriveMessages = () => [];
+            const job = f.tasks.assignment(session);
+            hooks.get('session/event')(session, { type: 'pstack/audit', data: { kind: 'task', taskId: 'review',
+                    fingerprint: await projectFingerprint(f.cwd, job.auditLog, job.writeScopes) } });
+            f.runtime.closeout = async () => { closed++; return host.closeout(agent, 'read-only'); };
+        }
+        session.append('turn/start', {});
+        session.append('tool/call', { callId: 'submit', name: 'pstack_work' });
+        const result = await f.definitions.get('pstack_work').definition.execute({ action: 'report', verdict: 'PASS', coverage: ['verified'], evidence: 'tested' }, { agent, signal: new AbortController().signal, callId: 'submit', concludeTurn() { ended++; } });
+        if (mode === 'strict' || mode === 'reviewer' || mode === 'blocked') {
+            assert.equal(closed, mode === 'blocked' ? 1 : 0);
+            assert.equal(ended, 0);
+            assert.match(result.next, /pstack_closeout/);
+            if (mode === 'reviewer')
+                assert.match(result.next, /pstack_verify/);
+            assert.equal(result.closeout, undefined);
+            return;
+        }
+        assert.equal(closed, 1);
+        assert.equal(ended, 1, JSON.stringify(result));
+        assert.equal(result.closeout.acceptanceTask, review.id);
+        if (mode === 'stale')
+            result.closeout.reportVersion++;
+        session.append('tool/result', { message: { source: { callId: 'submit' }, content: [{ type: 'text', text: JSON.stringify(result) }] } });
+        if (mode === 'changed')
+            await writeFile(join(f.cwd, 'changed.mjs'), 'changed');
+        f.stop(review);
+        await f.sync();
+        assert.equal((await f.view()).goals[0].status, mode === 'single' ? 'verified' : 'failed');
+    });
 for (const current of [true, false])
     test('Full terminal acceptance binds the report version, current=' + current, async (t) => {
         const f = await fullFixture(t);
@@ -9493,7 +9544,7 @@ test('delivery alias: explicit reference survives restart, controls cannot disap
 for (const scenario of ['explicit', 'implicit', 'implicit-edit', 'interleaved', 'registered', 'recheck', 'recheck-edit',
     'registered-first', 'registered-first-interleaved', 'registered-first-amend',
     'registered-first-changed-output', 'registered-first-changed-race',
-    'required-custom', 'changed-grant', 'changed-after-edit', 'changed-test', 'changed-input',
+    'required-custom', 'required-custom-edit', 'required-custom-changed-input', 'changed-grant', 'changed-after-edit', 'changed-test', 'changed-input',
     'recheck-changed-test', 'changed-extra', 'changed-failed-output', 'changed-index'])
     test('cross-round project evidence: ' + scenario, async (t) => {
         const f = await fullFixture(t), { write, edit, check } = native104(f);
@@ -9515,9 +9566,10 @@ for (const scenario of ['explicit', 'implicit', 'implicit-edit', 'interleaved', 
             assert.match(r.output, /amount/);
             return r.output;
         };
+        const bound = scenario.startsWith('required-custom');
         const verifyAmount = async (w) => {
             await project(w);
-            if (scenario === 'required-custom') {
+            if (bound) {
                 const evidence = await f.definitions.get('pstack_check').definition.execute({ suite: 'custom', criterionId: 'C1', script: 'test "$(cat amount.txt)" = 1 && echo verified' }, { agent: f.agents.get(w.sessionId), signal: new AbortController().signal, callId: 'required' });
                 assert.equal(evidence.passed, true);
             }
@@ -9597,7 +9649,7 @@ for (const scenario of ['explicit', 'implicit', 'implicit-edit', 'interleaved', 
         }
         if (scenario.endsWith('changed-test'))
             await put('amount.test.mjs', amountTest + '\n');
-        if (scenario === 'changed-input')
+        if (scenario.endsWith('changed-input'))
             await put('rate.txt', '2');
         if (scenario === 'changed-extra')
             await put('outside.txt', 'unexpected');
@@ -9608,7 +9660,7 @@ for (const scenario of ['explicit', 'implicit', 'implicit-edit', 'interleaved', 
         assert.equal((await check(retry, 'custom', 'node keys.mjs x y && echo verified')).passed, true);
         await finish(retry);
         const publisher = await f.started(get(out.id));
-        if (scenario.includes('changed-') || scenario === 'required-custom') {
+        if (scenario.includes('changed-')) {
             assert.equal(publisher.status, 'failed');
             assert.equal(publisher.sessionId, undefined);
             assert.match(publisher.error, /changed previous/);
@@ -9616,6 +9668,23 @@ for (const scenario of ['explicit', 'implicit', 'implicit-edit', 'interleaved', 
         }
         assert.equal(publisher.status, 'running', publisher.error);
         assert.equal(publisher.carried[0].taskId, recheck ? next.tasks[1].id : b.id);
+        const priorId = b.id + '/C1';
+        const recheckAmount = (criterionId = priorId, script = 'test "$(cat amount.txt)" = 1 && echo checked') => f.definitions.get('pstack_check').definition.execute({ suite: 'custom', criterionId, script }, { agent: f.agents.get(publisher.sessionId), signal: new AbortController().signal, callId: 'assert-' + criterionId });
+        if (bound) {
+            const prompt = required(f.calls.findLast(([k, r]) => k === 'prompt' && r.sessionId === publisher.sessionId))[1].content[0].text;
+            assert.ok(prompt.includes(priorId) && prompt.includes('Amount equals 1'), prompt);
+            await f.plan(publisher, 'summary.md');
+            assert.equal((await recheckAmount(a.id + '/C1')).code, 'PSTACK_ARGUMENTS');
+            assert.equal((await recheckAmount(b.id + '/C2')).code, 'PSTACK_ARGUMENTS');
+            assert.equal((await recheckAmount('C1')).passed, true);
+            await assert.rejects(write(publisher, 'summary.md', 'premature'), /task-2\/C1/);
+            const ready = await recheckAmount();
+            assert.equal(ready.passed, true);
+            assert.match(ready.next, /Write only your declared output/);
+            assert.equal((await recheckAmount(priorId, 'echo failed && exit 1')).passed, false);
+            await assert.rejects(write(publisher, 'summary.md', 'premature'), /task-2\/C1/);
+            assert.equal((await recheckAmount()).passed, true);
+        }
         if (scenario === 'registered')
             await f.plan(publisher, 'summary.md');
         await write(publisher, 'summary.md', 'verified');
@@ -9623,12 +9692,27 @@ for (const scenario of ['explicit', 'implicit', 'implicit-edit', 'interleaved', 
             await edit(publisher, 'summary.md', 'updated');
         const diagnostic = await check(publisher, 'custom', 'cat summary.md');
         assert.equal(diagnostic.passed, true, JSON.stringify(diagnostic));
-        assert.match(diagnostic.next, /checkScope=project/);
+        if (bound)
+            assert.match(diagnostic.next, /task-2\/C1/);
+        else
+            assert.match(diagnostic.next, /checkScope=project/);
         assert.equal((await report(publisher)).accepted, false);
         assert.match(await project(publisher), /duplicate/);
+        let finalAssertion;
+        if (bound) {
+            assert.equal((await report(publisher)).accepted, false);
+            assert.equal((await recheckAmount('C1')).passed, true);
+            assert.equal((await report(publisher)).accepted, false);
+            finalAssertion = await recheckAmount();
+            assert.equal(finalAssertion.passed, true);
+        }
         await finish(publisher);
         const review = await f.started(get(recheck ? 'task-7' : 'task-6'));
         assert.equal(review.role, 'acceptance');
+        if (bound) {
+            const brief = required(f.calls.findLast(([k, r]) => k === 'prompt' && r.sessionId === review.sessionId))[1].content[0].text;
+            assert.ok(brief.includes('priorCriteriaToVerify') && brief.includes('Amount equals 1'));
+        }
         assert.equal((await check(review, 'node')).passed, true);
         await f.work(review, { action: 'report', verdict: 'PASS', evidence: 'verified', coverage: ['verified'] });
         finishChild(f, review);
@@ -9639,7 +9723,8 @@ for (const scenario of ['explicit', 'implicit', 'implicit-edit', 'interleaved', 
         const renewals = disk.goals[1].history.filter((h) => h.event === 'delivery-renewed');
         assert.equal(renewals.length, 1);
         const node = disk.tasks.find((t) => t.id === out.id).checks.find((c) => c.suite === 'node');
-        assert.deepEqual(renewals[0].detail, { taskId: out.id, source: publisher.carried[0].taskId, check: node.id, fingerprint: node.fingerprint });
+        assert.deepEqual(renewals[0].detail, { taskId: out.id, source: publisher.carried[0].taskId, check: node.id, fingerprint: node.fingerprint,
+            ...(bound ? { assertions: [finalAssertion.id] } : {}) });
         assert.equal(prompts(), before);
         assert.deepEqual(disk.tasks.find((t) => t.id === b.id).checks, original.checks);
     });

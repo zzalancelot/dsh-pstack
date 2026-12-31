@@ -410,7 +410,7 @@ function precedes(a: Task, b: Task) {
   return String(a.sessionId ?? a.id).localeCompare(String(b.sessionId ?? b.id)) < 0
 }
 // Only host-captured delivery versions pin inputs. Worker prose is never a digest receipt.
-export async function changedInput(tree: Tree, task: Task, beforeStart = false, phase:'use'|'commit'='commit') {
+export async function changedInput(tree: Tree, task: Task, beforeStart = false, phase:'use'|'write'|'commit'|'diagnose'='commit') {
   const previous=await changedDelivery(tree,task,phase)
   if(previous)return previous
   const versions: NonNullable<Task['outputVersion']>[]=[]

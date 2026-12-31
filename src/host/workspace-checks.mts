@@ -1,9 +1,9 @@
-import {verificationFingerprint} from './task-verification.mjs'
+import {verificationFingerprint,missingNodeEvidence} from './task-verification.mjs'
 import { checkKey, latestChecks } from './check-identity.mjs'
 import {checkTimeout,CheckInterrupted,type CheckOutcome,type ShellLimits} from './check-timeout.mjs'
 import { networkPolicy, trialReads, withSeatbelt, type SeatbeltProvider } from './check-seatbelt.mjs'
 import { isRecord } from '../shared/contracts.mjs'
-import type { Agent, Stage, Task } from './workspace-domain.mjs'
+import type { Agent, Stage, Task, Goal } from './workspace-domain.mjs'
 interface Execution {
   agent: Agent
   signal: AbortSignal
@@ -244,13 +244,23 @@ export function probeSandbox(tools: Registry, exec: Execution, task: Task, provi
 // verifier. The model needs the check id, result and actual command output.
 // The worker's next step and the final PASS gate must agree. Order by
 // launch, as checks in a batch can finish out of order.
-export function checkStatus(checks: readonly { suite: string, criterionId?: string, terminal?:boolean, passed: boolean, fingerprint?: string }[] | undefined, hash: string, boundCriteria: readonly string[] = []) {
+export function checkStatus<T extends { suite: string, criterionId?: string, terminal?:boolean, passed: boolean, fingerprint?: string }>(checks: readonly T[] | undefined, hash: string, boundCriteria: readonly string[] = []) {
   const latest = latestChecks(checks)
   const missing = [...latest].filter(([, c]) => !c.passed || c.fingerprint !== hash).map(([key]) => key)
   // Re-registering scopes invalidates receipts, not the promises made for
   // this assignment. A different criterion or an unlabelled probe cannot fill them.
   for(const id of boundCriteria)if(!latest.has('custom:'+id))missing.push('custom:'+id)
   return { latest, missing }
+}
+
+// Report and settlement use the same requirements, each against a fresh tree.
+export function passEvidence(task: Task, goal: Goal, hash: string) {
+  const status = checkStatus(task.checks, hash, task.boundCriteria)
+  const {latest, missing} = status
+  if (missingNodeEvidence(task,goal) && !missing.includes('node')) missing.push('node')
+  if (task.recheckFiles && ![...latest.values()].some(c=>c.terminal && c.passed && c.suite!=='inventory' && c.fingerprint===hash))
+    missing.push('fresh executable recheck')
+  return status
 }
 
 export function checkNotice(value: unknown) {

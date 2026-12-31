@@ -1,6 +1,6 @@
 import {projectView} from './project-checks.mjs'
 import {deliveryIdentity,sealProject} from './delivery-dependencies.mjs'
-import {verificationFingerprint,missingNodeEvidence} from './task-verification.mjs'
+import {verificationFingerprint} from './task-verification.mjs'
 import {recoveryDecision,unresolvedEffects} from './worker-recovery.mjs'
 import {creationIssue} from './creation.mjs'
 import { baseVersion } from './team-business.mjs'
@@ -10,7 +10,7 @@ import { discussing } from './requirements.mjs'
 import { effectiveLimits, stageUsage, stopReason, beforeFirstEdit } from './stage-limits.mjs'
 import { attachWorkerSession } from './session-links.mjs'
 import type { WorkspaceServices } from './workspace-services.mjs'
-import { checkStatus, customSuites, hasReportEvidence, suiteNames, validatePartial } from './workspace-checks.mjs'
+import { passEvidence, customSuites, hasReportEvidence, suiteNames, validatePartial } from './workspace-checks.mjs'
 import { naturalDelivery } from './workspace-answer.mjs'
 import { changedInput, reportOnly, goalBrief, lookup, record } from './workspace-goals.mjs'
 import { randomUUID } from 'node:crypto'
@@ -67,14 +67,17 @@ const MAX_STATE_OBSERVATION_FAILURES = 3
 function delivery(child: Session | undefined, task: Task) {
   const events = taskEvents(child, task)
   let callId: string | undefined, verdict: unknown, report: string | undefined, end
-  let proof: Record<string, unknown> | undefined, lastToolIsCloseout = false
+  let proof: Record<string, unknown> | undefined, lastToolIsCloseout = false, combined = false
   for (const { type, data, seq } of events.slice(events.findLastIndex(event => event.type === 'turn/start') + 1)) {
     if (child?.isOwnSeq && !child.isOwnSeq(seq)) continue
     if (type === 'turn/end') end = data.reason
-    if (type === 'tool/call') lastToolIsCloseout = data.name === 'pstack_closeout'
-    if (type === 'tool/call' && data.name === 'pstack_closeout') {
-      callId = data.callId
-      proof = verdict = report = undefined
+    if (type === 'tool/call') {
+      combined = data.name === 'pstack_work' && task.role === 'acceptance' && task.acceptanceLevel === 'L2'
+      lastToolIsCloseout = data.name === 'pstack_closeout' || combined
+      if (lastToolIsCloseout) {
+        callId = data.callId
+        proof = verdict = report = undefined
+      }
     }
     if (type === 'tool/result' && callId && data.message?.source?.callId === callId) {
       const parts = data.message.content.flatMap(part => part.type === 'tool-result' ? part.content ?? [] : [part])
@@ -83,6 +86,11 @@ function delivery(child: Session | undefined, task: Task) {
         try {
           const receipt: unknown = JSON.parse(text)
           proof = isRecord(receipt) ? receipt : undefined
+          if (combined) {
+            const value = proof?.accepted === true && proof.verdict === 'PASS' && proof.closeout
+            proof = isRecord(value) && value.acceptanceTask === task.id && task.report?.version &&
+              value.reportVersion === task.report.version ? value : undefined
+          }
           verdict = proof?.verdict
         } catch { proof = verdict = undefined }
       }
@@ -648,8 +656,8 @@ export function createTaskLifecycle({ released, stageLimits, controller, workspa
           if (task.role === 'acceptance' && task.report?.verdict !== 'PASS') throw new Error('Missing integration report')
           const view=task.nodeScope==='project'&&task.parallelId&&!task.memberId&&task.role==='worker'?projectView():undefined
           const hash = await verificationFingerprint(taskCwd(tree,task),task,view)
-          const {latest,missing}=checkStatus(task.checks,hash,task.boundCriteria)
-          if (missingNodeEvidence(task,lookup(tree,task.goalId)) || !latest.size || missing.length) throw new Error('Missing or stale test evidence')
+          const {latest,missing}=passEvidence(task,lookup(tree,task.goalId),hash)
+          if (!latest.size || missing.length) throw new Error('Missing or stale test evidence')
           if(view)sealProject(tree,task,view)
           if (task.role === 'acceptance' && hash !== task.baseline?.fingerprint) throw new Error('Source changed during acceptance')
         }

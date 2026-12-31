@@ -563,7 +563,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
         if (task.sessionId !== session.id || assignment(session)?.taskId !== task.id)
           throw new Error('Worker assignment mismatch')
         const fresh=job.goalId&&freshTarget(task,cwd,args,name)
-        const stale = await changedInput(tree, task, false, 'use')
+        const stale = await changedInput(tree, task, false, 'write')
         if (stale) throw new Error(stale)
         if (abortRequested(tree)) throw new Error('Coordinator stopped')
         const target = relative(job.cwd, resolve(cwd, args.file_path ?? args.path ?? '')).normalize('NFC')
