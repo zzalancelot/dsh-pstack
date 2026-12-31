@@ -35,8 +35,10 @@ function fingerprintPaths(paths?: string[]) {
   return paths?.length ? paths.map(path => ':(literal)' + path) : ['.']
 }
 
-export async function projectFingerprint(cwd: string, decisionLog: string | undefined, paths?: string[], manifest?: [string,string][]) {
-  const skip = (path: string) => path === decisionLog || path === '.pstack' || path.startsWith('.pstack/')
+export async function projectFingerprint(cwd: string, decisionLog: string | undefined, paths?: string[], manifest?: [string,string][], freshOutput?:string) {
+  // Only for comparing a historical project to the state before a new
+  // downstream file. Actual test runs always hash the entire current tree.
+  const skip = (path: string) => path === freshOutput || path === decisionLog || path === '.pstack' || path.startsWith('.pstack/')
   let names: string[]
   try {
     names = (await git(cwd, ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', ...fingerprintPaths(paths)])).split('\0').filter(Boolean)

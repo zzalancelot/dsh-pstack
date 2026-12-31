@@ -77,6 +77,11 @@ export interface Citation {
 }
 
 export interface Task extends ResourceAssignment {
+  continuesTaskId?:string
+  priorRevision?:number
+  recheckFiles?:string[]
+  carried?: {goalId:string,revision:number,taskId:string,proof?:string,projectNode?:boolean,files:string[],checks:string[]}[]
+  deliveryProof?:string
   nodeScope?:'task'|'project'
   proposal?: import('./team-speculation.mjs').Proposal
   resumePoint?: { at:number, task:string, revision:number, space:string, base:string, snapshot:string, session:string,
@@ -282,6 +287,7 @@ export interface Goal {
   stageNotified?: string
   notified?: string
   followUpOf?: string
+  parallelOrigin?:string
   recentExchanges?: { user: string, assistant: string }[]
   versions?: {revision: number, criteria: string[], objective: string, at: number}[]
   usage?: {buckets: Record<string, number>, total: number | undefined, incomplete: boolean}

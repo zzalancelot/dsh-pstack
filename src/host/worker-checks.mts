@@ -157,7 +157,7 @@ export function createWorkerChecks({ ctx, tools, pool, assignment, locked, save,
       if (listing && !allowsInventory(t))
         throw new Error('Inventory only supports read-only research without required shell checks')
       if (t.dependencies?.some(key=>dependency(tree,key).status!=='completed')||
-          (!t.granted&&await changedInput(tree,t,true)))
+          ((!t.granted||t.carried?.length||t.continuesTaskId)&&await changedInput(tree,t,true,true)))
         throw new CheckRejection('PSTACK_DEPENDENCY','[PSTACK_DEPENDENCY] Wait for verified prerequisites and refresh changed inputs.')
       if (!t.granted && t.role !== 'acceptance') {
         // Verification has no resource footprint. Never acquire a dormant

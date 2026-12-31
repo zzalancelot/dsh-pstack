@@ -107,6 +107,7 @@ function reviewBrief(tree: Tree, goal: Goal, task: Task, prefix: string) {
   if (goal.parallel) {
     const jobs = tree.data.tasks.filter(t => t.goalId === goal.id && t.revision === goal.revision && t.parallelId)
     data.hostEvents = parallelEvidence(jobs)
+    if(task.carried?.length)data.verifiedPriorInputs=task.carried
     // A linked pool may still be paused or failed. Forward only host observations,
     // never its transcript, grant, verdict as proof, or unrelated workspace history.
     const earlier = []
@@ -119,8 +120,8 @@ function reviewBrief(tree: Tree, goal: Goal, task: Task, prefix: string) {
       cursor = prior
     }
     if (earlier.length) data.priorHostEvents = earlier
-    const replacements = jobs.filter(t => t.retryOf).map(t => ({
-      task: t.id, previous: t.retryOf, criteria: t.criteria, at: t.createdAt
+    const replacements = jobs.filter(t => t.retryOf||t.continuesTaskId).map(t => ({
+      task: t.id, previous: t.retryOf??t.continuesTaskId, criteria: t.criteria, at: t.createdAt
     }))
     if (replacements.length) {
       data.replacements = replacements
@@ -283,6 +284,10 @@ export function goalBrief(tree: Tree, task: Task, environment?: {protocol?: stri
   if (task.interruptedWork) info.recovery = 'Missing delivery. Inspect current files first. Never replay writes or side effects. Finish missing work in small tool calls, verify current state and submit the required delivery immediately. If uncertain report BLOCKED.'
   if (task.assessment) info.assignment = 'Read-only analysis report only. No implementation or handoff.'
   else if (task.role === 'analyst') info.taskCount = goal.analysis?.mode === 'single' ? 'exactly one object in a JSON array, combine all steps including tests into that single task' : '1-8, ordered by dependencies'
+  if(task.continuesTaskId)info.continuesTaskId=task.continuesTaskId
+  if(task.carried?.length)info.verifiedPriorInputs=task.carried
+  if(task.carried?.some(c=>c.projectNode))info.refresh='After creating your declared new file, run pstack_check suite=node checkScope=project again before PASS. Other project changes need a separate recheck.'
+  if(task.recheckFiles)info.recheck={files:task.recheckFiles,rule:'Read these existing outputs and run fresh executable checks against them. No edits. Never infer success from existence.'}
   if (task.plannedDependencies) info.completedDependencies = task.plannedDependencies
   if (Array.isArray(info.peers) && !info.peers.length) delete info.peers
   if (!goal.constraints.length) delete info.constraints

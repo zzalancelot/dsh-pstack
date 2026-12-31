@@ -849,8 +849,9 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
         if (suffix === 'parallel' || suffix === 'create' || (suffix === 'control' && (args.action === 'amend' || ('finish' in args && args.finish === true)))) exec.concludeTurn?.()
         return value },
     }, agent => isAgent(agent) && visible(agent, true, full.preview(agent.session)) && full.phaseAllows(agent.session, suffix))
-    register('parallel', 'One batch in submission order. Use id and the exact user clause for each job. Host supplies original context. Do not invent directories or extra requirements. Omit title and criteria unless needed. Host handles clocks, queues and evidence. Never delegate host bookkeeping.', {
+    register('parallel', 'For related delivery use followUpOf and continuesTaskId for renamed jobs. Omit unchanged successful prerequisites. Recheck failed artifacts with a fresh readOnly job. One batch in submission order. Use id and the exact user clause for each job. Host supplies original context. Do not invent directories or extra requirements. Omit title and criteria unless needed. Host handles clocks, queues and evidence. Never delegate host bookkeeping.', {
       ...businessSchema,
+      followUpOf:{...string,description:'Previous related parallel goal ID or last. Host preserves delivery dependencies.'},
       tasks: { type: 'array', minItems: 1, items: { type: 'object', additionalProperties: false,
         properties: { id: string, title: string, prompt: string, criteria: { type: 'array', minItems: 1, items: string },
           outputFile: { ...string, description: 'Primary relative file this job must produce or modify, including documents.' },
@@ -859,6 +860,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
           reassignable: { type: 'boolean', description: 'Allow another idle team member to claim before start. Never for required identities or held checkpoints.' },
           memberId: { ...string, description: 'Persistent team owner across goals. Defaults to the local job id.' },
           requiredMode: { enum: ['lite','standard'], description: 'Only when Standard is required. User approval before launch. Rejection blocks this job.' },
+          continuesTaskId:{...string,description:'Previous task ID for a renamed follow-up. Does not reuse a session. Use readOnly to recheck existing files.'},
           reuseTaskId: { ...string, description: 'Explicit reuse of a completed same-name worker from the preceding related batch. For paused work use resume instead.' },
           holdSlot: { type: 'boolean', description: 'Keep a concurrency slot at a requested checkpoint, including read-only work. No artificial dependencies.' },
           holdFile: { ...string, description: 'Instead of outputFile ONLY for an explicitly unfinished writer. Save this first file and retain it until control.' },
@@ -867,7 +869,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
           afterCheckpoint: { ...string, description: 'Queue a competing writer after this earlier holder saves. Include outputFile. Do not add the holder to dependencies.' },
           readOnly: { type: 'boolean', description: 'No file output at all.' } },
         required: ['id', 'prompt'] } },
-    }, ['tasks'], (agent, args, id) => full.dispatch(agent, undefined, id, undefined, { tasks: args.tasks, business:args.business }))
+    }, ['tasks'], (agent, args, id) => full.dispatch(agent, undefined, id, args.followUpOf, { tasks: args.tasks, business:args.business }))
     register('create', 'Forward the user message unchanged. Reuse the worker for related requests. Call once and end at the receipt.', {
       followUpOf: { ...string, description: 'Same background: "last" for the preceding request, or an earlier Goal ID (G-1 etc.). Omit for independent work.' },
     }, [], (agent, args, id) => full.dispatch(agent, undefined, id, args.followUpOf))

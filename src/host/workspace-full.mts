@@ -1,3 +1,4 @@
+import {bindDeliveries,copyDeliveryLinks} from './delivery-dependencies.mjs'
 import {verificationFingerprint,missingNodeEvidence} from './task-verification.mjs'
 import { creationIssue,freshTarget } from './creation.mjs'
 import {pinMap} from './verification-map.mjs'
@@ -247,6 +248,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
         }
       }
       if (parallel) {
+        bindDeliveries(tree,goal,tasks,followUpOf)
         for (const t of tasks) {
           if (t.reuseTaskId) planContinuation({ ...tree, data }, t)
           if (!t.outputFile) continue
@@ -661,6 +663,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
             const { latest, missing } = checkStatus(task.checks, hash)
             if(missingNodeEvidence(task,goal)&&!missing.includes('node'))
               missing.push('node')
+            if(task.recheckFiles&&!task.checks?.some(c=>c.terminal&&c.passed&&c.suite!=='inventory'&&c.fingerprint===hash))missing.push('fresh executable recheck')
             if (!latest.size || missing.length) {
               const message = 'Current passing pstack_check evidence required' + (missing.length ? ' for: ' + missing.join(', ') : '')
               throw Object.assign(new Error(message), { code: 'PSTACK_CHECK_REQUIRED' })
@@ -1066,6 +1069,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
             if (t.parentReadOnly) replacement.parentReadOnly = true
             if (t.parallelId) {
               replacement.parallelId = t.parallelId
+              copyDeliveryLinks(t,replacement)
               if (t.delivery) replacement.delivery = t.delivery
               if (t.stopOnExit) replacement.stopOnExit = t.stopOnExit
               if ((!direct || fresh || goal.business) && t.outputFile) replacement.outputFile = t.outputFile
@@ -1167,6 +1171,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
               next.criteria = args.criteria?.length ? args.criteria : [next.prompt]
             }
           }
+          copyDeliveryLinks(t,next)
           if (t.inputs && !t.memberId) next.inputs = structuredClone(t.inputs)
           if (t.memberId) {
             enroll(tree.data, next, t.memberId)

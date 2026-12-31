@@ -21,6 +21,9 @@ export function summary(task: Task, detail = false) {
   const { id, status, sessionId, title, verdict, verificationId, error, retryOf, retriedBy, updatedAt, writeScopes, result, model, auditLog } = task
   return clone({ id, status, memberId: task.memberId, generation: task.generation, queueSeq: task.queueSeq, goalId: task.goalId, revision: task.revision, mode: task.mode, phase: task.phase, role: task.role, sessionId, title: title?.slice(0, 120), verdict, model, retryOf, retriedBy, updatedAt,
     taskType: task.routing ? undefined : task.taskType, routing: task.routing, executionStatus: task.status, reportVerdict: task.report?.verdict,
+    ...(task.continuesTaskId?{continuesTaskId:task.continuesTaskId,priorRevision:task.priorRevision,recheckFiles:task.recheckFiles}:{}),
+    ...(task.carried?.length?{carried:task.carried}:{}),
+    ...(detail&&task.deliveryProof?{deliveryProof:task.deliveryProof}:{}),
     ...(task.parallelId || task.checkpoint ? { job: task.parallelId, held: task.granted && unfinished(task) ? task.writeScopes : [],
       holdSlot: task.holdSlot, outputVersion: task.outputVersion, checkpoint: task.checkpoint, startedAt: task.startedAt, ...(detail ? { timeline: task.timeline, activity: task.activity } : {}) } : {}),
     ...(task.goalId && task.paused ? { paused: true } : {}),

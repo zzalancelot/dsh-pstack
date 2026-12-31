@@ -8973,3 +8973,217 @@ test('parallel receipts: explicit project requirements override defaults and loc
   assert.match(result.output,/full-failure/)
   await assert.rejects(report(),{code:'PSTACK_CHECK_REQUIRED'})
 })
+
+async function followFixture(t:TestContext,failed=false,project=false,declared=true){
+  const f=await fullFixture(t)
+  const native=native104(f)
+  const put=(file:string,text:string)=>writeFile(join(f.cwd,file),text)
+  await put('basis.txt','1')
+  if(project)await put('proof.test.mjs',"import test from 'node:test'; import fs from 'node:fs'; test('price',()=>{if(fs.readFileSync('price.txt','utf8')!=='1')throw Error()})")
+  const first=await dispatchBatch(f,[{id:'alpha',prompt:'Run failing trial',stopOnExit:1},
+    {id:'beta',prompt:'Save price',...(declared?{outputFile:'price.txt'}:{}),...(failed?{stopOnExit:1}:{})},
+    {id:'publish',prompt:'Summarize',outputFile:'summary.md',dependencies:['alpha','beta']}])
+  const a=await f.started(first.tasks[0]),b=await f.started(first.tasks[1])
+  const get=(id:string)=>f.tasks.get(f.root,id)
+  const verify=async(w:WorkerTask,file:string)=>{
+    const check=await native.check(w,'custom','test "$(cat '+file+')" = 1 && echo verified')
+    assert.equal(check.passed,true,JSON.stringify(check))
+    await f.work(w,{action:'report',verdict:'PASS',evidence:'verified'})
+    f.stop(w);await f.sync()
+    assert.equal((await get(w.id)).status,'completed')
+  }
+  await native.check(a,'custom','exit 1')
+  f.stop(a)
+  await f.plan(b,'price.txt',{readFiles:['basis.txt']})
+  await put('price.txt','1')
+  if(failed){
+    await native.check(b,'custom','exit 1')
+    f.stop(b);await f.sync()
+  }else if(project)await f.finish(b)
+  else await verify(b,'price.txt')
+  assert.equal((await get(a.id)).status,'failed')
+  assert.equal((await get(first.tasks[2].id)).sessionId,undefined)
+  const rows=[{id:'alpha2',prompt:'Recheck trial',continuesTaskId:a.id},
+    {id:'publish',prompt:'Summarize',outputFile:'summary.md',dependencies:['alpha2']}]
+  const follow=(tasks:Fixture[]=rows,followUpOf:string|undefined=first.goalId,text='并行派独立任务，继续上轮交付，重派失败任务')=>{
+    const message={source:{kind:'user'},content:[{type:'text',text}]}
+    f.ctx.hooks.get('agent/inbox/claimed')({agent:f.root,message})
+    return f.definitions.get('pstack_task_parallel').definition.execute({tasks,followUpOf},{agent:f.root,callId:'second'})
+  }
+  return {f,native,first,a,b,get,put,verify,rows,follow}
+}
+
+test('cross-round delivery: only retry failed author, preserve successful input across reload and review',async t=>{
+  const {f,native,first,a,b,get,verify,follow}=await followFixture(t)
+  const second=await follow()
+  assert.equal(second.tasks.length,2)
+  assert.equal(second.tasks[0].continuesTaskId,a.id)
+  const c=second.tasks[1]
+  assert.equal(c.carried[0].taskId,b.id)
+  assert.ok(c.carried[0].proof)
+  assert.equal(c.sessionId,undefined)
+  await verify(await f.started(second.tasks[0]),'basis.txt')
+  const worker=await f.started(get(c.id))
+  assert.ok(worker.sessionId,JSON.stringify(worker))
+  await native.write(worker,'summary.md','1')
+  await verify(worker,'summary.md')
+  assert.equal((await get(a.id)).status,'failed')
+  assert.equal((await get(b.id)).sessionId,b.sessionId)
+  assert.equal((await get(first.tasks[2].id)).status,'failed')
+  const review=await f.started(get('task-6'))
+  assert.equal(review.role,'acceptance')
+  assert.equal(review.carried[0].proof,c.carried[0].proof)
+  await f.unload()
+  const restored=f.make()
+  const after=await restored.get(f.root,c.id)
+  assert.deepEqual(after.carried,c.carried)
+  assert.equal((await restored.get(f.root,a.id)).status,'failed')
+})
+
+for(const kind of ['price.txt','basis.txt','failed','unknown'] as const)
+test('cross-round delivery: prevent launch with stale source '+kind,async t=>{
+  const {f,follow,rows,put,get,verify,b}=await followFixture(t,kind==='failed')
+  if(kind==='unknown'){
+    await assert.rejects(follow(rows,'G-99'),/preceding related/)
+    await assert.rejects(follow(rows,'G-1','新话题，另一个问题，并行派独立任务'),/preceding related/)
+    await assert.rejects(follow([{...rows[0],continuesTaskId:'task-99'},rows[1]]),/Ambiguous/)
+    await assert.rejects(follow([{...rows[0],id:'alpha',continuesTaskId:b.id},{...rows[1],dependencies:['alpha']}]),/Ambiguous/)
+    return
+  }
+  const second=await follow()
+  if(kind!=='failed')await put(kind,'2')
+  await verify(await f.started(second.tasks[0]),'price.txt'===kind?'basis.txt':'price.txt')
+  await f.sync()
+  const c=await get(second.tasks[1].id)
+  assert.equal(c.sessionId,undefined)
+  assert.equal(c.status,'failed')
+  assert.match(c.error,/Unverified or changed/)
+  await assert.rejects(readFile(join(f.cwd,'summary.md')),/ENOENT/)
+})
+
+test('cross-round delivery: failed artifact needs a separate read-only verification and stays pinned',async t=>{
+  const {f,rows,b,follow,get,put,native,verify}=await followFixture(t,true)
+  const second=await follow([rows[0],{id:'beta2',continuesTaskId:b.id,readOnly:true,prompt:'Verify existing price'},rows[1]])
+  const [retry,recheck,c]=second.tasks
+  await verify(await f.started(retry),'basis.txt')
+  assert.equal((await get(c.id)).sessionId,undefined)
+  const worker=await f.started(recheck)
+  assert.deepEqual(worker.recheckFiles,['price.txt'])
+  await verify(worker,'price.txt')
+  assert.equal((await get(b.id)).status,'failed')
+  const publish=await f.started(get(c.id))
+  assert.ok(publish.sessionId,JSON.stringify(publish))
+  assert.equal(publish.carried[0].taskId,worker.id)
+  await put('price.txt','2')
+  await assert.rejects(native.write(publish,'summary.md','bad'),/changed previous/)
+})
+
+test('cross-round delivery: input change after check prevents PASS',async t=>{
+  const {f,follow,get,put,native,verify}=await followFixture(t)
+  const second=await follow()
+  await verify(await f.started(second.tasks[0]),'basis.txt')
+  const c=await f.started(get(second.tasks[1].id))
+  await native.write(c,'summary.md','1')
+  assert.equal((await native.check(c,'custom','cat summary.md')).passed,true)
+  await put('basis.txt','bad')
+  const reply=await f.work(c,{action:'report',verdict:'PASS',evidence:'invalid'})
+  assert.equal(reply.accepted,false)
+  assert.match(reply.reason,/changed previous/)
+})
+
+for(const fault of ['ok','checks','revision','foreign','edge']){
+  test('cross-round delivery: pending replay after cold restart '+fault,async t=>{
+    const {f,rows,b,follow,first}=await followFixture(t)
+    const second=await follow([{id:'alpha2',prompt:'Recheck trial'},rows[1]],first.goalId)
+    const [retry,c]=second.tasks
+    const active=await f.started(retry)
+    await f.unload()
+    const path=join(f.cwd,'.pstack/workspace-tasks/root.json')
+    const disk=JSON.parse(await readFile(path,'utf8'))
+    if(fault==='checks')disk.tasks.find((x:Fixture)=>x.id===b.id).checks=[]
+    if(fault==='revision')disk.goals[0].revision++
+    if(fault==='foreign')disk.goals[0].parallelOrigin='another-root'
+    if(fault==='edge')delete disk.tasks.find((x:Fixture)=>x.id===c.id).carried
+    if(fault!=='ok')await writeFile(path,JSON.stringify(disk))
+    const restored=f.make()
+    await restored.list(f.root)
+    const {check}=native104({...f,tasks:restored})
+    const result=await check(active,'custom','cat basis.txt')
+    if(result.passed)await f.work(active,{action:'report',verdict:'PASS',evidence:'ok'})
+    f.stop(active)
+    await restored.list(f.root)
+    const after=await f.started(restored.get(f.root,c.id),restored)
+    if(fault==='ok'){
+      assert.ok(after.sessionId,JSON.stringify(after))
+      assert.equal(after.carried[0].taskId,b.id)
+    }else{
+      assert.equal(after.sessionId,undefined)
+      assert.equal(after.status,'failed')
+    }
+  })
+}
+
+test('cross-round delivery: implicit follow-up keeps old dependencies through acceptance',async t=>{
+  const {f,first,rows,b,native,verify,get}=await followFixture(t)
+  const message={source:{kind:'user'},content:[{type:'text',text:'并行派独立任务，继续上轮交付，重派失败任务'}]}
+  f.ctx.hooks.get('agent/inbox/claimed')({agent:f.root,message})
+  const second=await f.definitions.get('pstack_task_parallel').definition.execute({
+    tasks:[{id:'alpha2',prompt:'Retry trial'},rows[1]]},{agent:f.root,callId:'implicit'})
+  assert.equal(second.followUpOf,first.goalId)
+  assert.equal(second.tasks[1].carried[0].taskId,b.id)
+  await verify(await f.started(second.tasks[0]),'basis.txt')
+  const worker=await f.started(get(second.tasks[1].id))
+  await native.write(worker,'summary.md','1')
+  await verify(worker,'summary.md')
+  const review=await f.started(get('task-6'))
+  const proof=await native.check(review,'custom','cat summary.md price.txt')
+  assert.equal(proof.passed,true)
+  await f.work(review,{action:'report',verdict:'PASS',evidence:'verified',coverage:['verified']})
+  finishChild(f,review);f.stop(review);await f.sync()
+  assert.equal((await f.view()).goals[1].status,'verified')
+})
+
+for(const change of ['own','input','other'])
+test('cross-round delivery: project evidence needs fresh full run after publication '+change,async t=>{
+  const {f,follow,native,verify,get,put}=await followFixture(t,false,true)
+  const second=await follow()
+  await verify(await f.started(second.tasks[0]),'basis.txt')
+  const c=await f.started(get(second.tasks[1].id))
+  assert.equal(c.carried[0].projectNode,true)
+  await native.write(c,'summary.md','1')
+  const report=()=>f.work(c,{action:'report',verdict:'PASS',evidence:'ok'})
+  assert.equal((await report()).accepted,false)
+  assert.equal((await native.check(c,'custom','cat summary.md')).passed,true)
+  assert.equal((await report()).accepted,false)
+  if(change!=='own')await put(change==='input'?'basis.txt':'other.txt','bad')
+  const result=await f.definitions.get('pstack_check').definition.execute({suite:'node',checkScope:'project'},
+    {agent:f.agents.get(c.sessionId),signal:new AbortController().signal,callId:'renew'})
+  if(change!=='own'){
+    assert.equal(result.accepted,false)
+    assert.equal((await report()).accepted,false)
+    return
+  }
+  assert.equal(result.passed,true,JSON.stringify(result))
+  assert.equal(result.testFiles,undefined)
+  assert.match(result.output,/price/)
+  await report()
+  f.stop(c);await f.sync()
+  assert.equal((await get(c.id)).status,'completed')
+  const review=await f.started(get('task-6'))
+  assert.ok(review.sessionId,JSON.stringify(review))
+  await put('basis.txt','2')
+  assert.equal((await native.check(review,'node')).accepted,false)
+})
+
+test('cross-round delivery: exact registered output without outputFile is reusable but read-only',async t=>{
+  const {f,native,follow,verify,get}=await followFixture(t,false,false,false)
+  const batch=await follow()
+  const [retry,c]=batch.tasks
+  assert.deepEqual(c.carried[0].files,['price.txt'])
+  await verify(await f.started(retry),'basis.txt')
+  const worker=await f.started(get(c.id))
+  assert.ok(worker.sessionId)
+  await assert.rejects(f.plan(worker,'price.txt'),/Prior delivery is read-only/)
+  await native.write(worker,'summary.md','1')
+  await verify(worker,'summary.md')
+})

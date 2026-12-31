@@ -1,3 +1,4 @@
+import {deliveryIdentity} from './delivery-dependencies.mjs'
 import {verificationFingerprint,missingNodeEvidence} from './task-verification.mjs'
 import {recoveryDecision,unresolvedEffects} from './worker-recovery.mjs'
 import {creationIssue} from './creation.mjs'
@@ -342,7 +343,7 @@ export function createTaskLifecycle({ stageLimits, controller, workspaceRegistry
       if (stopped()) return
       if (!isEnabledNow()) throw new Error('Session controller unavailable')
       // A dependency can change while the task waits for capacity.
-      if (task.inputs?.length || task.plannedDependencies?.length) {
+      if (task.inputs?.length || task.plannedDependencies?.length || task.carried?.length || task.continuesTaskId) {
         const stale = await changedInput(tree, task, !task.sessionId)
         if (stopped()) return
         if (stale) throw new Error(stale)
@@ -639,11 +640,13 @@ export function createTaskLifecycle({ stageLimits, controller, workspaceRegistry
           if (missingNodeEvidence(task,lookup(tree,task.goalId)) || !checks.length || checks.some(c => !c.passed || c.fingerprint !== hash)) throw new Error('Missing or stale test evidence')
           if (task.role === 'acceptance' && hash !== task.baseline?.fingerprint) throw new Error('Source changed during acceptance')
         }
-        if (task.inputs?.length || task.plannedDependencies?.length) {
+        if (task.inputs?.length || task.plannedDependencies?.length || task.carried?.length || task.continuesTaskId) {
           const stale = await changedInput(tree, task)
           if (stale) throw new Error(stale)
         }
         task.status = 'completed'
+        const proof=deliveryIdentity(tree,task)
+        if(proof)task.deliveryProof=proof
       }
       delete task.error
     } catch (error) {

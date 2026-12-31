@@ -28,6 +28,7 @@ export function receipt(goal: Goal, tasks: Task[]) {
   const first = tasks[0]
   if (!first) throw new Error('Missing worker task')
   return { ...summary(first), accepted: true, acceptanceLevel: goal.acceptanceLevel, goalId: goal.id,
+    ...(goal.parallel&&goal.followUpOf?{followUpOf:goal.followUpOf}:{}),
     tasks: tasks.map(t => summary(t)),
     message: '已接单 ' + goal.id + '，后台执行中，可继续提交需求。' + receiptScope(goal, tasks, first) }
 }

@@ -1,3 +1,4 @@
+import {bindRechecks,changedDelivery} from './delivery-dependencies.mjs'
 import { baseVersion,dataRequest,lockTests, routeFailures, assertBusiness, validateBusiness, requirements } from './team-business.mjs'
 import {bytes,git} from './team-workspace.mjs'
 import { gitProvider, integrate, taskCwd } from './team-workspace.mjs'
@@ -155,6 +156,7 @@ export function parallelIntake(tree: Tree, input: unknown, request: string | und
   for (const [index, task] of result.tasks.entries()) {
     const row = plan[index]!
     task.parallelId = row.id
+    if(row.continuesTaskId)task.continuesTaskId=row.continuesTaskId
     if (result.goal.teamId) {
       const automatic = result.data.team?.elastic && !row.memberId && !row.reuseTaskId && !row.holdSlot && !row.hold && !holders.has(row.id)
       const pooled = row.reassignable ?? automatic
@@ -407,7 +409,9 @@ function precedes(a: Task, b: Task) {
   return String(a.sessionId ?? a.id).localeCompare(String(b.sessionId ?? b.id)) < 0
 }
 // Only host-captured delivery versions pin inputs. Worker prose is never a digest receipt.
-export async function changedInput(tree: Tree, task: Task, beforeStart = false) {
+export async function changedInput(tree: Tree, task: Task, beforeStart = false, checking=false) {
+  const previous=await changedDelivery(tree,task,checking)
+  if(previous)return previous
   const versions: NonNullable<Task['outputVersion']>[]=[]
   for(const id of task.plannedDependencies??[]){
     const prior=dependency(tree,id),v=prior.outputVersion
@@ -525,6 +529,8 @@ export async function registerPlan(tree: Tree, task: Task, args: Plan, scopes: (
       requirements(tree,lookup(tree,task.goalId)).some(c=>c.file===p||c.file?.startsWith(p+'/'))))
       throw Error('Outside original repair scope or protected check')
   }
+  if(task.carried?.some(c=>c.files.some(p=>writeScopes.some(s=>s===p||p.startsWith(s+'/')||s.startsWith(p+'/')))))
+    throw Error('Prior delivery is read-only')
   if (task.inputs?.some(i => writeScopes.some(s => i.file === s || i.file.startsWith(s + '/')))) throw new Error('Upstream reference is read-only')
   const readFiles = scopes([ ...(task.readFiles ?? []), ...(args.readFiles ?? []) ])
   if (task.delivery === 'hold' && task.outputFile) {
@@ -868,7 +874,7 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
       continue
     }
     if (last.role === 'acceptance') {
-      if (last.inputs?.length && await changedInput(tree, last)) {
+      if ((last.inputs?.length||last.carried?.length) && await changedInput(tree, last)) {
         stage(goal, 'failed')
         continue
       }
@@ -1006,13 +1012,24 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
         record(goal, 'L2-required', goal.l1Failure)
       }
     }
+    const carried=deliverables.flatMap(t=>t.carried??[])
+    let invalid
+    for(const t of deliverables){
+      invalid=await changedDelivery(tree,t)
+      if(invalid)break
+    }
+    if(invalid){
+      if(goal.status!=='failed')record(goal,'delivery-invalidated',invalid)
+      stage(goal,'failed')
+      continue
+    }
     const reportsOnly = deliverables.every(reportOnly)
     const deliveryRows = deliverables.map(t => ({ id: t.id, title: t.title, taskType: t.taskType, verdict: t.report?.verdict,
           stages: t.report?.stages, coverage: t.report?.coverage, result: t.result, scopes: t.writeScopes, interfaces: t.interfaces, checks: t.checks }))
     const acceptance = newTask(tree.data, goal, { taskType: reportsOnly ? first.taskType : 'development', title: '整体验收 ' + goal.title,
       prompt: JSON.stringify(goal.revision > 1 || goal.parallel ? {
         currentAssignments: deliverables.map(t => ({ id: t.id, objective: t.continuation ? t.prompt + "\nContinuation: " + t.continuation : t.prompt, criteria: t.criteria })),
-        deliveries: deliveryRows,
+        deliveries: deliveryRows, verifiedPriorInputs: carried.length?carried:undefined,
       } : { original: goal.original, objective: goal.objective, deliveries: deliveryRows }) }, 'acceptance', detect())
     // A single line of work can change roles in place. Never pick one
     // parallel author's history as the context for a combined review.
@@ -1020,6 +1037,7 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
     if (!goal.teamId && !deliverables.some(t => t.requiredMode === 'standard') && !independentReview && !goal.analysis && goal.sessionId && deliverables.every(t => t.sessionId === goal.sessionId)) {
       acceptance.continueFrom = latest.id
     }
+    if(carried.length)acceptance.carried=carried
     if (deliverables.some(t => t.inputs?.length)) acceptance.inputs = deliverables.flatMap(t => t.inputs ?? [])
     acceptance.priorRounds = group.filter(t => t.role === 'acceptance').reduce((n, t) => n + (t.stageUsage?.rounds ?? 0), 0)
     acceptance.acceptanceLevel = goal.acceptanceLevel
@@ -1052,6 +1070,18 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
       t.dependencies = list(t.dependencies?.map(id => dependency(tree, id).id))
       const versions = t.plannedDependencies.flatMap(id => dependency(tree, id).outputVersion ?? [])
       if (versions.length) t.readFiles = list([...(t.readFiles ?? []), ...versions.map(v => v.file)])
+    }
+    if(t.carried?.length||t.continuesTaskId){
+      bindRechecks(tree,t)
+      const stale=await changedDelivery(tree,t)
+      if(stale){
+        t.status='failed'
+        t.error=stale
+        t.verdict='BLOCKED'
+        record(lookup(tree,t.goalId),'delivery-blocked',{taskId:t.id,reason:stale})
+        continue
+      }
+      if(t.carried?.length)t.readFiles=list([...t.readFiles??[],...t.carried.flatMap(c=>c.files)])
     }
     if (t.memberId && (!t.pool || t.pool.claimedAt) && !memberReady(tree.data, t)) continue
     if (t.plan && !t.replan && !await grant(tree, t, cwdPeers)) { t.phase = 'resources'; continue }
