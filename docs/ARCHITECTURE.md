@@ -81,3 +81,42 @@ host 的 workspace-tasks、workspace-full 和 session-runtime 仍较长。它们
 并行任务通过 `pstack_work` 的 `post`、`inbox`、`wait-message` 交换简短协作信息。以当前 revision 和任务 ID 寻址，显示名仅供识别。post 的 to 为一个或多个任务 ID，或 ["*"]。组成员在发送时确定。每个发送者在同一版本内按 key 去重，每个 Goal 最多保存 128 条，每条最多 512 字符。多人发送间隔至少 5 秒。只发送可公开的接口、结论与检查编号，禁止密钥和原始工具输出。敏感模式拦截无法识别所有机密。
 
 inbox 每次读取最多 8 条定向消息并保存游标。wait-message 有未读时直接返回，否则指定发送者并结束本回合。写入或持有独占资源前等待。指定成员全部退出、修订变化或收到目标消息后，由宿主重新评估原任务。消息不改变审批、用户暂停或验收结果。
+
+## 原生 Trace v1
+
+评测进程设置 `PSTACK_TRACE_DIR` 为工作区外的私有绝对目录。未设置时不启动记录器。每个插件实例生成一份 `<traceId>.json`。固定流程按一题一个隔离的 DSH 进程、一个插件实例使用，多个 Turn 和 Worker 共享该文件。四个诊断通道具有进程级作用域，同一进程内的多个实例不能据此隔离题目。题号、输入原文、环境版本、最终产物和评分留在外部 Runtime，按 traceId 对应。
+
+回放完整记录使用 `node scripts/trace-replay.mjs /path/to/trace.json`，在文件名后加事件编号可查看截至该事件的时间线和每个会话最近的工作区、上下文切片。回放只读 JSON，不连接 DSH。校验覆盖整份记录，包括截取点之后的数据。校验和用于检测损坏，不能认证来源。
+
+| 字段 | v1 语义 |
+| --- | --- |
+| manifest | traceId、结构版本、pStack 和 Node 版本、配置摘要及观测边界 |
+| events | 观察顺序排列。id 从 1 递增，at 为 Unix 毫秒，elapsedMs 为进程内单调相对时间。并发因果只采用有证据的 causedBy 和业务引用 |
+| scope | 每个事件继承文件的 traceId。宿主事件通过 sessionId 和 evidence.hostEventSeq 定位。工具调用按会话和 callId 配对，子代理按会话和 runId 配对，派发按会话、目标和 callId 配对 |
+| snapshot | pstack.persist 保存提交时的目标与任务投影。context.filtered 保存插件过滤前后的段名、长度、摘要和宿主声明的工具。后续宿主组装可能继续变化 |
+| evidence | 宿主序号、可用的文本或参数摘要、可归因文件的前后指纹。回放不恢复原文，也不重做工具操作 |
+| integrity | closed 表示插件已关闭记录器。issues 和 dropped 说明缺口。业务完成情况单独查看 turn/end、验收和交付事实 |
+
+事件来自宿主会话、子代理、运行时审计、文件归因、上下文过滤和已有的 dispatch、receipt、persist、capacity 通道。助手尝试、最终消息和压缩用量分别保留，不能直接累加为账单。文件可能包含相对路径、会话标识和工具名，按本地诊断资料保管。
+
+记录器先提取事件当时的数据，约每 1.5 秒异步原子替换有变化的 JSON，关闭时再写一次。异常退出可能只留下上一份未封存快照，首次写入前退出可能没有文件。序列化事件缓存达到 32 MiB 后记录缺口并停止收集新事件，Agent 继续执行。未封存、缺失或有相关观测缺口时，评测器不能把缺少事件解释成行为未发生。
+
+### Full worker resource declarations and verification
+
+A plan declares resources. Reading and running isolated checks do not require a worker registration. The scheduler resolves retries and pins completed prerequisite versions, including readFiles. A check cannot acquire dormant write scopes or exclusive pools. Permission, role, approval, dependency, sandbox and budget gates still apply.
+
+A writable worker can use native write for a new relative destination. An assigned output or existing write domain still bounds the request. The host serializes reservations across coordinators and records create-only paths separately from explicit modification authority. The DSH fs/write-intent waterfall preserves the host policy and requires createIfAbsent. Report and completion check the native receipt and current file version. An unconfirmed operation, a changed file or another worker winning publication cannot establish delivery. Re-read and register before modifying an existing file. Raw shell, patch, deletion and rename remain unavailable in Full. Dedicated device operations require a declared pool and a live lease.
+
+Checks execute inside the OS sandbox regardless of suite name. Only private scratch is writable where the parent policy permits. On macOS, runtime can issue a fixed curl GET for an exact loopback URL with an explicit port in the original user request. Other shell commands receive no network exception. The Linux bwrap backend declines that exception. No check may bind a host port. Unsupported isolation fails closed.
+
+Failure accounting consumes original host events within one assignment. Calls and tokens retain their full cost. Precondition receipts are recoverable. Sibling failures with the same source, turn, step and cause count once. Check output and both exit codes distinguish executed failures. A terminal nonzero check remains visible to the model without an appended protocol reminder. Fresh passing checks on final bytes remain mandatory.
+
+DSH owns read, glob and grep results and handles context compaction. Workers use native path and line ranges to read current files. Tool groups still load on demand and expire after idle steps. Expiration removes their declarations and associated system hints while preserving tool results. The evidence index retains the original observations, including previously archived continuations. Recheck changed files before using old evidence.
+
+### Prompt policy, check limits and recovery
+
+The same assembly decision runs for parent and worker sections and contexts. Lifecycle entries, explicit purge choices, role boundaries and the live declaration set take precedence over optional local omissions. The worker profile is scoped to an assignment. Reuse rechecks permissions and active tools. A local trace records name, action and reason for each decision. Manual optimization uses the additional allowlist and anonymous capability features.
+
+Shell checks resolve the project default, suite override, original request cap and DSH shell ceiling. The timer aborts the native request before the host can promote a job. A promoted job requires owner-scoped termination and settlement. The runner awaits completion before removing scratch. Evidence distinguishes a terminal test failure from a missing terminal result. Fresh checks invalidate earlier evidence before dispatch.
+
+Recovery decisions consume assignment-local host events. An attempt owned by DSH never starts a plugin retry. Duplicate event sequence numbers within a session and assignment are counted once. Unknown mutations require verification. Permission and resource waits retain the existing approval and lease paths. Only quiet, authorized work can resume from truncation within its existing continuation allowance. An aborted worker does not requeue itself.

@@ -239,7 +239,7 @@ Run `node --test scripts/todo-lifecycle.test.mjs` for lifecycle, closeout, exit,
 
 The prompt fixture also measures a repeated entry body and the notice on a follow-up with unchanged preflight. Count these as incremental additions. The original instructions remain in history. A host summary, intervening exit or changed settings force a full entry. Run `node --test scripts/model-context.test.mjs scripts/history.test.mjs` with the installed modules to exercise the actual DSH token meter, replacement, restore and tool renderer. The fixture with one oversized read tests a narrow case. It cannot establish an end-to-end reduction.
 
-For an offline estimate, pipe one decompressed DSH v4 session log into `scripts/measure-history.mjs` under the [native test environment](COMPATIBILITY.md#native-test-command). For example, on macOS with zstd and the packaged host use
+The legacy index writer lives only in the offline scripts. To estimate how the retired policy would have affected a session, pipe one decompressed DSH v4 session log into `scripts/measure-history.mjs` under the [native test environment](COMPATIBILITY.md#native-test-command). For example, on macOS with zstd and the packaged host use
 
 ```sh
 zstd -dc "$SESSION_LOG" | DSH_HOST_MODULE_ROOT='/Applications/DeepSeek Harness.app/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai' ELECTRON_RUN_AS_NODE=1 '/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness' scripts/measure-history.mjs
