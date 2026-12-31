@@ -14,7 +14,8 @@ export function overlaps(a: string[] = [], b: string[] = []) {
 // scopes are the empty list (which `overlaps` treats as everything) rather than
 // "no scopes", keeping the check symmetric in either argument order.
 export function scopedConflict(a: Scope, b: Scope) {
-  // Native workers reserve the workspace on the first write or shell command.
+  // Only native shell grants reach this path. Direct editors use a
+  // short-lived exact path request, even when invoked by a native worker.
   if (a.routing === 'native' || b.routing === 'native') return true
   const writes = (task: Scope) => !task.goalId || !!task.writeScopes?.length
   const scopes = (task: Scope) => task.goalId ? (task.writeScopes ?? []) : (task.writeScopes?.length ? task.writeScopes : [])
@@ -77,7 +78,7 @@ export function markScopeWait(task: Task) {
 
 export interface FileRequest extends Position {
   writeScopes: string[]
-  kind: 'lite' | 'foreground' | 'lease'
+  kind: 'lite' | 'worker' | 'foreground' | 'lease'
   waiting: boolean
   waitingSince: number
   owner?: Task | undefined

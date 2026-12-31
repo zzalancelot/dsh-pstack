@@ -37,7 +37,7 @@ import { readFile } from 'node:fs/promises'
 import { existsSync, readFileSync, renameSync, unlinkSync } from 'node:fs'
 import { join, dirname, isAbsolute, relative, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { busyMessage, FileLockManager } from './workspace-file-locks.mjs'
+import { busyMessage, FileLockManager, fileLocks } from './workspace-file-locks.mjs'
 
 interface LoadOptions { quiet?: boolean }
 interface WriteArgs { file_path?: string, path?: string, content?:unknown, cwd?:unknown }
@@ -613,6 +613,38 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
       if (!job) return foregroundWrite(session, cwd, args, execute, name, signal)
       if (!job.goalId && !job.preemptiveFiles?.length) return execute()
       const id = job.coordinatorSessionId
+      // Native editors have a reliable target. Wait outside the coordinator
+      // lock and pin only the actual I/O. An earlier shell grant already
+      // covers the whole workspace and must never queue behind its waiters.
+      if (job.nativeLite && name && writers.has(name)) {
+        const tree = await load(id)
+        if (!tree) throw Error('Resource coordinator unavailable')
+        const task = find(tree, job.taskId)
+        if (!task.granted) {
+          const paths = toolScopes(cwd, args, name)
+          const validate = () => {
+            const denial = service.writeDenial(session, cwd, args, name)
+            if (denial) throw Error(denial)
+            if (task.sessionId !== session.id || assignment(session)?.taskId !== task.id ||
+                find(tree, task.id) !== task || !paths.length || toolScopes(cwd, args, name)[0] !== paths[0] ||
+                task.pauseRequested || cwdOf(session) !== cwd) throw Error('Inactive or restricted Lite assignment')
+          }
+          validate()
+          const manager = fileLocks(tree)
+          const caller = signal ? AbortSignal.any([shutdown.signal, signal]) : shutdown.signal
+          const request = manager.enqueue('worker', paths, session.id, task)
+          return manager.run(request, tree.cwd, withCwdLock, caller, validate, async () => {
+            const release = await locked(id, async () => {
+              const stale = await changedInput(tree, task, false, 'write')
+              if (stale) throw Error(stale)
+              caller.throwIfAborted()
+              validate()
+              return pinWrite(tree, task, schedule)
+            })
+            try { return await execute() } finally { release() }
+          })
+        }
+      }
       let create=false
       let created: {task:Task,file:string}|undefined
       let edit: {task:Task,file:string}|undefined

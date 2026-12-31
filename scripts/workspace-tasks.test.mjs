@@ -5402,6 +5402,47 @@ test('Full Lite shares chat capacity but reserves the directory before the first
     await command(second);
     assert.equal(runs, 2);
 });
+test('native worker edits lock only the target, honor Lite priority and release on failure', { timeout: 8000 }, async (t) => {
+    const f = await fullFixture(t);
+    const skill = foregroundMode(f);
+    await skill('pstack');
+    intakeRequest(f, 'Edit first file');
+    const a = await forward(f, {}, 'first');
+    intakeRequest(f, 'Edit second file');
+    const b = await forward(f, {}, 'second');
+    const order = [];
+    const edit = (worker, file, label, run, signal) => f.tasks.withWriteLease(f.agents.get(worker.sessionId).session, f.cwd, { file_path: file }, async () => {
+        order.push(label);
+        await run?.();
+    }, 'edit', signal);
+    const entered = deferred(), gate = deferred();
+    const first = edit(a, 'one.txt', 'A', async () => { entered.resolve(); await gate.promise; });
+    try {
+        await entered.promise;
+        await edit(b, 'two.txt', 'B disjoint');
+        const cancel = new AbortController();
+        const waiting = edit(b, 'one.txt', 'cancelled', undefined, cancel.signal);
+        cancel.abort();
+        await assert.rejects(waiting, /abort/i);
+        const next = edit(b, 'one.txt', 'B');
+        await skill('pstack-off');
+        const lite = f.tasks.withWriteLease(f.root.session, f.cwd, { file_path: 'one.txt' }, async () => {
+            order.push('Lite');
+            throw Error('editor failed');
+        }, 'edit');
+        assert.equal(f.tasks.liteWait('root')?.file, 'one.txt');
+        assert.deepEqual(order, ['A', 'B disjoint']);
+        gate.resolve();
+        await assert.rejects(lite, /editor failed/);
+        await next;
+        assert.deepEqual(order, ['A', 'B disjoint', 'Lite', 'B']);
+        assert.equal(f.tasks.liteWait('root'), undefined);
+    }
+    finally {
+        gate.resolve();
+        await first;
+    }
+});
 test('a released legacy file lease wakes a Full directory waiter before a younger lease', { timeout: 10000 }, async (t) => {
     const f = await fullFixture(t, { concurrency: 3 });
     const file = 'src/shared.txt';
