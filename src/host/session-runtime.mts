@@ -559,7 +559,10 @@ export function registerSessionRuntime(ctx: RuntimeContext, settings: Settings, 
     })
     const fullDenial = (exec: Execution) => {
       if (!exec.agent || !workspaceTasks?.full) return
-      const reason = workspaceTasks.full.denial(exec, ownerOf(exec.agent.session) ?? undefined)
+      const owner = ownerOf(exec.agent.session)
+      const reason = workspaceTasks.full.denial(exec, owner ?? undefined) ??
+        (owner && (fileWriter(exec.name) || shellWriter(exec.name)) && !workspaceTasks.assignment(owner)
+          ? workspaceTasks.writeDenial(owner, cwdOf(exec.agent), exec.arguments, owner === exec.agent.session ? exec.name : undefined) : undefined)
       if (reason?.startsWith('[PSTACK_SCOPE_REQUIRED]')) workspaceTasks.recordScopeRefusal?.(exec)
       if (reason) return { reason, info: { code: reason.match(/^\[(PSTACK_[A-Z_]+)\]/)?.[1] ?? 'PSTACK_WORKSPACE_POLICY' } }
       return undefined
@@ -619,7 +622,7 @@ export function registerSessionRuntime(ctx: RuntimeContext, settings: Settings, 
       const owner = ownerOf(exec.agent.session), state = owner && states.get(owner.id)
       const service = workspaceTasks
       const job = owner && service?.assignment(owner)
-      const nativeShell = shellWriter(exec.name) && job?.nativeLite
+      const nativeShell = shellWriter(exec.name) && (!job || job.nativeLite)
       const dispatch = owner && (fileWriter(exec.name) || nativeShell) && service?.withWriteLease
         ? () => service.withWriteLease(owner, cwdOf(exec.agent), exec.arguments, create=>create?createNative(exec,next):next(), owner===exec.agent.session?exec.name:undefined)
         : next

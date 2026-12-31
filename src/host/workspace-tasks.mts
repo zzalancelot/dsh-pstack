@@ -29,7 +29,7 @@ import { grant, registerPlan, changedInput, goalSessionId } from './workspace-go
 import { fullService } from './workspace-full.mjs'
 import { createTaskLifecycle } from './workspace-lifecycle.mjs'
 import {createWorkUnits,executionPhase,terminal} from './work-units.mjs'
-import { createTaskScheduler } from './workspace-scheduler.mjs'
+import { createTaskScheduler, scopedConflict } from './workspace-scheduler.mjs'
 import { allTasks, checkCapacity, find, manageBatch, recovered, recovery, restoreBatches, snapshot, summary } from './workspace-batches.mjs'
 import { createResourceScheduler, recoverWaiter, resourceMetrics, resourceIssue, resourceLabel, resourcePools, filePool } from './workspace-resources.mjs'
 import { registerPublicTool } from './tool-surface.mjs'
@@ -65,6 +65,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
   // A coordinator being restored can still own a durable lease. Keep failed
   // loads here so an acquisition retries recovery instead of assuming it is free.
   const restoring = new Map<string, string>()
+  const foreground = new Map<string, Set<string[]>>()
   function syncHold(tree: Tree) {
     if (tree.data.tasks.some(unfinished)) runtime.retain?.(tree.session, 'workspace-tasks')
     else runtime.release?.(tree.session, 'workspace-tasks')
@@ -221,7 +222,9 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
         task.error = 'Legacy queued worktree task requires an explicit shared-directory retry'
       }
     }
-    const tree: Tree = { budget, data, path, cwd, session, history: new Map(), archivedSessions: new Set() }
+    const writes = foreground.get(cwd) ?? new Set<string[]>()
+    foreground.set(cwd, writes)
+    const tree: Tree = { budget, data, path, cwd, session, foreground: writes, history: new Map(), archivedSessions: new Set() }
     for(const task of data.tasks)if(recoverPublication(tree,task))recoveredQueue=true
     seenReleased.set(tree, persistedReleased)
     const migrated = await restoreBatches(tree, persist)
@@ -335,7 +338,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
     workspaceRegistry: () => ctx.get('workspaceRegistry'),
     ownsWorker, prepareWorker, locked, save, resources, trees, load, excluded, warn })
   const { abortRequested, cancelTreeOnAbort, cancelTask, observeAll, writing, pinWrite } = lifecycle
-  const { schedule, refresh, wake, invalidate, protect, dueUnits, wakePeers: schedulerWakePeers } = createTaskScheduler({ concurrency, lifecycle, save, locked, trees, visible,
+  const { schedule, refresh, wake, invalidate, protect, dueUnits, wakePeers: schedulerWakePeers } = createTaskScheduler({ concurrency, lifecycle, save, locked, trees, canRun,
     signal: shutdown.signal, warn, advance: tree => full.advance(tree), withCwdLock })
   wakePeers = schedulerWakePeers
   // The unit owns session reconciliation. Only durable transitions schedule
@@ -421,11 +424,11 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
     } catch { return { locked: true, reason: '执行状态暂不可确认，暂不能切换多会话任务模式' } }
     return { locked: false, reason: '' }
   }
-  function visible(agent: { session: Session }, listing = false, preview = false) {
+  // /pstack-off closes foreground tools. The existing Full workspace keeps
+  // its workers, scheduling, and leases until their normal completion.
+  function canRun(session: Session) {
     try {
-      const session = agent?.session
-      if (!isEnabledNow() || !session || session.header?.origin === 'subagent' || session.header?.parentSession
-        || (!(listing && preview) && !(listing && runtime.canList ? runtime.canList(session) : runtime.isActive(session)))) return false
+      if (!isEnabledNow() || !session || session.header?.origin === 'subagent' || session.header?.parentSession) return false
       const cwd = cwdOf(session)
       if (excluded(session)) return false
       const cached = trees.get(session.id)
@@ -435,6 +438,12 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
       if (!existsSync(file)) return settings.defaultTaskMode === 'full'
       const data: unknown = JSON.parse(readFileSync(file, 'utf8'))
       return isRecord(data) && data.version === 1 && data.coordinatorSessionId === session.id && data.enabled === true
+    } catch { return false }
+  }
+  function visible(agent: { session: Session }, listing = false, preview = false) {
+    try {
+      const session = agent?.session
+      return !!session && ((listing && preview) || (listing && runtime.canList ? runtime.canList(session) : runtime.isActive(session))) && canRun(session)
     } catch { return false }
   }
   async function guard(agent: Agent, options: LoadOptions = {}) {
@@ -473,7 +482,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
       if (args.action === 'release' && writing(task)) throw new Error('Wait for the active file write to finish before releasing its lease')
       const active = () => !abortRequested(tree) && RUNNING.has(task.status) && task.sessionId === exec.agent.session.id &&
         (!!job.goalId || runtime.isActive(exec.agent.session)) && cwdOf(exec.agent.session) === job.cwd
-      if (args.action === 'acquire' && !visible({ session: tree.session })) throw new Error('Resource coordinator inactive')
+      if (args.action === 'acquire' && !canRun(tree.session)) throw new Error('Resource coordinator inactive')
       if (args.action === 'acquire') {
         for (const [peer, cwd] of restoring) {
           if (cwd === tree.cwd && !await load(peer, { quiet: true })) throw new Error('Resource coordinator unavailable')
@@ -493,6 +502,47 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
     if (error) throw error
     return value
   }
+  // Editors expose a single reliable path. Shell commands, patches and
+  // ambiguous paths must conflict with every granted scope in this workspace.
+  function foregroundScopes(cwd: string, args: WriteArgs, name?: string) {
+    const path = args?.file_path ?? args?.path
+    if ((name && !writers.has(name)) || typeof path !== 'string' || args.cwd !== undefined ||
+        (args.file_path !== undefined && args.path !== undefined && args.path !== args.file_path) ||
+        !safePath(cwd, path)) return []
+    return [relative(cwd, resolve(cwd, path)).normalize('NFC')]
+  }
+
+  function foregroundDenial(cwd: string, writeScopes: string[]) {
+    for (const tree of trees.values()) {
+      if (tree.cwd !== cwd) continue
+      for (const task of tree.data.tasks) {
+        if (!unfinished(task) || !(task.goalId ? task.granted : LIVE.has(task.status))) continue
+        if (scopedConflict({ writeScopes }, task))
+          return '[PSTACK_WORKSPACE_BUSY] 后台任务 ' + task.id + ' 正在使用该工作区范围，请等它释放后再写入。'
+      }
+    }
+    return undefined
+  }
+
+  async function foregroundWrite<T>(cwd: string, args: WriteArgs, execute: () => Promise<T>, name?: string) {
+    for (const [id, directory] of restoring) {
+      if (directory === cwd && !await load(id, { quiet: true })) throw Error('Resource coordinator unavailable')
+    }
+    const writes = foreground.get(cwd)
+    if (!writes || ![...trees.values()].some(t => t.cwd === cwd && t.data.enabled && t.data.tasks.some(unfinished))) return execute()
+    const paths = foregroundScopes(cwd, args, name)
+    await withCwdLock(cwd, async () => {
+      const conflict = foregroundDenial(cwd, paths)
+      if (conflict) throw Error(conflict)
+      writes.add(paths)
+    })
+    try { return await execute() }
+    finally {
+      writes.delete(paths)
+      wakePeers(cwd)
+    }
+  }
+
   const service = {
     units,assignment, full, optimizeWorkers: optimizer.optimize, scanCapabilities: optimizer.pool.scan,
     async reviewContext(session: Session, writingEvidence: import("./file-attribution.mjs").WritingEvidence[], taskId: string) {
@@ -550,7 +600,8 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
     // Never hold that lock across native I/O or a nested tool invocation.
     async withWriteLease<T>(session: Session, cwd: string, args: WriteArgs, execute: (create?:boolean) => Promise<T>, name?:string) {
       const job = assignment(session)
-      if (!job?.goalId && !job?.preemptiveFiles?.length) return execute()
+      if (!job) return foregroundWrite(cwd, args, execute, name)
+      if (!job.goalId && !job.preemptiveFiles?.length) return execute()
       const id = job.coordinatorSessionId
       let create=false
       let created: {task:Task,file:string}|undefined
@@ -672,7 +723,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
     },
     writeDenial(session: Session, cwd: string, args: WriteArgs,name?:string) {
       const job = assignment(session)
-      if (!job) return
+      if (!job) return foreground.has(cwd) ? foregroundDenial(cwd, foregroundScopes(cwd, args, name)) : undefined
       const path = args?.file_path ?? args?.path
       if (typeof path !== 'string') return '共享工作区请使用带文件路径的 write 或 edit。'
       const target = relative(job.cwd, resolve(cwd, path)).normalize('NFC')

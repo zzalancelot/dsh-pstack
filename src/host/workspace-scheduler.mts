@@ -9,7 +9,9 @@ interface SchedulerOptions {
   save: Save
   locked: Lock
   trees: Map<string, Tree>
-  visible(agent: { session: Session }): boolean
+  // Existing assignments keep their lifetime when the parent leaves Full.
+  canRun(session: Session): boolean
+  visible?(agent: { session: Session }): boolean
   signal: AbortSignal
   warn: Warn
   advance?(tree: Tree): Promise<void>
@@ -40,6 +42,11 @@ export function scopedConflict(a: Scope, b: Scope) {
     (writes(a) && b.readFiles?.length && overlaps(scopes(a), b.readFiles))
   )
 }
+// A foreground shell reserves the whole workspace with an empty scope list.
+export function foregroundConflict(tree: Tree, task: Scope) {
+  return !!tree.foreground?.size && [...tree.foreground].some(writeScopes => scopedConflict(task, { writeScopes }))
+}
+
 // A Full worker parked purely on scope contention (with all explicit
 // dependencies already satisfied) raises a writer barrier so younger
 // overlapping tasks cannot repeatedly cut ahead and starve it.
@@ -81,7 +88,9 @@ function conflicts(a: Task, b: Task) {
 // Scheduling also serializes per cwd through withCwdLock so a legacy writer can
 // never be reserved against an already granted overlapping Full worker in a peer
 // coordinator sharing the same directory.
-export function createTaskScheduler({ concurrency, lifecycle, save, locked, trees, visible, signal, warn, advance,
+export function createTaskScheduler({ concurrency, lifecycle, save, locked, trees, signal, warn, advance,
+  // Legacy JS replay harnesses supply only the original predicate.
+  visible, canRun = session => visible?.({ session }) === true,
   withCwdLock = async (_cwd, action) => action() }: SchedulerOptions) {
   const { abortRequested, observeAll } = lifecycle
   // Native signals target an assignment, never every agent in a workspace.
@@ -110,7 +119,7 @@ export function createTaskScheduler({ concurrency, lifecycle, save, locked, tree
         const tree=trees.get(id),batch=dirty.get(id)
         dirty.delete(id)
         const advanceGraph=graph.delete(id)
-        if(signal.aborted||!batch||!tree||!visible({session:tree.session}))return
+        if(signal.aborted||!batch||!tree||!canRun(tree.session))return
         // Native notifications only ask the owning pStack units to reconcile.
         // Their post-commit changes, not the raw Agent signal, drive Full.
         if(batch.size){
@@ -156,7 +165,7 @@ export function createTaskScheduler({ concurrency, lifecycle, save, locked, tree
       const initialSize = team?.members.length ?? 0
       let grew = false
       const claims = new Map<Task,string>()
-      if (data.enabled && !abortRequested(tree) && visible({ session: tree.session })) {
+      if (data.enabled && !abortRequested(tree) && canRun(tree.session)) {
         const live = data.tasks.filter(task => LIVE.has(task.status) || holdsSlot(task))
         // Peers conflict exactly like a local live task: a granted Full worker
         // blocks overlapping legacy work, and a live legacy peer blocks it too.
@@ -168,6 +177,7 @@ export function createTaskScheduler({ concurrency, lifecycle, save, locked, tree
           if (live.length >= concurrency) break
           if (task.status !== 'queued' || task.paused) continue
           if (task.requiredMode === 'standard' && task.mode !== 'standard') continue
+          if ((!task.goalId || task.granted) && foregroundConflict(tree, task)) continue
           if (holders.some(peer => conflicts(peer, task)) || live.some(peer => conflicts(peer, task)) || crossTree.some(peer => conflicts(peer, task))) continue
           if (!task.goalId && barriers.some(waiter => scopedConflict(waiter, task))) continue
           if (task.goalId && !data.goals?.some(g => g.id === task.goalId && g.revision === task.revision && g.status !== 'cancelled')) continue
@@ -261,7 +271,7 @@ export function createTaskScheduler({ concurrency, lifecycle, save, locked, tree
     const timer = setTimeout(async () => {
       wakeups.delete(id)
       const tree = trees.get(id)
-      if (!tree || !visible({ session: tree.session })) return
+      if (!tree || !canRun(tree.session)) return
       try {
         await locked(id, async()=>{
           if(signal.aborted)return

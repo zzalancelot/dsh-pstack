@@ -349,6 +349,8 @@ export interface Workspace {
   tasks: Task[]
 }
 export interface Tree {
+  // Native writes in progress in this directory.
+  foreground?: Set<string[]>
   budget?: ReturnType<typeof import('./team-budget.mjs').createBudget>
   data: Workspace
   cwd: string
@@ -394,7 +396,7 @@ export interface SessionEvent {
     name?: string
     arguments?: string
     message?: Message
-    source?: {kind: string, rpcId?: string}
+    source?: {kind: string, rpcId?: string, name?: string, form?: string}
     content?: Part[]
     mode?: string
     preset?: string

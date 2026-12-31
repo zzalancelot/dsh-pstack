@@ -41,6 +41,8 @@ The npm package includes ready-to-load JavaScript. Features in this checkout may
 | **Full** | In the parent, enter `/pstack`, then enable **Multi-session task mode** (多会话任务模式) in the status menu beside the composer | The parent dispatches work to separate sessions in the same workspace. Risk and evidence coverage determine the [acceptance level](docs/GUIDE.md#full-acceptance-levels). |
 | **Lite** | Submit `/pstack` or a configured alias, then `/pstack-off` in the same session | Temporarily leave Standard or Full. Your current agent handles simple tasks directly in the same workspace without starting a multi-agent workflow. |
 
+**Lite applies only to the foreground session you interact with.** When you leave Full, concurrent background tasks keep running and existing file locks remain in effect. Submit `/pstack` again to restore Standard or Full according to the session settings.
+
 Sessions that never entered pStack or received only `/pstack-off` stay unlabeled. Automatic workflow injection and automatic exit after a task do not trigger Lite.
 
 ### Start a task

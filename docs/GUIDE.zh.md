@@ -66,6 +66,8 @@ dsh plugin --profile desktop add -w /absolute/path/to/dsh-pstack
 
 **Lite 只适用于你直接操作的前台会话。** 提交 `/pstack` 或已配置的入口别名进入 Standard 或 Full 后，在同一会话提交 `/pstack-off`，输入框旁就会显示 Lite。之后由当前 Agent 在原工作区直接使用普通 DSH 工具处理新请求，无需启动 pStack 的多 Agent 协作流程。
 
+从 Full 暂退只改变前台处理新请求的方式。Full 的后台任务继续并行执行，已有文件锁仍然生效。例如，后台工作会话运行测试时，你可以在前台修正未被锁定的 README 中的错别字。再次提交 `/pstack` 时按会话设置恢复 Standard 或 Full。
+
 从未进入 pStack、只提交过 `/pstack-off`、仅由系统自动注入或仅在任务结束时自动退出，都不会显示 Lite。
 
 `/pstack-off` 是不带参数的原生命令，等待前台 Agent 空闲后记录退出。启用 `billion-context` 时优先使用其上下文压缩：退出指令保存一次性规则，下一条请求由当前 Agent 先调用 `acp_status`、`compress`，再检查结果；没有可压缩范围则跳过，工具不可用或失败则说明并保留历史继续处理，不叠加原生压缩。退出命令本身不会额外启动模型，也不会声称已经压缩。未启用该插件时，达到 `exitCompactMinTokens` 门槛才尝试一次原生历史压缩，默认 8000 Token；短对话跳过。宿主未暴露压缩服务或压缩失败会明确报告，退出仍生效。随后继续使用当前 Agent。退出不会撤销已记录的模型授权。

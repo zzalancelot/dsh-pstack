@@ -9,6 +9,7 @@ import { mkdtemp, mkdir, readFile, writeFile, rm, readdir } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { registerSessionRuntime } from '../lib/session-runtime.mjs';
+import { createModeState, registerModeTracking } from '../lib/mode-state.mjs';
 import { routeFailures } from '../lib/team-business.mjs';
 import { planOptions, reconcileOptions } from '../lib/team-speculation.mjs';
 import { recoverPublication, checkResume, checkpointTask, gitProvider, integrate, git as privateGit } from '../lib/team-workspace.mjs';
@@ -3112,28 +3113,46 @@ test('Full stop-all retains the write lease until the edit drains and restores t
     assert.equal(resumed.plan, 'edit');
     assert.deepEqual(resumed.writeScopes, ['src']);
 });
+function foregroundMode(f) {
+    const session = f.root.session;
+    const listeners = new Map(), state = createModeState();
+    const mode = registerModeTracking({ ...f.ctx, on: (key, fn) => listeners.set(key, fn) }, f.settings, state);
+    assert.ok('isActive' in mode);
+    f.runtime.isLite = mode.isLite;
+    session.deriveMessages = () => session.events.filter((e) => e.type === 'user/message').map((e) => e.data);
+    return async (name) => {
+        const message = { role: 'user', source: { kind: 'skill-invocation', form: 'instructions', name },
+            content: [{ type: 'text', text: '/' + name }] };
+        f.ctx.hooks.get('agent/inbox/claimed')({ agent: f.root, message });
+        session.append('user/message', message);
+        await listeners.get('session/event')(session, session.events.at(-1));
+        session.active = mode.isActive(session);
+        return state.query(session.id, { taskMode: await f.tasks.isEnabled(session.id) }).sessionMode;
+    };
+}
+function endBackgroundWorker(f, task) {
+    f.stop(task);
+    const session = f.agents.get(task.sessionId).session;
+    f.ctx.hooks.get('session/event')(session, session.events.at(-1));
+}
 test('Full background workers reach acceptance without polling and notify the parent once after verification', { timeout: 10000 }, async (t) => {
     const f = await fullFixture(t);
     // Only observe the passive UI projection. No list, get, wait or sync operation.
     const observe = (select) => waitForFull(f, select);
     await f.dispatch('integrated', { tasks: [taskArgs, taskArgs] });
     const workers = await observe((g) => g.tasks.every((row) => row.status === 'running') && g.tasks);
-    const end = (task) => {
-        f.stop(task);
-        f.ctx.hooks.get('session/event')(f.agents.get(task.sessionId).session, { type: 'turn/end', data: { reason: { kind: 'completed' } } });
-    };
     for (const task of workers) {
         await f.plan(task, task.id);
         await f.check(task);
         await f.work(task, { action: 'report', verdict: 'PASS', evidence: 'local tests' });
-        end(task);
+        endBackgroundWorker(f, task);
     }
     const reviewer = await observe((g) => g.tasks.find((t) => t.role === 'acceptance' && t.status === 'running'));
     assert.ok(workers.every((worker) => worker.sessionId !== reviewer.sessionId));
     await f.check(reviewer);
     await f.work(reviewer, { action: 'report', verdict: 'PASS', coverage: ['both modules'], evidence: 'integration' });
     finishChild(f, reviewer);
-    end(reviewer);
+    endBackgroundWorker(f, reviewer);
     const verified = await observe((g) => g.status === 'verified' && g.notified && g);
     assert.equal(verified.tasks.length, 3);
     assert.equal(f.calls.filter(([key]) => key === 'wait').length, 0);
@@ -3141,6 +3160,42 @@ test('Full background workers reach acceptance without polling and notify the pa
     assert.equal(prompts.length, 1);
     assert.match(prompts[0][1].content[0].text, /"status":"verified"/);
     assert.match(prompts[0][1].content[0].text, /integration/);
+});
+test('Full keeps queued work and acceptance running after /pstack-off without waking the Lite chat', { timeout: 15000 }, async (t) => {
+    const f = await fullFixture(t, { concurrency: 1 });
+    const skill = foregroundMode(f);
+    assert.equal(await skill('pstack'), 'full');
+    const goal = await f.dispatch('integrated', { tasks: [taskArgs, taskArgs] });
+    const first = await f.started(goal.tasks[0]);
+    assert.equal(goal.tasks[1].status, 'queued');
+    await f.plan(first, 'one');
+    assert.equal(await skill('pstack-off'), 'lite');
+    assert.equal(f.tasks.visible(f.root), false);
+    assert.equal((await f.tasks.taskSwitchLock('root')).locked, true);
+    await assert.rejects(f.tasks.list(f.root), /Task tools require/);
+    // Only read the passive task center until re-entry. No parent refresh should drive the queue.
+    const pass = async (task) => {
+        await f.check(task);
+        await f.work(task, { action: 'report', verdict: 'PASS', evidence: 'local tests' });
+        endBackgroundWorker(f, task);
+    };
+    await pass(first);
+    const second = await waitForFull(f, g => g.tasks[1].status === 'running' && g.tasks[1]);
+    assert.equal(second.id, goal.tasks[1].id);
+    await f.plan(second, 'two');
+    await pass(second);
+    const review = await waitForFull(f, g => g.tasks.find((task) => task.role === 'acceptance' && task.status === 'running'));
+    await f.check(review);
+    await f.work(review, { action: 'report', verdict: 'PASS', coverage: ['both modules'], evidence: 'integration' });
+    finishChild(f, review);
+    endBackgroundWorker(f, review);
+    const verified = await waitForFull(f, g => g.status === 'verified' ? g : undefined);
+    assert.equal(verified.notified, undefined);
+    assert.equal(f.calls.some(([kind, req]) => kind === 'prompt' && req.sessionId === 'root'), false);
+    assert.equal(await skill('pstack'), 'full');
+    assert.equal(f.tasks.visible(f.root), true);
+    assert.equal((await f.tasks.get(f.root, first.id)).status, 'completed');
+    assert.equal((await f.view()).goals[0].id, goal.goalId);
 });
 test('Full interrupted test cannot reuse earlier passing evidence', async (t) => {
     const f = await fullFixture(t);
@@ -5346,6 +5401,67 @@ test('Full Lite shares chat capacity but reserves the directory before the first
     await naturalReply(f, first, 'First workspace checked');
     await command(second);
     assert.equal(runs, 2);
+});
+test('After /pstack-off Lite and Full workers respect each other’s live writes', { timeout: 12000 }, async (t) => {
+    const f = await fullFixture(t);
+    const skill = foregroundMode(f);
+    const { hooks } = native104(f);
+    assert.equal(await skill('pstack'), 'full');
+    const holder = await f.start('holder'), waiter = await f.start('waiter');
+    await f.plan(holder, 'src');
+    assert.equal(await skill('pstack-off'), 'lite');
+    const call = (name, args) => ({ agent: f.root, name, arguments: args, callId: 'chat-' + name });
+    const pre = (exec) => hooks.get('tools/pre-execute')(exec, async () => ({ kind: 'allow' }));
+    const run = (exec, perform) => hooks.get('tools/execute')(exec, async () => {
+        await perform();
+        return { isError: false };
+    });
+    const blocked = [
+        call('write', { file_path: 'src/file.txt', content: 'new' }),
+        call('edit', { file_path: 'src/file.txt', old_string: 'old', new_string: 'new' }),
+        call('bash', { command: 'echo new > src/file.txt' }),
+        call('shell', { command: 'echo new > src/file.txt' }),
+        call('apply_patch', { patch: '*** Begin Patch\n*** Add File: src/file.txt\n+new\n*** End Patch' }),
+    ];
+    assert.equal((await pre(call('read', { file_path: 'src/file.txt' }))).kind, 'allow');
+    for (const exec of blocked) {
+        const denial = await pre(exec);
+        assert.equal(denial.kind, 'deny', exec.name);
+        assert.match(denial.reason, /PSTACK_WORKSPACE_BUSY/);
+        // Dispatch must also recheck if the worker acquired its grant after pre-execute.
+        const result = await run(exec, async () => assert.fail('conflicting tool ran'));
+        assert.equal(result.isError, true, exec.name);
+        assert.match(result.error.message, /PSTACK_WORKSPACE_BUSY/);
+    }
+    const free = call('write', { file_path: 'src-other.txt', content: 'free' });
+    assert.equal((await pre(free)).kind, 'allow');
+    await run(free, () => writeFile(join(f.cwd, 'src-other.txt'), 'free'));
+    assert.equal(await readFile(join(f.cwd, 'src-other.txt'), 'utf8'), 'free');
+    await f.work(holder, { action: 'report', verdict: 'BLOCKED', evidence: 'missing prerequisite' });
+    endBackgroundWorker(f, holder);
+    await waitForFull(f, g => g.tasks[0].status === 'failed', holder.goalId);
+    for (const exec of blocked)
+        assert.equal((await pre(exec)).kind, 'allow', exec.name);
+    // A Full worker must also wait for an already dispatched foreground write.
+    const started = deferred(), release = deferred();
+    const writing = run(blocked[0], async () => {
+        started.resolve();
+        await release.promise;
+    });
+    try {
+        await Promise.race([started.promise, writing.then(() => assert.fail('foreground write skipped'))]);
+        const result = await f.plan(waiter, 'src/file.txt');
+        assert.equal(result.parked, 'resources');
+        assert.deepEqual(result.blockers, ['foreground']);
+        endBackgroundWorker(f, waiter);
+        await waitForFull(f, g => g.tasks[0].status === 'parked', waiter.goalId);
+    }
+    finally {
+        release.resolve();
+        await writing;
+    }
+    await waitForFull(f, g => g.tasks[0].status === 'running', waiter.goalId);
+    assert.match((await pre(blocked[0])).reason, /PSTACK_WORKSPACE_BUSY/);
 });
 test('Full Lite respects parent and user read-only restrictions and refuses prohibited escalation', async (t) => {
     for (const source of ['parent', 'user', 'escalation']) {

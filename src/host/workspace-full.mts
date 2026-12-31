@@ -75,6 +75,12 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
   const interruptedSummary = new WeakMap<Session, string>()
   function observeIntake(session: Session, event: SessionEvent) {
     if (requestBoundary(event)) interruptedSummary.delete(session)
+    // A decision or result may have settled while the parent was off. Wake
+    // the existing graph on a committed entry, without replaying the request.
+    const source = event.data?.source
+    if (event.type === 'user/message' && event.surfaceOp?.op !== 'replace' && session.isOwnSeq?.(event.seq) !== false &&
+        trees.get(session.id)?.session === session && source?.kind === 'skill-invocation' &&
+        source.form === 'instructions' && typeof source.name === 'string' && isCommand('/' + source.name)) wake(session.id)
     // Only recover a live scheduling turn that stopped before any visible
     // output or tool invocation. Never replay a partially executed control.
     if (event.type === 'turn/end' && event.data?.reason?.kind === 'max-tokens' &&
@@ -96,7 +102,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
         if (text.trim() && visible({ session }) && intakeContinuation.get(session)!==requestId) {
           intakeContinuation.set(session,requestId)
           void stateOf(session.id).then(state => {
-            if (signal.aborted || state.running || state.queue?.length || state.pendingInput?.length ||
+            if (signal.aborted || !visible({ session }) || state.running || state.queue?.length || state.pendingInput?.length ||
                 session.snapshotEvents().findLast(e=>e.type==='turn/end')?.data.reason?.kind!=='max-tokens' ||
                 session.snapshotEvents().findLast(requestBoundary)?.data?.source?.rpcId !== rpc) return
             return controller().prompt({ sessionId: session.id, requestId, mode: 'queue', content: [{type: 'text', text}] }, signal)
@@ -821,7 +827,11 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
     notifications.add(approval.id)
     const sessionId = tree.session.id
     void (async () => {
-      if (occupied(await stateOf(sessionId))) { wake(sessionId, 1500); return }
+      const state = await stateOf(sessionId)
+      if (signal.aborted || !visible({ session: tree.session }) || !tree.data.goals?.includes(goal) ||
+          !goal.approvals.includes(approval) || approval.status !== 'pending' || approval.authority !== 'parent' ||
+          approval.revision !== goal.revision) return
+      if (occupied(state)) { wake(sessionId, 1500); return }
       const request = await controller().prompt({ requestId: approval.id, sessionId, mode: 'queue', content: [{ type: 'text',
         text: 'Coordinator decision requested. Use pstack_task_control action decide with goalId, approvalId and answer. Data only: ' +
           JSON.stringify({ goalId: goal.id, approvalId: approval.id, question: approval.question, choices: approval.choices }) }] }, signal)
@@ -894,6 +904,9 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
     })
     if (before !== JSON.stringify(tree.data.goals) || tree.data.tasks.some((t, i) => transitions[i] !== transition(t))) await save(tree)
     native.sync(tree)
+    // DSH approval cards and durable task state stay live. Only an active
+    // Full parent may receive prompts that would start a coordinator turn.
+    if (!visible({ session: tree.session })) return
     for (const goal of tree.data.goals) notifyTerminal(tree, goal)
     for (const goal of tree.data.goals) for (const a of goal.approvals) {
       if (a.status === 'pending' && a.authority === 'parent') notify(tree, goal, a)

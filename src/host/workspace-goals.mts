@@ -49,7 +49,7 @@ import { inventory } from './worker-results.mjs'
 import { randomUUID } from 'node:crypto'
 import { projectFingerprint,projectFingerprintSync } from './project-checks.mjs'
 import { goalDelivered, LIVE, unfinished } from './workspace-state.mjs'
-import { hasScopeBarrier, scopedConflict } from './workspace-scheduler.mjs'
+import { foregroundConflict, hasScopeBarrier, scopedConflict } from './workspace-scheduler.mjs'
 import { find } from './workspace-batches.mjs'
 import { resourcePools } from './workspace-resources.mjs'
 
@@ -443,6 +443,8 @@ function unmetDependencies(tree: Tree, task: Task) {
 }
 function blockedBy(tree: Tree, task: Task, cwdPeers: Task[] = [], addition?:string) {
   const blocked = unmetDependencies(tree, task)
+  const requested = addition ? { goalId: task.goalId!, writeScopes: [addition] } : task
+  if (foregroundConflict(tree, requested)) blocked.push('foreground')
   for (const peer of [...tree.data.tasks, ...cwdPeers]) {
     if (peer === task || !unfinished(peer)) continue
     const active = peer.goalId ? peer.granted : LIVE.has(peer.status)
@@ -452,7 +454,7 @@ function blockedBy(tree: Tree, task: Task, cwdPeers: Task[] = [], addition?:stri
     if (!active && !barrier) continue
     if (task.space && peer.space && task.space.id!==peer.space.id) continue
     // An extension does not release and reacquire files already held.
-    if (scopedConflict(addition?{goalId:task.goalId!,writeScopes:[addition]}:task, peer)) blocked.push(peer.id)
+    if (scopedConflict(requested, peer)) blocked.push(peer.id)
   }
   task.waitCause = unmetDependencies(tree,task).length ? 'dependency' : blocked.length ? 'file' : undefined
   return [...new Set(blocked)]
