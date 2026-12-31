@@ -44,7 +44,19 @@ export function apply(ctx) {
   let root, busy = false, running = false, rpc, text = '', reason, answers = [], tokens = 0
   ctx.on('session/event', (session, { type, data }) => {
     if (type === 'assistant/message') tokens += data.usage?.totalTokens ?? 0
-    if (!root && type === 'user/message' && !session.header?.parentSession) root = session.id
+    if (!root && type === 'user/message' && !session.header?.parentSession) {
+      root = session.id
+      // Restored sessions can already have acknowledged terminal notifications.
+      // Count only committed user RPCs followed by a completed turn.
+      let prior
+      for (const e of session.snapshotEvents?.() ?? []) {
+        if (e.type === 'user/message' && e.data.source?.kind === 'user') prior = e.data.source.rpcId
+        if (e.type === 'turn/end') {
+          if (prior && e.data.reason?.kind === 'completed') answered.add(prior)
+          prior = undefined
+        }
+      }
+    }
     if (!root || session.id !== root) return
     if (type === 'user/message' && data.source?.kind === 'user') {
       running = true
@@ -56,9 +68,11 @@ export function apply(ctx) {
       text = parts.some(p => p.type === 'tool-call') ? '' : parts.filter(p => p.type === 'text').map(p => p.text).join('')
     }
     if (type === 'turn/end') {
-      if (rpc) answered.add(rpc)
+      if (rpc && data.reason?.kind === 'completed') answered.add(rpc)
+      rpc = undefined
       if (text.trim()) answers.push(text)
-      reason = data.reason?.kind
+      text = ''
+      reason = data.reason?.kind ?? 'unknown'
       running = false
     }
   })
@@ -71,6 +85,7 @@ export function apply(ctx) {
     for (let turn = 1; ; turn++) {
       for (;;) {
         const tree = existsSync(file) ? read(file) : undefined
+        if (!running && reason && reason !== 'completed') break
         if (!running && reason && ready(tree, answered)) {
           const state = await controller.state({ sessionId: root }, new AbortController().signal)
           if (!state.running && !state.queue?.length && !state.pendingInput?.length) break
