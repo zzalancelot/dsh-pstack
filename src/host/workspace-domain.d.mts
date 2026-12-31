@@ -82,6 +82,7 @@ export interface Task extends ResourceAssignment {
   recheckFiles?:string[]
   carried?: {goalId:string,revision:number,taskId:string,proof?:string,projectNode?:boolean,files:string[],checks:string[]}[]
   deliveryProof?:string
+  replacementBase?:{before:string,rest:string,paths:string[]}
   nodeScope?:'task'|'project'
   proposal?: import('./team-speculation.mjs').Proposal
   resumePoint?: { at:number, task:string, revision:number, space:string, base:string, snapshot:string, session:string,

@@ -26,12 +26,16 @@ export function deliveryIdentity(tree:Tree,t:Task){
     checks.some(c=>!c.id||!c.terminal||!c.passed||!c.fingerprint||!c.outputHash||c.suite==='inventory')||
     (t.outputFile&&t.outputVersion?.file!==t.outputFile))return
   return digest([origin(tree),t.goalId,t.revision,t.id,t.sessionId,t.parallelId,t.prompt,t.criteria,t.report,t.outputVersion,
-    t.nodeScope,t.writeScopes,t.readFiles,t.plannedDependencies,t.carried,t.recheckFiles,checks])
+    t.nodeScope,t.writeScopes,t.readFiles,t.plannedDependencies,t.carried,t.recheckFiles,checks,...(t.replacementBase?[t.replacementBase]:[])])
 }
 
 function reference(t:Task):Reference{
   const checks=latest(t)
-  const projectNode=t.nodeScope==='project'&&checks.length===1&&checks[0]?.suite==='node'&&!checks[0].testFiles
+  // Optional diagnostics remain historical. Only a complete Node run can
+  // renew a delivery with an identifiable, owned regression test.
+  const projectNode=t.nodeScope==='project'&&checks.some(c=>c.suite==='node'&&!c.testFiles)&&
+    (checks.length===1||checks.every(c=>c.suite==='node'||c.suite==='custom')&&
+      !t.mandatorySuites?.some(s=>s!=='node')&&t.writeScopes.some(p=>/\.test\.[cm]?js$/.test(p)))
   return {...(projectNode?{projectNode:true}:{}),goalId:t.goalId!,revision:t.revision!,taskId:t.id,...(t.deliveryProof?{proof:t.deliveryProof}:{}),files:products(t),checks:checks.map(c=>c.id)}
 }
 // Revisions and retries keep immutable snapshots. Appending a new recheck
@@ -132,6 +136,34 @@ export function bindRechecks(tree:Tree,t:Task){
   }
 }
 
+// A completed replacement may renew project coverage for a sibling. Its
+// pre-grant tree must be exactly the one verified by that sibling.
+async function renewedByPeer(tree:Tree,owner:Task,source:Task,output?:string){
+  if(latest(source).length>1&&!source.writeScopes.some(p=>/\.test\.[cm]?js$/.test(p)&&exact(tree,p)))return false
+  const protectedFiles=[...source.writeScopes,...source.readFiles??[],...products(source),...source.inputs?.map(i=>i.file)??[],
+    'package.json','package-lock.json','pstack.checks.json']
+  for(const id of owner.plannedDependencies??[]){
+    const peer=tree.data.tasks.find(t=>t.id===id&&t.goalId===owner.goalId&&t.revision===owner.revision)
+    const base=peer?.replacementBase
+    if(!peer||!base||!peer.continuesTaskId||!peer.deliveryProof||deliveryIdentity(tree,peer)!==peer.deliveryProof||
+      peer.nodeScope!=='project'||latest(source).some(c=>c.fingerprint!==base.before)||
+      base.paths.some(p=>p===output||!exact(tree,p)||!peer.writeScopes.includes(p)||
+        protectedFiles.some(f=>p===f||p.startsWith(f+'/')||f.startsWith(p+'/'))))continue
+    const node=latest(peer).find(c=>c.suite==='node')
+    if(!node||node.testFiles)continue
+    const part={paths:base.paths,rest:''}
+    const full=await projectFingerprint(tree.cwd,source.auditLog,undefined,undefined,output,part)
+    if(part.rest===base.rest&&node.fingerprint===full){
+      const goal=tree.data.goals?.find(g=>g.id===owner.goalId)
+      const detail={taskId:owner.id,source:source.id,replacement:peer.id,check:node.id,fingerprint:full}
+      if(goal&&!goal.history.some(h=>h.event==='delivery-renewed'&&digest(h.detail)===digest(detail)))
+        goal.history.push({event:'delivery-renewed',at:Date.now(),detail})
+      return true
+    }
+  }
+  return false
+}
+
 // Never credit the old project result for a changed project. A publisher
 // that created exactly one new output can supply a fresh full Node result.
 // Compare the entire earlier tree first, including its original index.
@@ -141,9 +173,11 @@ async function refreshedProject(tree:Tree,task:Task,source:Task,ref:Reference,cu
     !t.retriedBy&&t.status==='completed'&&t.report?.verdict==='PASS'&&t.carried?.some(r=>r.proof===ref.proof)):[task]
   for(const owner of owners){
     const file=owner.outputFile
+    if(await renewedByPeer(tree,owner,source))return true
     if(!file||owner.outputBefore!==null||!owner.writeScopes.includes(file)||!exact(tree,file)||
       [...source.readFiles??[],...source.writeScopes].some(p=>file===p||file.startsWith(p+'/')))continue
-    if(await projectFingerprint(tree.cwd,source.auditLog,undefined,undefined,file)!==latest(source)[0]?.fingerprint)continue
+    if(!(latest(source).length===1&&await projectFingerprint(tree.cwd,source.auditLog,undefined,undefined,file)===latest(source)[0]?.fingerprint)&&
+      !await renewedByPeer(tree,owner,source,file))continue
     if(checking&&task===owner&&owner.granted)return true
     const check=owner.checks?.findLast(c=>c.suite==='node')
     if(owner.nodeScope==='project'&&check?.terminal&&check.passed&&!check.testFiles&&check.outputHash&&check.fingerprint===current)return true

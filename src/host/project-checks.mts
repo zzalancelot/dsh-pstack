@@ -35,7 +35,7 @@ function fingerprintPaths(paths?: string[]) {
   return paths?.length ? paths.map(path => ':(literal)' + path) : ['.']
 }
 
-export async function projectFingerprint(cwd: string, decisionLog: string | undefined, paths?: string[], manifest?: [string,string][], freshOutput?:string) {
+export async function projectFingerprint(cwd: string, decisionLog: string | undefined, paths?: string[], manifest?: [string,string][], freshOutput?:string, partition?:{paths:string[],rest:string}) {
   // Only for comparing a historical project to the state before a new
   // downstream file. Actual test runs always hash the entire current tree.
   const skip = (path: string) => path === freshOutput || path === decisionLog || path === '.pstack' || path.startsWith('.pstack/')
@@ -57,20 +57,32 @@ export async function projectFingerprint(cwd: string, decisionLog: string | unde
     await walk('')
   }
   if (paths?.length) names = names.filter(name => paths.some(path => name === path || name.startsWith(path + '/')))
+  // Capture the full and unchanged portions from the same reads. Keep the
+  // entire index in both, including staged entries in the writer's scope.
+  const rest = partition && createHash('sha256')
+  const excluded = new Set(partition?.paths)
   const hash = createHash('sha256')
   if (paths?.length) hash.update(JSON.stringify(paths))
   // Worktree bytes do not describe the index: a different staged blob with identical worktree
   // content is still unreviewed source, so the staged entry participates in the fingerprint.
-  try { hash.update('index\0' + await git(cwd, ['ls-files', '-s', '-z', '--', ...fingerprintPaths(paths)])) } catch { /* not a repository */ }
+  try {
+    const index='index\0' + await git(cwd, ['ls-files', '-s', '-z', '--', ...fingerprintPaths(paths)])
+    hash.update(index)
+    rest?.update(index)
+  } catch { /* not a repository */ }
   if (names.length > 20000) throw new Error('Review fingerprint exceeds 20000 source files')
   let bytes = 0
   for (const name of [...new Set(names)].filter(path => !skip(path)).sort()) {
     const path = resolve(cwd, name)
     if (relative(cwd, path) === '..' || relative(cwd, path).startsWith('..' + sep)) throw new Error('Source path escaped the workspace')
-    hash.update(name + '\0')
+    const update=(value:string|Buffer)=>{
+      hash.update(value)
+      if(!excluded.has(name))rest?.update(value)
+    }
+    update(name + '\0')
     try {
       const stat = await lstat(path)
-      hash.update(String(stat.mode) + '\0')
+      update(String(stat.mode) + '\0')
       let content
       if (stat.isSymbolicLink()) {
         const { readlink } = await import('node:fs/promises')
@@ -81,14 +93,15 @@ export async function projectFingerprint(cwd: string, decisionLog: string | unde
         content = await readFile(path)
       }
       if (content !== undefined) {
-        hash.update(content)
+        update(content)
         manifest?.push([name, createHash('sha256').update(String(stat.mode) + '\0').update(content).digest('hex')])
       }
     } catch (error) {
       if (!isRecord(error) || error.code !== 'ENOENT') throw error
-      hash.update('deleted')
+      update('deleted')
     }
   }
+  if(partition&&rest)partition.rest=rest.digest('hex')
   return hash.digest('hex')
 }
 

@@ -8974,7 +8974,7 @@ test('parallel receipts: explicit project requirements override defaults and loc
   await assert.rejects(report(),{code:'PSTACK_CHECK_REQUIRED'})
 })
 
-async function followFixture(t:TestContext,failed=false,project=false,declared=true){
+async function followFixture(t:TestContext,failed=false,project=false,declared=true,mixed=false){
   const f=await fullFixture(t)
   const native=native104(f)
   const put=(file:string,text:string)=>writeFile(join(f.cwd,file),text)
@@ -8994,11 +8994,16 @@ async function followFixture(t:TestContext,failed=false,project=false,declared=t
   }
   await native.check(a,'custom','exit 1')
   f.stop(a)
-  await f.plan(b,'price.txt',{readFiles:['basis.txt']})
+  await f.plan(b,'price.txt',{readFiles:['basis.txt'],...(mixed?{writeScopes:['price.txt','proof.test.mjs']}:{})})
   await put('price.txt','1')
   if(failed){
     await native.check(b,'custom','exit 1')
     f.stop(b);await f.sync()
+  }else if(mixed){
+    const node=await f.definitions.get('pstack_check').definition.execute({suite:'node',checkScope:'project'},
+      {agent:f.agents.get(b.sessionId),signal:new AbortController().signal,callId:'before'})
+    assert.equal(node.passed,true)
+    await verify(b,'price.txt')
   }else if(project)await f.finish(b)
   else await verify(b,'price.txt')
   assert.equal((await get(a.id)).status,'failed')
@@ -9548,4 +9553,47 @@ test('unit events: reused session changes ownership, bounded terminal history ne
   assert.equal(calls,count)
   control.abort()
   assert.equal(units.get('rotated'),undefined)
+})
+
+
+for(const scenario of ['renew','input','unrelated','local','late','before'])
+test('cross-round delivery: replacement project run renews only its own change '+scenario,async t=>{
+  const {f,native,follow,get,put,b}=await followFixture(t,false,true,true,true)
+  const original=await get(b.id)
+  if(scenario==='before')await put('other.txt','unexpected')
+  const batch=await follow()
+  const a=await f.started(batch.tasks[0])
+  const path=scenario==='input'?'basis.txt':'trial.test.mjs'
+  await f.plan(a,path)
+  await put(path,scenario==='input'?'2':"import test from 'node:test';test('trial',()=>{})")
+  if(scenario==='unrelated')await put('other.txt','unexpected')
+  const check=await f.definitions.get('pstack_check').definition.execute({suite:'node',checkScope:scenario==='local'?'task':'project'},
+    {agent:f.agents.get(a.sessionId),signal:new AbortController().signal,callId:'after'})
+  assert.equal(check.passed,true,JSON.stringify(check))
+  await f.work(a,{action:'report',verdict:'PASS',evidence:'checked'})
+  f.stop(a);await f.sync()
+  assert.equal((await get(a.id)).status,'completed')
+  const current=()=>get(batch.tasks[1].id)
+  if(!['renew','late'].includes(scenario)){
+    assert.match((await current()).error,/changed previous/)
+    assert.equal((await current()).sessionId,undefined)
+    return
+  }
+  const c=await f.started(current())
+  await native.write(c,'summary.md','1')
+  assert.equal((await f.work(c,{action:'report',verdict:'PASS',evidence:'published'})).accepted,false)
+  if(scenario==='late')await put('trial.test.mjs','// changed')
+  const fresh=await native.check(c,'node')
+  if(scenario==='late'){
+    assert.equal(fresh.accepted,false)
+    return
+  }
+  assert.equal(fresh.passed,true,JSON.stringify(fresh))
+  assert.match(fresh.output,/price/)
+  assert.match(fresh.output,/trial/)
+  await f.work(c,{action:'report',verdict:'PASS',evidence:'published'})
+  f.stop(c);await f.sync()
+  assert.equal((await current()).status,'completed')
+  assert.ok((await f.started(get('task-6'))).sessionId)
+  assert.deepEqual((await get(b.id)).checks,original.checks)
 })
