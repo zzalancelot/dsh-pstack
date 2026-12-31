@@ -8215,7 +8215,20 @@ function native104(f) {
             return { isError: false };
         });
     };
-    return { write, check, hooks };
+    const edit = async (worker, file_path, content) => {
+        const agent = f.agents.get(worker.sessionId);
+        const old_string = await readFile(join(f.cwd, file_path), 'utf8');
+        const exec = { agent, name: 'edit', callId: 'edit-' + ++serial, arguments: { file_path, old_string, new_string: content } };
+        const decision = await hooks.get('tools/pre-execute')(exec, async () => ({ kind: 'allow' }));
+        if (decision.kind !== 'allow')
+            throw Error(decision.reason);
+        return hooks.get('tools/execute')(exec, async () => {
+            assert.equal(await readFile(join(f.cwd, file_path), 'utf8'), old_string);
+            await writeFile(join(f.cwd, file_path), content);
+            return { isError: false };
+        });
+    };
+    return { write, edit, check, hooks };
 }
 test('104 two turns reuse B, retry only A and publish C after concurrent checks without a worker plan', async (t) => {
     const f = await fullFixture(t);
@@ -8978,7 +8991,7 @@ for (const mode of ['alternate', 'same', 'forged', 'missing', 'partial', 'lookup
         const agent = f.agents.get(worker.sessionId);
         const session = agent.session;
         const call = (callId, file_path, name = 'write') => {
-            const args = { file_path, content: 'new' };
+            const args = { file_path, content: '// updated' };
             session.events.push({ seq: session.events.length, type: 'tool/call', data: { callId, name, arguments: JSON.stringify(args) } });
             return { agent, name, callId, arguments: args };
         };
@@ -9016,7 +9029,9 @@ for (const mode of ['alternate', 'same', 'forged', 'missing', 'partial', 'lookup
             const decision = await native.hooks.get('tools/pre-execute')(exec, async () => ({ kind: 'allow' }));
             assert.equal(decision.kind, 'allow');
             await native.hooks.get('tools/execute')(exec, async () => {
-                await writeFile(join(f.cwd, path), '// updated');
+                const intent = await native.hooks.get('fs/write-intent')({}, exec, async () => undefined);
+                assert.equal(intent?.kind, path === 'extra.mjs' ? 'createIfAbsent' : undefined);
+                await writeFile(join(f.cwd, path), exec.arguments.content, { flag: intent ? 'wx' : 'w' });
                 return { isError: false };
             });
             result(id);
@@ -9328,17 +9343,27 @@ test('unit events: reused session changes ownership, bounded terminal history ne
     control.abort();
     assert.equal(units.get('rotated'), undefined);
 });
+// The public task summary intentionally omits raw checks.
+async function persistedTask(f, id) {
+    const disk = JSON.parse(await readFile(join(f.cwd, '.pstack/workspace-tasks/root.json'), 'utf8'));
+    const task = disk.tasks.find((t) => t.id === id);
+    assert.ok(task?.checks?.length);
+    return task;
+}
 for (const scenario of ['renew', 'input', 'unrelated', 'local', 'late', 'before'])
     test('cross-round delivery: replacement project run renews only its own change ' + scenario, async (t) => {
         const { f, native, follow, get, put, b } = await followFixture(t, false, true, true, true);
-        const original = await get(b.id);
+        const original = await persistedTask(f, b.id);
         if (scenario === 'before')
             await put('other.txt', 'unexpected');
         const batch = await follow();
         const a = await f.started(batch.tasks[0]);
         const path = scenario === 'input' ? 'basis.txt' : 'trial.test.mjs';
         await f.plan(a, path);
-        await put(path, scenario === 'input' ? '2' : "import test from 'node:test';test('trial',()=>{})");
+        if (scenario === 'input')
+            await native.edit(a, path, '2');
+        else
+            await native.write(a, path, "import test from 'node:test';test('trial',()=>{})");
         if (scenario === 'unrelated')
             await put('other.txt', 'unexpected');
         const check = await f.definitions.get('pstack_check').definition.execute({ suite: 'node', checkScope: scenario === 'local' ? 'task' : 'project' }, { agent: f.agents.get(a.sessionId), signal: new AbortController().signal, callId: 'after' });
@@ -9371,7 +9396,7 @@ for (const scenario of ['renew', 'input', 'unrelated', 'local', 'late', 'before'
         await f.sync();
         assert.equal((await current()).status, 'completed');
         assert.ok((await f.started(get('task-6'))).sessionId);
-        assert.deepEqual((await get(b.id)).checks, original.checks);
+        assert.deepEqual((await persistedTask(f, b.id)).checks, original.checks);
     });
 test('delivery alias: reject wrong source, redispatch and reuse the unchanged delivery without a worker', async (t) => {
     const { createNativeTrace } = await import('../lib/native-trace.mjs');
@@ -9462,4 +9487,193 @@ test('delivery alias: explicit reference survives restart, controls cannot disap
     assert.equal(after.carried[0].taskId, b.id);
     assert.equal(after.status, 'running');
     assert.equal((await restored.get(f.root, b.id)).sessionId, b.sessionId);
+});
+// The first writer settles before its sibling even creates the new module.
+// The original project digest therefore cannot be the next round's baseline.
+for (const scenario of ['explicit', 'implicit', 'implicit-edit', 'interleaved', 'registered', 'recheck', 'recheck-edit',
+    'registered-first', 'registered-first-interleaved', 'registered-first-amend',
+    'registered-first-changed-output', 'registered-first-changed-race',
+    'required-custom', 'changed-grant', 'changed-after-edit', 'changed-test', 'changed-input',
+    'recheck-changed-test', 'changed-extra', 'changed-failed-output', 'changed-index'])
+    test('cross-round project evidence: ' + scenario, async (t) => {
+        const f = await fullFixture(t), { write, edit, check } = native104(f);
+        if (scenario === 'changed-index')
+            privateGit(f.cwd, 'init', '-q');
+        const put = (file, body) => writeFile(join(f.cwd, file), body);
+        const get = (id) => f.tasks.get(f.root, id);
+        const report = (w) => f.work(w, { action: 'report', verdict: 'PASS', evidence: 'verified' });
+        const finish = async (w) => {
+            await report(w);
+            f.stop(w);
+            await f.sync();
+            assert.equal((await get(w.id)).status, 'completed');
+        };
+        const project = async (w) => {
+            const r = await f.definitions.get('pstack_check').definition.execute({ suite: 'node', checkScope: 'project' }, { agent: f.agents.get(w.sessionId), signal: new AbortController().signal, callId: 'full-' + w.id });
+            assert.equal(r.passed, true, JSON.stringify(r));
+            assert.equal(r.testFiles, undefined);
+            assert.match(r.output, /amount/);
+            return r.output;
+        };
+        const verifyAmount = async (w) => {
+            await project(w);
+            if (scenario === 'required-custom') {
+                const evidence = await f.definitions.get('pstack_check').definition.execute({ suite: 'custom', criterionId: 'C1', script: 'test "$(cat amount.txt)" = 1 && echo verified' }, { agent: f.agents.get(w.sessionId), signal: new AbortController().signal, callId: 'required' });
+                assert.equal(evidence.passed, true);
+            }
+            else
+                assert.equal((await check(w, 'custom', 'cat amount.txt')).passed, true);
+            await finish(w);
+        };
+        const amountTest = "import test from 'node:test';import fs from 'node:fs';test('amount',()=>{if(fs.readFileSync('amount.txt','utf8')!=='1')throw Error()})";
+        await put('rate.txt', '1');
+        await put('amount.test.mjs', amountTest);
+        const first = await dispatchBatch(f, [{ id: 'catalog', prompt: 'Check duplicate keys', stopOnExit: 1 },
+            { id: 'amount', prompt: 'Save amount', criteria: ['Amount equals 1'], outputFile: 'amount.txt' },
+            { id: 'publish', prompt: 'Publish', dependencies: ['catalog', 'amount'] }]);
+        const a = await f.started(first.tasks[0]), b = await f.started(first.tasks[1]);
+        if (scenario === 'recheck')
+            await mkdir(join(f.cwd, 'optional'));
+        await f.plan(b, 'amount.txt', { readFiles: ['rate.txt'], writeScopes: ['amount.txt', 'amount.test.mjs',
+                ...(scenario === 'recheck' ? ['optional.txt', 'optional'] : [])] });
+        await put('amount.txt', '1');
+        const keySource = "export const unique=keys=>new Set(keys).size===keys.length;if(!unique(process.argv.slice(2)))process.exit(1)";
+        const registeredFirst = scenario.startsWith('registered-first');
+        const interleaved = scenario.endsWith('interleaved');
+        if (registeredFirst)
+            await f.plan(a, 'keys.mjs', { writeScopes: ['keys.mjs', 'keys.test.mjs'] });
+        if (interleaved)
+            await write(a, 'keys.mjs', keySource);
+        await verifyAmount(b);
+        const original = await persistedTask(f, b.id);
+        const prompts = () => f.calls.filter(([k, r]) => k === 'prompt' && r.sessionId === b.sessionId).length;
+        const before = prompts();
+        const keyTest = "import test from 'node:test';import {unique} from './keys.mjs';test('duplicate',()=>{if(unique(['x','x']))throw Error()})";
+        const lostRace = scenario === 'registered-first-changed-race';
+        if (lostRace) {
+            // Even identical bytes belong to the other writer when it wins creation.
+            await assert.rejects(write(a, 'keys.mjs', keySource, () => put('keys.mjs', keySource)), /EEXIST/);
+        }
+        else if (!interleaved)
+            await write(a, 'keys.mjs', keySource);
+        await write(a, 'keys.test.mjs', keyTest);
+        if (scenario === 'registered-first-amend')
+            await edit(a, 'keys.test.mjs', keyTest + '\n');
+        if (scenario === 'registered-first-changed-output')
+            await put('keys.test.mjs', keyTest + '\n');
+        assert.equal((await check(a, 'custom', 'node keys.mjs x x')).stopped, true);
+        f.stop(a);
+        await f.sync();
+        assert.equal((await get(a.id)).status, 'failed');
+        if (registeredFirst) {
+            const saved = await persistedTask(f, a.id);
+            assert.deepEqual(saved.createdFiles.map((c) => c.file), lostRace ? ['keys.test.mjs'] : ['keys.mjs', 'keys.test.mjs']);
+        }
+        const recheck = scenario.startsWith('recheck');
+        const prior = recheck ? [{ id: 'amount', continuesTaskId: b.id, readOnly: true, prompt: 'Recheck amount' }] :
+            scenario === 'explicit' ? [{ id: 'amount', reuseTaskId: b.id, reuseDelivery: true, prompt: 'Reuse amount' }] : [];
+        const tasks = [{ id: 'retry', continuesTaskId: a.id, prompt: 'Validate distinct keys' }, ...prior,
+            { id: 'publish', prompt: 'Publish', outputFile: 'summary.md', dependencies: ['retry', ...prior.map(r => r.id)] }];
+        const message = { source: { kind: 'user' }, content: [{ type: 'text', text: '继续上轮，重派失败任务，复用已有交付' }] };
+        f.ctx.hooks.get('agent/inbox/claimed')({ agent: f.root, message });
+        const next = await f.definitions.get('pstack_task_parallel').definition.execute({ tasks, followUpOf: first.goalId }, { agent: f.root, callId: 'next' });
+        assert.equal(next.tasks.length, recheck ? 3 : 2);
+        const retry = await f.started(next.tasks[0]), out = next.tasks.at(-1);
+        if (recheck) {
+            const reader = await f.started(next.tasks[1]);
+            assert.deepEqual(reader.recheckFiles, ['amount.txt', 'amount.test.mjs']);
+            await verifyAmount(reader);
+        }
+        if (scenario.endsWith('-edit') || scenario === 'changed-grant') {
+            await f.plan(retry, 'keys.test.mjs');
+            const revised = keyTest + ";test('distinct',()=>{if(!unique(['x','y']))throw Error()})";
+            if (scenario === 'changed-grant')
+                await put('keys.test.mjs', revised);
+            else
+                await edit(retry, 'keys.test.mjs', revised);
+            if (scenario === 'changed-after-edit')
+                await put('keys.test.mjs', revised + '\n');
+            assert.match(await project(retry), /distinct/);
+        }
+        if (scenario.endsWith('changed-test'))
+            await put('amount.test.mjs', amountTest + '\n');
+        if (scenario === 'changed-input')
+            await put('rate.txt', '2');
+        if (scenario === 'changed-extra')
+            await put('outside.txt', 'unexpected');
+        if (scenario === 'changed-failed-output')
+            await put('keys.test.mjs', keyTest + '\n');
+        if (scenario === 'changed-index')
+            privateGit(f.cwd, 'add', '--', 'rate.txt');
+        assert.equal((await check(retry, 'custom', 'node keys.mjs x y && echo verified')).passed, true);
+        await finish(retry);
+        const publisher = await f.started(get(out.id));
+        if (scenario.includes('changed-') || scenario === 'required-custom') {
+            assert.equal(publisher.status, 'failed');
+            assert.equal(publisher.sessionId, undefined);
+            assert.match(publisher.error, /changed previous/);
+            return;
+        }
+        assert.equal(publisher.status, 'running', publisher.error);
+        assert.equal(publisher.carried[0].taskId, recheck ? next.tasks[1].id : b.id);
+        if (scenario === 'registered')
+            await f.plan(publisher, 'summary.md');
+        await write(publisher, 'summary.md', 'verified');
+        if (scenario === 'registered')
+            await edit(publisher, 'summary.md', 'updated');
+        const diagnostic = await check(publisher, 'custom', 'cat summary.md');
+        assert.equal(diagnostic.passed, true, JSON.stringify(diagnostic));
+        assert.match(diagnostic.next, /checkScope=project/);
+        assert.equal((await report(publisher)).accepted, false);
+        assert.match(await project(publisher), /duplicate/);
+        await finish(publisher);
+        const review = await f.started(get(recheck ? 'task-7' : 'task-6'));
+        assert.equal(review.role, 'acceptance');
+        assert.equal((await check(review, 'node')).passed, true);
+        await f.work(review, { action: 'report', verdict: 'PASS', evidence: 'verified', coverage: ['verified'] });
+        finishChild(f, review);
+        f.stop(review);
+        await f.sync();
+        const disk = JSON.parse(await readFile(join(f.cwd, '.pstack/workspace-tasks/root.json'), 'utf8'));
+        assert.equal(disk.goals[1].status, 'verified');
+        const renewals = disk.goals[1].history.filter((h) => h.event === 'delivery-renewed');
+        assert.equal(renewals.length, 1);
+        const node = disk.tasks.find((t) => t.id === out.id).checks.find((c) => c.suite === 'node');
+        assert.deepEqual(renewals[0].detail, { taskId: out.id, source: publisher.carried[0].taskId, check: node.id, fingerprint: node.fingerprint });
+        assert.equal(prompts(), before);
+        assert.deepEqual(disk.tasks.find((t) => t.id === b.id).checks, original.checks);
+    });
+test('parallel checks: a failed criterion cannot be cleared by another or an unlabelled custom check', async (t) => {
+    const f = await fullFixture(t);
+    native104(f);
+    const batch = await dispatchBatch(f, [{ id: 'format', prompt: 'Check fields', criteria: ['Count', 'Order'] },
+        { id: 'publish', prompt: 'Publish', dependencies: ['format'] }]);
+    const worker = await f.started(batch.tasks[0]);
+    await f.plan(worker, 'fields.txt');
+    await writeFile(join(f.cwd, 'fields.txt'), 'one two\n');
+    let seq = 0;
+    const check = (args) => f.definitions.get('pstack_check').definition.execute(args, {
+        agent: f.agents.get(worker.sessionId), signal: new AbortController().signal, callId: 'criterion-' + ++seq
+    });
+    const custom = (script, criterionId) => check({ suite: 'custom', script, ...(criterionId ? { criterionId } : {}) });
+    const report = () => f.work(worker, { action: 'report', verdict: 'PASS', evidence: 'Verified count and order' });
+    for (const invalid of [await custom('echo invalid', 'C3'), await custom('echo invalid', '1'), await check({ suite: 'node', criterionId: 'C1' })]) {
+        assert.equal(invalid.accepted, false);
+        assert.equal(invalid.code, 'PSTACK_ARGUMENTS');
+    }
+    assert.equal((await custom('test "$(wc -w <fields.txt)" -eq 3', 'C1')).passed, false);
+    assert.equal((await custom('grep "one two" fields.txt', 'C2')).passed, true);
+    const probe = await custom('cat fields.txt');
+    assert.equal(probe.passed, true);
+    assert.match(probe.next, /custom:C1/);
+    await assert.rejects(report(), { code: 'PSTACK_CHECK_REQUIRED' });
+    await f.plan(worker, 'fields.txt');
+    assert.match((await custom('cat fields.txt')).next, /custom:C1.*custom:C2/);
+    await assert.rejects(report(), /custom:C1.*custom:C2/);
+    assert.equal((await custom('grep "one two" fields.txt', 'C2')).passed, true);
+    assert.equal((await custom('test "$(wc -w <fields.txt)" -eq 2 && echo verified', 'C1')).passed, true);
+    await report();
+    f.stop(worker);
+    await f.sync();
+    assert.equal((await f.tasks.get(f.root, worker.id)).status, 'completed');
 });

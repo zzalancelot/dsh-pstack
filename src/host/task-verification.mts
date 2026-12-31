@@ -2,7 +2,7 @@ import { lstatSync } from 'node:fs'
 import { join } from 'node:path'
 import type {Task, Goal} from './workspace-domain.mjs'
 import {safePath} from './workspace-scopes.mjs'
-import {projectFingerprint} from './project-checks.mjs'
+import {projectFingerprint,type ProjectView} from './project-checks.mjs'
 
 function independent(t:Task){
   return t.parallelId && t.role==='worker' && !t.space && !t.memberId && !t.contractTask && !t.businessReview
@@ -38,9 +38,9 @@ export function selectNodeTests(cwd:string,t:Task,g:Goal,scope?:string){
   return tests.sort()
 }
 
-export async function verificationFingerprint(cwd:string,t:Task){
-  if(!independent(t)||!t.writeScopes.length&&!t.recheckFiles)return projectFingerprint(cwd,t.auditLog,t.writeScopes)
-  if(t.nodeScope==='project'||t.outputBefore===null&&t.carried?.some(c=>c.projectNode))return projectFingerprint(cwd,t.auditLog)
+export async function verificationFingerprint(cwd:string,t:Task,view?:ProjectView){
+  if(!independent(t)||!t.writeScopes.length&&!t.recheckFiles)return projectFingerprint(cwd,t.auditLog,t.writeScopes,undefined,view)
+  if(t.nodeScope==='project'||t.outputBefore===null&&t.carried?.some(c=>c.projectNode))return projectFingerprint(cwd,t.auditLog,undefined,undefined,view)
   const paths=[...new Set([...t.writeScopes,...t.recheckFiles??[],...t.readFiles??[],...t.inputs?.map(i=>i.file)??[],
     'package.json','package-lock.json','pstack.checks.json'])].sort()
   const files:[string,string][]=[]

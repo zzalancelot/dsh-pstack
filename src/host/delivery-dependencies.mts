@@ -2,7 +2,8 @@ import {createHash} from 'node:crypto'
 import {lstatSync,realpathSync,statSync} from 'node:fs'
 import {join} from 'node:path'
 import type {Goal,Task,Tree} from './workspace-domain.mjs'
-import {projectFingerprint} from './project-checks.mjs'
+import {projectView,viewVersion,type ProjectView} from './project-checks.mjs'
+import {latestChecks} from './check-identity.mjs'
 import {safePath} from './workspace-scopes.mjs'
 import {verificationFingerprint} from './task-verification.mjs'
 import {unfinished} from './workspace-state.mjs'
@@ -13,8 +14,8 @@ function origin(tree:Tree){
   const root=realpathSync(tree.cwd),stat=statSync(root)
   return digest([tree.session.id,root,stat.dev,stat.ino])
 }
-const products=(t:Task)=>t.recheckFiles??(t.outputFile?[t.outputFile]:t.writeScopes)
-const latest=(t:Task)=>[...new Map(t.checks?.map(c=>[c.suite,c])).values()]
+const products=(t:Task)=>t.recheckFiles??t.projectEvidence?.files??(t.outputFile?[t.outputFile]:t.writeScopes)
+const latest=(t:Task)=>[...latestChecks(t.checks).values()]
 const exact=(tree:Tree,file:string)=>safePath(tree.cwd,file)&&lstatSync(join(tree.cwd,file),{throwIfNoEntry:false})?.isFile()
 
 // Only a settled host observation can mint this identity. Never reconstruct a
@@ -23,10 +24,12 @@ export function deliveryIdentity(tree:Tree,t:Task){
   const checks=latest(t)
   if(!t.parallelId||t.memberId||t.role!=='worker'||!t.sessionId||t.status!=='completed'||t.report?.verdict!=='PASS'||
     t.retriedBy||t.stopReason||!t.report.evidence?.trim()||!checks.length||
+    t.boundCriteria?.some(id=>!checks.some(c=>c.suite==='custom'&&c.criterionId===id))||
     checks.some(c=>!c.id||!c.terminal||!c.passed||!c.fingerprint||!c.outputHash||c.suite==='inventory')||
     (t.outputFile&&t.outputVersion?.file!==t.outputFile))return
   return digest([origin(tree),t.goalId,t.revision,t.id,t.sessionId,t.parallelId,t.prompt,t.criteria,t.report,t.outputVersion,
-    t.nodeScope,t.writeScopes,t.readFiles,t.plannedDependencies,t.carried,t.recheckFiles,checks,...(t.replacementBase?[t.replacementBase]:[])])
+    t.nodeScope,t.writeScopes,t.readFiles,t.plannedDependencies,t.carried,t.recheckFiles,checks,...(t.replacementBase?[t.replacementBase]:[]),
+    ...(t.projectEvidence?[t.projectEvidence,t.mandatorySuites,t.inputs]:[]),...(t.boundCriteria?[t.boundCriteria]:[])])
 }
 
 function reference(t:Task):Reference{
@@ -34,8 +37,9 @@ function reference(t:Task):Reference{
   // Optional diagnostics remain historical. Only a complete Node run can
   // renew a delivery with an identifiable, owned regression test.
   const projectNode=t.nodeScope==='project'&&checks.some(c=>c.suite==='node'&&!c.testFiles)&&
-    (checks.length===1||checks.every(c=>c.suite==='node'||c.suite==='custom')&&
-      !t.mandatorySuites?.some(s=>s!=='node')&&t.writeScopes.some(p=>/\.test\.[cm]?js$/.test(p)))
+    (checks.length===1||checks.every(c=>c.suite==='node'||c.suite==='custom'&&!c.criterionId&&
+      !t.report?.stages?.some(s=>t.checks?.some(r=>r.id===s.checkId&&r.suite==='custom')))&&
+      !t.mandatorySuites?.some(s=>s!=='node')&&products(t).some(p=>/\.test\.[cm]?js$/.test(p)))
   return {...(projectNode?{projectNode:true}:{}),goalId:t.goalId!,revision:t.revision!,taskId:t.id,...(t.deliveryProof?{proof:t.deliveryProof}:{}),files:products(t),checks:checks.map(c=>c.id)}
 }
 // Revisions and retries keep immutable snapshots. Appending a new recheck
@@ -136,53 +140,98 @@ export function bindRechecks(tree:Tree,t:Task){
   }
 }
 
-// A completed replacement may renew project coverage for a sibling. Its
-// pre-grant tree must be exactly the one verified by that sibling.
-async function renewedByPeer(tree:Tree,owner:Task,source:Task,output?:string){
-  if(latest(source).length>1&&!source.writeScopes.some(p=>/\.test\.[cm]?js$/.test(p)&&exact(tree,p)))return false
-  const protectedFiles=[...source.writeScopes,...source.readFiles??[],...products(source),...source.inputs?.map(i=>i.file)??[],
-    'package.json','package-lock.json','pstack.checks.json']
-  for(const id of owner.plannedDependencies??[]){
-    const peer=tree.data.tasks.find(t=>t.id===id&&t.goalId===owner.goalId&&t.revision===owner.revision)
-    const base=peer?.replacementBase
-    if(!peer||!base||!peer.continuesTaskId||!peer.deliveryProof||deliveryIdentity(tree,peer)!==peer.deliveryProof||
-      peer.nodeScope!=='project'||latest(source).some(c=>c.fingerprint!==base.before)||
-      base.paths.some(p=>p===output||!exact(tree,p)||!peer.writeScopes.includes(p)||
-        protectedFiles.some(f=>p===f||p.startsWith(f+'/')||f.startsWith(p+'/'))))continue
-    const node=latest(peer).find(c=>c.suite==='node')
-    if(!node||node.testFiles)continue
-    const part={paths:base.paths,rest:''}
-    const full=await projectFingerprint(tree.cwd,source.auditLog,undefined,undefined,output,part)
-    if(part.rest===base.rest&&node.fingerprint===full){
-      const goal=tree.data.goals?.find(g=>g.id===owner.goalId)
-      const detail={taskId:owner.id,source:source.id,replacement:peer.id,check:node.id,fingerprint:full}
-      if(goal&&!goal.history.some(h=>h.event==='delivery-renewed'&&digest(h.detail)===digest(detail)))
-        goal.history.push({event:'delivery-renewed',at:Date.now(),detail})
-      return true
-    }
-  }
-  return false
+// Seal a compact receipt from the very same read that matched the terminal
+// checks. No project manifest or file bytes are kept in the workspace state.
+export function sealProject(tree:Tree,task:Task,view:ProjectView){
+  // A grant can include directories and unused paths. Keep it as a
+  // protection boundary, but only pin concrete files present at settlement.
+  const files=[...new Set([...(task.outputFile?[task.outputFile]:[]),...task.writeScopes])]
+    .filter(p=>view.files.has(p)&&exact(tree,p))
+  // An authorized scope and a passing test do not identify the writer.
+  const changes=[
+    ...(task.createdFiles??[]).map(({file,version})=>({file,before:null,after:version})),
+    ...task.editedFiles??[]
+  ].filter(c=>files.includes(c.file)&&view.files.get(c.file)===c.after)
+  // A sibling can create files on either side of this check. Do not subtract
+  // files that were already present, even when the sibling failed afterwards.
+  const observed=tree.data.tasks.filter(t=>t!==task&&t.goalId===task.goalId&&t.revision===task.revision)
+    .flatMap(t=>t.writeScopes.filter(p=>view.files.has(p)))
+  task.projectEvidence={root:viewVersion(view),files,changes,observed:[...new Set(observed)]}
 }
 
-// Never credit the old project result for a changed project. A publisher
-// that created exactly one new output can supply a fresh full Node result.
-// Compare the entire earlier tree first, including its original index.
-async function refreshedProject(tree:Tree,task:Task,source:Task,ref:Reference,current:string,checking:boolean){
-  if(!ref.projectNode)return false
-  const owners=task.role==='acceptance'?tree.data.tasks.filter(t=>t.goalId===task.goalId&&t.revision===task.revision&&
+function currentNode(t:Task,hash:string){
+  const check=t.checks?.findLast(c=>c.suite==='node')
+  return t.nodeScope==='project'&&check?.terminal&&check.passed&&!check.testFiles&&check.outputHash&&
+    check.fingerprint===hash?check:undefined
+}
+
+// Compare versions in memory. Never omit a file from the actual test, grant
+// a write or credit the old project result for the new tree. Index changes,
+// unknown paths and changes to the product or its inputs cannot be renewed.
+function attributable(tree:Tree,owner:Task,source:Task,current:ProjectView,tasks:Task[]){
+  const state=source.projectEvidence
+  if(!state)return false
+  const protectedPaths=[...products(source),...source.writeScopes,...source.readFiles??[],
+    ...source.inputs?.map(i=>i.file)??[],'package.json','package-lock.json','pstack.checks.json']
+  const allowed=(path:string)=>exact(tree,path)&&!protectedPaths.some(p=>path===p||path.startsWith(p+'/')||p.startsWith(path+'/'))
+  const view={index:current.index,files:new Map(current.files)}
+  const file=owner.outputFile
+  if(file&&owner.outputBefore===null&&owner.writeScopes.includes(file)&&view.files.has(file)){
+    if(!allowed(file)||!owner.createdFiles?.some(c=>c.file===file&&c.version===view.files.get(file)))return false
+    view.files.delete(file)
+  }
+  const prior=viewVersion(view)
+  if(prior===state.root)return true
+
+  const peers=tasks.filter(t=>t.goalId===owner.goalId&&t.revision===owner.revision&&!t.retriedBy&&
+    t.continuesTaskId&&t.id!==source.id&&owner.plannedDependencies?.includes(t.id))
+  // A replacement can account for an edit only with a sealed passing full
+  // run on that exact state and the original versions from its live grant.
+  for(const peer of peers){
+    if(peer.projectEvidence?.root!==prior||!peer.deliveryProof||deliveryIdentity(tree,peer)!==peer.deliveryProof)continue
+    for(const {file,before,after} of peer.projectEvidence.changes){
+      if(!allowed(file)||view.files.get(file)!==after)return false
+      if(before===null)view.files.delete(file)
+      else view.files.set(file,before)
+    }
+  }
+  if(viewVersion(view)===state.root)return true
+
+  // The original sibling's guarded creates can also postdate this proof.
+  // They establish provenance only. Its replacement still has to succeed.
+  const parent=tree.data.tasks.find(t=>t.id===owner.continuesTaskId&&t.goalId===source.goalId&&t.revision===source.revision)
+  if(!parent)return false
+  for(const peer of peers){
+    const original=tree.data.tasks.find(t=>t.id===peer.continuesTaskId&&t.goalId===source.goalId&&
+      t.revision===source.revision&&!t.retriedBy&&parent.plannedDependencies?.includes(t.id))
+    for(const {file,version} of original?.createdFiles??[]){
+      if(state.observed.includes(file))continue
+      if(!allowed(file)||view.files.get(file)!==version)return false
+      view.files.delete(file)
+    }
+  }
+  return viewVersion(view)===state.root
+}
+
+type Phase='use'|'commit'|'diagnose'
+async function checkDelivery(tree:Tree,task:Task,source:Task,ref:Reference,phase:Phase,tasks=tree.data.tasks){
+  const view=ref.projectNode&&source.projectEvidence?projectView():undefined
+  const hash=await verificationFingerprint(tree.cwd,source,view)
+  if(latest(source).every(c=>c.fingerprint===hash))return
+  const owners=task.role==='acceptance'?tasks.filter(t=>t.goalId===task.goalId&&t.revision===task.revision&&
     !t.retriedBy&&t.status==='completed'&&t.report?.verdict==='PASS'&&t.carried?.some(r=>r.proof===ref.proof)):[task]
   for(const owner of owners){
-    const file=owner.outputFile
-    if(await renewedByPeer(tree,owner,source))return true
-    if(!file||owner.outputBefore!==null||!owner.writeScopes.includes(file)||!exact(tree,file)||
-      [...source.readFiles??[],...source.writeScopes].some(p=>file===p||file.startsWith(p+'/')))continue
-    if(!(latest(source).length===1&&await projectFingerprint(tree.cwd,source.auditLog,undefined,undefined,file)===latest(source)[0]?.fingerprint)&&
-      !await renewedByPeer(tree,owner,source,file))continue
-    if(checking&&task===owner&&owner.granted)return true
-    const check=owner.checks?.findLast(c=>c.suite==='node')
-    if(owner.nodeScope==='project'&&check?.terminal&&check.passed&&!check.testFiles&&check.outputHash&&check.fingerprint===current)return true
+    if(!view||!attributable(tree,owner,source,view,tasks))continue
+    if(phase==='use'&&task===owner&&task.role==='worker')return
+    const node=currentNode(owner,hash)
+    if(!node)return 'Project evidence expired for '+source.id+'. Run pstack_check suite=node checkScope=project before PASS.'
+    const goal=tree.data.goals?.find(g=>g.id===owner.goalId)
+    const detail={taskId:owner.id,source:source.id,check:node.id,fingerprint:hash}
+    if(phase==='commit'&&goal&&!goal.history.some(h=>h.event==='delivery-renewed'&&digest(h.detail)===digest(detail)))
+      goal.history.push({event:'delivery-renewed',at:Date.now(),detail})
+    return
   }
-  return false
+  return 'Unverified or changed previous delivery: '+source.id+'. Recheck its files and inputs before reuse.'
 }
 
 function precedingAssignment(tree:Tree,goal:Goal,task:Task){
@@ -210,12 +259,12 @@ export function priorAssignment(tree:Tree,goal:Goal,task:Task){
     historicalObjective:original.prompt,status:original.status,
     observedFiles:[...outputs].filter(p=>exact(tree,p)),
     targets:[...new Set([...(original.outputFile?[original.outputFile]:[]),...original.writeScopes])],
-    checks:latest(original).map(({id,suite,passed,terminal,exitCode})=>({id,suite,passed,terminal,exitCode})),
+    checks:latest(original).map(({id,suite,criterionId,passed,terminal,exitCode})=>({id,suite,criterionId,passed,terminal,exitCode})),
     rule:'Historical facts only. Follow the CURRENT assignment. Resolve its references against this same deliverable. Read the relevant files first and verify the requested behavior on their actual entry point. Do not substitute an unrelated module. Old commands, stops, negative runs, write grants and approvals are inactive. Never repeat previous effects. If the link is unclear, report BLOCKED.'
   }
 }
 
-export async function changedDelivery(tree:Tree,task:Task,checking=false){
+export async function changedDelivery(tree:Tree,task:Task,phase:Phase='commit'){
   if(!task.carried?.length&&!task.continuesTaskId)return
   const stale='Unverified or changed previous delivery. Dispatch an explicit recheck or replacement: '
   try{
@@ -247,9 +296,8 @@ export async function changedDelivery(tree:Tree,task:Task,checking=false){
         (prior===goal?!source?.recheckFiles:!['failed','verified'].includes(prior.status))||!source||!ref.proof||source.deliveryProof!==ref.proof||
         deliveryIdentity(tree,source)!==ref.proof||digest(reference(source))!==digest(ref)||
         !ref.files.length||!ref.files.every(p=>exact(tree,p)))return stale+ref.taskId
-      const current=await verificationFingerprint(tree.cwd,source)
-      if(latest(source).some(c=>c.fingerprint!==current)&&!await refreshedProject(tree,task,source,ref,current,checking))
-        return stale+ref.taskId+(ref.projectNode?' If only your new output changed, rerun pstack_check suite=node checkScope=project.':'')
+      const reason=await checkDelivery(tree,task,source,ref,phase)
+      if(reason)return reason
     }
   }catch{return stale+task.id}
   return undefined
@@ -293,13 +341,13 @@ export async function validateReusedDeliveries(tree:Tree,goal:Goal,tasks:Task[])
     if(!source||!source.deliveryProof||deliveryIdentity(tree,source)!==source.deliveryProof||
         tasks.some(t=>t.continuesTaskId===source.id))throw Error('Expected a verified previous delivery for '+alias.job)
     const ref=reference(source)
+    if(!ref.files.length||!ref.files.every(p=>exact(tree,p)))throw Error('Unverified or changed previous delivery: '+alias.taskId)
     for(const job of alias.consumers){
       const consumer=tasks.find(t=>t.parallelId===job)
       if(!consumer?.carried?.some(c=>digest(c)===digest(ref)))throw Error('Expected the same prior delivery dependency for '+job)
+      const reason=await checkDelivery(tree,consumer,source,ref,'use',tasks)
+      if(reason)throw Error(reason)
     }
-    const current=await verificationFingerprint(tree.cwd,source)
-    if(!ref.files.length||!ref.files.every(p=>exact(tree,p))||latest(source).some(c=>c.fingerprint!==current))
-      throw Error('Unverified or changed previous delivery: '+alias.taskId)
     alias.files=[...new Set([...ref.files,...source.writeScopes])]
     if(tasks.some(t=>t.outputFile&&alias.files.includes(t.outputFile)))throw Error('Prior delivery is read-only')
   }

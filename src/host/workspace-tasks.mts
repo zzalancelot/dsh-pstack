@@ -553,6 +553,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
       const id = job.coordinatorSessionId
       let create=false
       let created: {task:Task,file:string}|undefined
+      let edit: {task:Task,file:string}|undefined
       const release = await locked(id, async () => {
         const tree = await load(id)
         const denial = service.writeDenial(session, cwd, args,name)
@@ -562,7 +563,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
         if (task.sessionId !== session.id || assignment(session)?.taskId !== task.id)
           throw new Error('Worker assignment mismatch')
         const fresh=job.goalId&&freshTarget(task,cwd,args,name)
-        const stale = await changedInput(tree, task)
+        const stale = await changedInput(tree, task, false, 'use')
         if (stale) throw new Error(stale)
         if (abortRequested(tree)) throw new Error('Coordinator stopped')
         const target = relative(job.cwd, resolve(cwd, args.file_path ?? args.path ?? '')).normalize('NFC')
@@ -583,6 +584,17 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
           }
           if(!task.granted||!freshTarget(task,cwd,args,name))throw Error('[PSTACK_CREATE_CONFLICT] Read latest and register before modifying')
         }
+        // Explicit grants bypass freshTarget. A first-round sibling can
+        // outlive another worker's project check, so its creates need the
+        // same atomic host receipt as a continuation's.
+        if(!fresh&&job.goalId&&task.parallelId&&!task.memberId&&task.granted&&task.writeScopes.includes(target)){
+          if(name==='write'&&task.baseline&&!existsSync(join(cwd,target))&&!task.baseline.files.some(([p])=>p===target)){
+            create=true
+            created={task,file:target}
+          }else if((name==='edit'||name==='write')&&(task.continuesTaskId||task.createdFiles?.some(c=>c.file===target))){
+            edit={task,file:target}
+          }
+        }
         if(job.goalId){
           const finalDenial=service.writeDenial(session,cwd,args,name)
           if(finalDenial)throw Error(finalDenial)
@@ -593,12 +605,29 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
         return undefined
       })
       try {
+        const before=edit&&await createdVersion(cwd,edit.task,edit.file)
         const result=await execute(create)
-        if(created && isRecord(result) && result.isError===false){
+        if(!isRecord(result)||result.isError!==false||Array.isArray(result.content)&&result.content.some(p=>isRecord(p)&&p.isError))return result
+        if(created){
           const {task,file}=created
           const version=await createdVersion(cwd,task,file)
           if(!version||typeof args.content!=='string'||!readFileSync(join(cwd,file)).equals(Buffer.from(args.content)))throw Error('[PSTACK_CREATE_CONFLICT] Cannot verify created destination')
           task.createdFiles=[...(task.createdFiles??[]).filter(r=>r.file!==file),{file,version}]
+        }else if(edit&&before){
+          const {task,file}=edit
+          const after=await createdVersion(cwd,task,file)
+          if(!after||after===before)return result
+          // Only extend a continuous native write chain. Never infer
+          // authorship from an external change inside a granted path.
+          const created=task.createdFiles?.find(r=>r.file===file)
+          const previous=task.editedFiles?.find(r=>r.file===file)
+          if(created){
+            if(created.version===before)created.version=after
+          }else if(previous){
+            if(previous.after===before)previous.after=after
+          }else if(task.baseline?.files.some(([p,v])=>p===file&&v===before)){
+            ;(task.editedFiles??=[]).push({file,before,after})
+          }
         }
         return result
       } finally { release?.() }

@@ -24,6 +24,7 @@ interface Draft {
   raw: WorkerInput
 }
 export interface Check {
+  criterionId?:string
   testFiles?:string[]
   timeoutMs?: number
   outcome?: import('./check-timeout.mjs').CheckOutcome
@@ -82,7 +83,15 @@ export interface Task extends ResourceAssignment {
   recheckFiles?:string[]
   carried?: {goalId:string,revision:number,taskId:string,proof?:string,projectNode?:boolean,files:string[],checks:string[]}[]
   deliveryProof?:string
-  replacementBase?:{before:string,rest:string,paths:string[]}
+  boundCriteria?:string[]
+  replacementBase?:{before:string,rest:string,paths:string[]} // legacy proof input
+  editedFiles?:{file:string,before:string,after:string}[]
+  projectEvidence?:{
+    root:string
+    files:string[]
+    observed:string[]
+    changes:{file:string,before:string|null,after:string}[]
+  }
   nodeScope?:'task'|'project'
   proposal?: import('./team-speculation.mjs').Proposal
   resumePoint?: { at:number, task:string, revision:number, space:string, base:string, snapshot:string, session:string,

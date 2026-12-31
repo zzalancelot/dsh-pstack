@@ -30,15 +30,25 @@ export async function projectChecks(cwd: string, decisionLog: string) {
       : !baseline ? '没有决策日志基线：追加历史未验证。' : !remote ? '无 Git remote：可本地验证与提交，不开 PR。' : '' }
 }
 
+// A projection is ephemeral. Only the index digest, sorted file versions and
+// the host's scoped before/after receipts are needed to compare two states.
+export interface ProjectView {
+  index:string
+  files:Map<string,string>
+}
+export function projectView():ProjectView { return {index:'',files:new Map()} }
+export function viewVersion(view:ProjectView){
+  const entries=[...view.files].sort(([a],[b])=>a<b?-1:a>b?1:0)
+  return createHash('sha256').update(JSON.stringify([view.index,entries])).digest('hex')
+}
+
 /** Bind an independent review to the current source bytes, not to the reviewer's exit code. */
 function fingerprintPaths(paths?: string[]) {
   return paths?.length ? paths.map(path => ':(literal)' + path) : ['.']
 }
 
-export async function projectFingerprint(cwd: string, decisionLog: string | undefined, paths?: string[], manifest?: [string,string][], freshOutput?:string, partition?:{paths:string[],rest:string}) {
-  // Only for comparing a historical project to the state before a new
-  // downstream file. Actual test runs always hash the entire current tree.
-  const skip = (path: string) => path === freshOutput || path === decisionLog || path === '.pstack' || path.startsWith('.pstack/')
+export async function projectFingerprint(cwd: string, decisionLog: string | undefined, paths?: string[], manifest?: [string,string][], view?:ProjectView) {
+  const skip = (path: string) => path === decisionLog || path === '.pstack' || path.startsWith('.pstack/')
   let names: string[]
   try {
     names = (await git(cwd, ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', ...fingerprintPaths(paths)])).split('\0').filter(Boolean)
@@ -57,10 +67,6 @@ export async function projectFingerprint(cwd: string, decisionLog: string | unde
     await walk('')
   }
   if (paths?.length) names = names.filter(name => paths.some(path => name === path || name.startsWith(path + '/')))
-  // Capture the full and unchanged portions from the same reads. Keep the
-  // entire index in both, including staged entries in the writer's scope.
-  const rest = partition && createHash('sha256')
-  const excluded = new Set(partition?.paths)
   const hash = createHash('sha256')
   if (paths?.length) hash.update(JSON.stringify(paths))
   // Worktree bytes do not describe the index: a different staged blob with identical worktree
@@ -68,21 +74,17 @@ export async function projectFingerprint(cwd: string, decisionLog: string | unde
   try {
     const index='index\0' + await git(cwd, ['ls-files', '-s', '-z', '--', ...fingerprintPaths(paths)])
     hash.update(index)
-    rest?.update(index)
+    if(view)view.index=createHash('sha256').update(index).digest('hex')
   } catch { /* not a repository */ }
   if (names.length > 20000) throw new Error('Review fingerprint exceeds 20000 source files')
   let bytes = 0
   for (const name of [...new Set(names)].filter(path => !skip(path)).sort()) {
     const path = resolve(cwd, name)
     if (relative(cwd, path) === '..' || relative(cwd, path).startsWith('..' + sep)) throw new Error('Source path escaped the workspace')
-    const update=(value:string|Buffer)=>{
-      hash.update(value)
-      if(!excluded.has(name))rest?.update(value)
-    }
-    update(name + '\0')
+    hash.update(name + '\0')
     try {
       const stat = await lstat(path)
-      update(String(stat.mode) + '\0')
+      hash.update(String(stat.mode) + '\0')
       let content
       if (stat.isSymbolicLink()) {
         const { readlink } = await import('node:fs/promises')
@@ -93,15 +95,19 @@ export async function projectFingerprint(cwd: string, decisionLog: string | unde
         content = await readFile(path)
       }
       if (content !== undefined) {
-        update(content)
-        manifest?.push([name, createHash('sha256').update(String(stat.mode) + '\0').update(content).digest('hex')])
-      }
+        hash.update(content)
+        if(manifest||view){
+          const version=createHash('sha256').update(String(stat.mode) + '\0').update(content).digest('hex')
+          manifest?.push([name,version])
+          view?.files.set(name,version)
+        }
+      }else view?.files.set(name,'mode:'+stat.mode)
     } catch (error) {
       if (!isRecord(error) || error.code !== 'ENOENT') throw error
-      update('deleted')
+      hash.update('deleted')
+      view?.files.set(name,'deleted')
     }
   }
-  if(partition&&rest)partition.rest=rest.digest('hex')
   return hash.digest('hex')
 }
 

@@ -49,6 +49,8 @@ DSH 按 `cordis.patch.yml` 和 `dsh-plugin.json` 加载插件。根入口 `index
 | parallel-work、workspace-dependencies | 解析检查点与 FIFO 队列。hostEvents.pairs 给出不同会话间实际工具活动重叠的任务对及毫秒数，同一会话的重叠工具只计一次 | 无时间记录时不能从占槽推断执行重叠。历史仍按原任务记录保留 |
 | workspace-progress | 任务中心的并行 Goal 提供 monitor 状态、等待原因与 blockers。仅检查当前修订，外部阻塞者可能属于其他协调者 | 无轮询。静默本身不触发抢锁、恢复、取消或模型请求 |
 | workspace-repair | 验收 ISSUES 可附 issueType。implementation 走修复校验，state、resource、approval、evidence 分别指向协调、调度、审批、复核。拒派时记录 repairBlock | 分类只收紧自动修复。跨 Goal、旧版本或未完成的 taskId 均不能作为修复负责人 |
+| delivery-dependencies、project-checks | 完整检查结束时封存工程摘要和相关文件版本。跨轮复用时在内存中比对可归属的变化，启动和提交分别核验 | 仅允许有回执的变化进入复验。提交和独立验收核对当前工程的完整检查，不自动重放历史命令 |
+| check-identity、worker-checks | 按套件和可选的自定义验收项编号记录最后启动的检查。回执提示、恢复和提交共用这一顺序 | 其他编号或未标号的成功检查无法覆盖已绑定的失败项 |
 | worker-delivery | deliveryRecovery 记录当前检查编号与待补套件。父会话用宿主汇总请求 ID 匹配未完成的回复 | 不从部分文本推断通过。保留阶段预算、原有只读限制、最终指纹校验及独立验收 |
 
 ## Full 如何把追问交回原 Worker

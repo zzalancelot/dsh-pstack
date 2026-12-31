@@ -1,3 +1,4 @@
+import { checkKey } from './check-identity.mjs'
 import { priorAssignment } from './delivery-dependencies.mjs'
 import { confirmedDecision } from './persistent-team.mjs'
 import { boardBrief } from './workspace-board.mjs'
@@ -41,8 +42,9 @@ export function acceptanceContext(prompt: string) {
   for (const delivery of payload.deliveries) {
     const checks = rows(delivery.checks)
     if (!checks) continue
-    const latest = new Map(checks.map(check => [check.suite, check]))
-    const kept = checks.filter(check => !check.passed || latest.get(check.suite) === check)
+    const key=(c:Record<string,unknown>)=>checkKey({suite:String(c.suite),criterionId:typeof c.criterionId==='string'?c.criterionId:undefined})
+    const latest = new Map(checks.map(check => [key(check), check]))
+    const kept = checks.filter(check => !check.passed || latest.get(key(check)) === check)
     if (kept.length < checks.length) delivery.supersededPasses = checks.length - kept.length
     delivery.checks = kept
     for (const check of kept) {
@@ -291,7 +293,7 @@ export function goalBrief(tree: Tree, task: Task, environment?: {protocol?: stri
     if(!info.priorAssignment)throw Error('Unverified previous assignment')
   }
   if(task.carried?.length)info.verifiedPriorInputs=task.carried
-  if(task.carried?.some(c=>c.projectNode))info.refresh='After creating your declared new file, run pstack_check suite=node checkScope=project again before PASS. Other project changes need a separate recheck.'
+  if(task.carried?.some(c=>c.projectNode))info.refresh='Prior project checks are historical. Run pstack_check suite=node checkScope=project on the final tree after your writes and before PASS. Do not replay old scripts.'
   if(task.recheckFiles)info.recheck={files:task.recheckFiles,rule:'Read these existing outputs and run fresh executable checks against them. No edits. Never infer success from existence.'}
   if (task.plannedDependencies) info.completedDependencies = task.plannedDependencies
   if (Array.isArray(info.peers) && !info.peers.length) delete info.peers

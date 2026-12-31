@@ -1,4 +1,5 @@
-import {deliveryIdentity} from './delivery-dependencies.mjs'
+import {projectView} from './project-checks.mjs'
+import {deliveryIdentity,sealProject} from './delivery-dependencies.mjs'
 import {verificationFingerprint,missingNodeEvidence} from './task-verification.mjs'
 import {recoveryDecision,unresolvedEffects} from './worker-recovery.mjs'
 import {creationIssue} from './creation.mjs'
@@ -9,7 +10,7 @@ import { discussing } from './requirements.mjs'
 import { effectiveLimits, stageUsage, stopReason, beforeFirstEdit } from './stage-limits.mjs'
 import { attachWorkerSession } from './session-links.mjs'
 import type { WorkspaceServices } from './workspace-services.mjs'
-import { customSuites, hasReportEvidence, suiteNames, validatePartial } from './workspace-checks.mjs'
+import { checkStatus, customSuites, hasReportEvidence, suiteNames, validatePartial } from './workspace-checks.mjs'
 import { naturalDelivery } from './workspace-answer.mjs'
 import { changedInput, reportOnly, goalBrief, lookup, record } from './workspace-goals.mjs'
 import { randomUUID } from 'node:crypto'
@@ -347,7 +348,7 @@ export function createTaskLifecycle({ released, stageLimits, controller, workspa
       if (!isEnabledNow()) throw new Error('Session controller unavailable')
       // A dependency can change while the task waits for capacity.
       if (task.inputs?.length || task.plannedDependencies?.length || task.carried?.length || task.continuesTaskId) {
-        const stale = await changedInput(tree, task, !task.sessionId)
+        const stale = await changedInput(tree, task, !task.sessionId, 'use')
         if (stopped()) return
         if (stale) throw new Error(stale)
       }
@@ -645,9 +646,11 @@ export function createTaskLifecycle({ released, stageLimits, controller, workspa
           const unconfirmed=await creationIssue(taskCwd(tree,task),task,child)
           if(unconfirmed)throw Error(unconfirmed)
           if (task.role === 'acceptance' && task.report?.verdict !== 'PASS') throw new Error('Missing integration report')
-          const hash = await verificationFingerprint(taskCwd(tree,task),task)
-          const checks = [...new Map(task.checks?.map(c => [c.suite, c])).values()]
-          if (missingNodeEvidence(task,lookup(tree,task.goalId)) || !checks.length || checks.some(c => !c.passed || c.fingerprint !== hash)) throw new Error('Missing or stale test evidence')
+          const view=task.nodeScope==='project'&&task.parallelId&&!task.memberId&&task.role==='worker'?projectView():undefined
+          const hash = await verificationFingerprint(taskCwd(tree,task),task,view)
+          const {latest,missing}=checkStatus(task.checks,hash,task.boundCriteria)
+          if (missingNodeEvidence(task,lookup(tree,task.goalId)) || !latest.size || missing.length) throw new Error('Missing or stale test evidence')
+          if(view)sealProject(tree,task,view)
           if (task.role === 'acceptance' && hash !== task.baseline?.fingerprint) throw new Error('Source changed during acceptance')
         }
         if (task.inputs?.length || task.plannedDependencies?.length || task.carried?.length || task.continuesTaskId) {

@@ -790,6 +790,56 @@ test('PASS guidance tracks the latest check per suite against the current finger
   assert.equal(checkStatus(undefined, 'current').latest.size, 0)
 })
 
+test('custom assertions accept only exact criterion IDs in this task', async () => {
+  const { isCriterionId } = await import('#plugin/check-identity.mjs')
+  const criteria = ['zero', 'multiple']
+  for (const id of ['C1', 'C2']) assert.equal(isCriterionId(id, criteria), true)
+  for (const id of ['C0', 'C3', 'C01', 'c1', 'C1 ', 'C1\n', 'zero', 1, null, undefined])
+    assert.equal(isCriterionId(id, criteria), false)
+  assert.equal(isCriterionId('C1', undefined), false)
+})
+
+test('custom assertions are superseded by launch order only within their criterion', async () => {
+  const { checkStatus, checkNotice } = await import('../lib/workspace-checks.mjs')
+  const { recoveryChecks } = await import('../lib/worker-delivery.mjs')
+  const failed = { suite: 'custom', criterionId: 'C1', id: 'first', passed: false, at: 20,
+    terminal: true, commandHash: 'original', output: 'failed', outputHash: 'one', fingerprint: 'current' }
+  const other = { ...failed, id: 'second', criterionId: 'C2', passed: true }
+  const probe = { suite: 'custom', id: 'probe', passed: true, fingerprint: 'current' }
+  const checks = [failed, other, probe]
+  const task = { granted: true, writeScopes: [], baseline: { fingerprint: 'current' }, checks }
+  assert.deepEqual(checkStatus(checks, 'current').missing, ['custom:C1'])
+  assert.equal(recoveryChecks(task, 'current'), undefined)
+  const retry = { ...failed, id: 'retry', passed: true, at: 10, commandHash: 'corrected', output: 'ok' }
+  checks.push(retry)
+  assert.deepEqual(checkStatus(checks, 'current').missing, [])
+  assert.deepEqual(recoveryChecks(task, 'current')?.checks, ['retry', 'second', 'probe'])
+  assert.equal((checkNotice(retry) as Fixture).criterionId, 'C1')
+  assert.deepEqual(checkStatus([...checks, { ...other, fingerprint: 'old' }], 'current').missing, ['custom:C2'])
+  assert.deepEqual(checkStatus([...checks, { ...retry, terminal: false, passed: false }], 'current').missing, ['custom:C1'])
+  assert.deepEqual(checkStatus([...checks, { ...probe, passed: false }, retry], 'current').missing, ['custom'])
+})
+
+test('stage evidence and repair signatures distinguish identical scripts for different criteria', async () => {
+  const { validateStages, hasReportEvidence } = await import('../lib/workspace-checks.mjs')
+  const { repairDecision } = await import('../lib/workspace-repair.mjs')
+  const first = { suite: 'custom', id: 'first', criterionId: 'C1', passed: true, terminal: true,
+    commandHash: 'same', output: 'proof', fingerprint: 'current' }
+  const other = { ...first, id: 'other', criterionId: 'C2', passed: false }
+  const stage = [{ name: 'zero', evidence: 'verified', verdict: 'PASS', checkId: first.id }]
+  validateStages({ checks: [first, other] }, stage, 'current')
+  const retry = { ...other, criterionId: 'C1', commandHash: 'corrected' }
+  assert.throws(() => validateStages({ checks: [first, retry] }, stage, 'current'), /stale stage/)
+  assert.equal(hasReportEvidence({ checks: [{ ...first, terminal: false }, other] }, 'current'), false)
+  const signature = (criterionId: string) => {
+    const result = repairDecision({ parallel: true, original: 'edit', revision: 1 },
+      [], { checks: [{ ...other, criterionId }] }, { id: 'owner' })
+    assert.ok('signature' in result)
+    return result.signature
+  }
+  assert.notEqual(signature('C1'), signature('C2'))
+})
+
 test('pre-write recovery refreshes idle tools once for the current writable grant only', async t => {
   const f = await fixture(t), opt = f.make()
   const names = ['read','write','edit','pstack_work']

@@ -1,4 +1,5 @@
 import {recoveryDecision} from './worker-recovery.mjs'
+import { checkKey, latestChecks } from './check-identity.mjs'
 import { createHash } from 'node:crypto'
 import type { Goal, GoalTask, Task } from './workspace-domain.mjs'
 import { workerPolicy } from './workspace-policy.mjs'
@@ -23,8 +24,8 @@ export function repairDecision(goal: Goal, group: GoalTask[], review: Task, owne
   const fingerprint = check?.fingerprint ?? review.baseline?.fingerprint
   // Review prose and tool output may vary across attempts. Compare the
   // failed suites and source snapshot, not transient IDs or timings.
-  const failures = [...new Map(review.checks?.map(c => [c.suite, c])).values()]
-    .filter(c => !c.passed).map(c => [c.suite, c.commandHash, c.exitCode]).sort()
+  const failures = [...latestChecks(review.checks).values()]
+    .filter(c => !c.passed).map(c => [checkKey(c), c.commandHash, c.exitCode]).sort()
   const signature = createHash('sha256').update(JSON.stringify([
     goal.revision, target, readOnly, fingerprint, failures,
     failures.length && fingerprint ? undefined : review.report?.evidence.trim().replace(/\s+/g, ' '),

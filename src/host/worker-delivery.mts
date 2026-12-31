@@ -1,4 +1,5 @@
 import type { SessionEvent, Task } from './workspace-domain.mjs'
+import { latestChecks } from './check-identity.mjs'
 
 // Only public output from this turn counts. Tool calls, archived messages
 // and earlier assistant text cannot substitute for a missing final answer.
@@ -36,7 +37,7 @@ export function recoveryChecks(task: Task, fingerprint: string) {
   if (task.deliveryRecovery || task.report || task.resourceLease || task.resourcePools?.length ||
       task.pendingReport || task.finalAttempt || task.approvalId || task.pauseRequested ||
       task.writeScopes.length || !task.granted || task.baseline?.fingerprint !== fingerprint) return
-  const latest = new Map(task.checks?.map(c => [c.suite, c]))
-  if (!latest.size || [...latest.values()].some(c => !c.passed || c.fingerprint !== fingerprint)) return
+  const latest = latestChecks(task.checks)
+  if (task.boundCriteria?.some(id=>!latest.has('custom:'+id)) || !latest.size || [...latest.values()].some(c => !c.passed || c.fingerprint !== fingerprint)) return
   return { checks: [...latest.values()].map(c => c.id), missing: task.mandatorySuites?.filter(s => !latest.has(s)) ?? [] }
 }

@@ -410,8 +410,8 @@ function precedes(a: Task, b: Task) {
   return String(a.sessionId ?? a.id).localeCompare(String(b.sessionId ?? b.id)) < 0
 }
 // Only host-captured delivery versions pin inputs. Worker prose is never a digest receipt.
-export async function changedInput(tree: Tree, task: Task, beforeStart = false, checking=false) {
-  const previous=await changedDelivery(tree,task,checking)
+export async function changedInput(tree: Tree, task: Task, beforeStart = false, phase:'use'|'commit'='commit') {
+  const previous=await changedDelivery(tree,task,phase)
   if(previous)return previous
   const versions: NonNullable<Task['outputVersion']>[]=[]
   for(const id of task.plannedDependencies??[]){
@@ -487,12 +487,6 @@ export async function grant(tree: Tree, task: Task, cwdPeers: Task[] = [], addit
   clearScopeWait(task)
   const files: [string, string][] = []
   const fingerprint = await projectFingerprint(taskCwd(tree,task), task.auditLog, task.writeScopes, files)
-  if(task.continuesTaskId&&!task.replacementBase&&task.writeScopes.length&&
-    tree.data.tasks.some(t=>t.goalId===task.goalId&&t.plannedDependencies?.includes(task.id)&&t.carried?.some(r=>r.projectNode))){
-    const part={paths:[...task.writeScopes],rest:''}
-    const before=await projectFingerprint(tree.cwd,task.auditLog,undefined,undefined,undefined,part)
-    task.replacementBase={before,...part}
-  }
   task.baseline = { capturedAt: Date.now(), fingerprint, files }
   if (task.outputFile && task.outputBefore === undefined && task.writeScopes.includes(task.outputFile))
     task.outputBefore = files.find(([path]) => path === task.outputFile)?.[1] ?? null
@@ -1080,7 +1074,7 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
     }
     if(t.carried?.length||t.continuesTaskId){
       bindRechecks(tree,t)
-      const stale=await changedDelivery(tree,t)
+      const stale=await changedDelivery(tree,t,'use')
       if(stale){
         t.status='failed'
         t.error=stale

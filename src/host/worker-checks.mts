@@ -1,4 +1,6 @@
-import {verificationFingerprint,selectNodeTests} from './task-verification.mjs'
+import {changedDelivery} from './delivery-dependencies.mjs'
+import {checkKey,isCriterionId} from './check-identity.mjs'
+import {verificationFingerprint,selectNodeTests,missingNodeEvidence} from './task-verification.mjs'
 import {CheckInterrupted,checkTimeout} from './check-timeout.mjs'
 import { bytes,digest,gitProvider } from './team-workspace.mjs'
 import { dataRequest,baseVersion,regress, type BusinessEvidence } from './team-business.mjs'
@@ -57,6 +59,9 @@ export function createWorkerChecks({ ctx, tools, pool, assignment, locked, save,
     if (!suite) throw new Error('Unknown suite')
     if(args.checkScope!==undefined&&(suite!=='node'||!['task','project'].includes(args.checkScope)))
       throw new CheckRejection('PSTACK_ARGUMENTS','checkScope is task or project for node only')
+    const criterionId=args.criterionId
+    if(criterionId!==undefined&&(suite!=='custom'||args.reuse))
+      throw new CheckRejection('PSTACK_ARGUMENTS','Use criterionId with a fresh custom check only.')
     let testFiles:string[]|undefined
     const listing = args.suite === 'inventory'
     if (listing && [args.script, args.packagePath, args.target, args.reuse].some(v => v !== undefined))
@@ -150,15 +155,18 @@ export function createWorkerChecks({ ctx, tools, pool, assignment, locked, save,
       throw new CheckRejection('PSTACK_NO_SCRIPT','[PSTACK_NO_SCRIPT] No npm check script. Use node for node --test, npm for npm test or custom for assertions.')
     // Invalidate a previous pass before starting the same suite. Timeouts,
     // missing terminal results and host restarts must never restore old proof.
-    const attempt = { id: randomUUID(), suite, at: Date.now(), passed: false, output: 'No terminal result' }
-    const task = await locked(id, async () => {
+    const attempt = { id: randomUUID(), suite, ...(criterionId?{criterionId}:{}), at: Date.now(), passed: false, output: 'No terminal result' }
+    const admission = await locked(id, async () => {
       const t = active(tree)
+      if(criterionId!==undefined&&!isCriterionId(criterionId,t.criteria))
+        throw new CheckRejection('PSTACK_ARGUMENTS','Expected a criterionId assigned to this task.')
       if (t.report) throw new Error('Already reported')
       if (listing && !allowsInventory(t))
         throw new Error('Inventory only supports read-only research without required shell checks')
-      if (t.dependencies?.some(key=>dependency(tree,key).status!=='completed')||
-          ((!t.granted||t.carried?.length||t.continuesTaskId)&&await changedInput(tree,t,true,true)))
-        throw new CheckRejection('PSTACK_DEPENDENCY','[PSTACK_DEPENDENCY] Wait for verified prerequisites and refresh changed inputs.')
+      const waiting=t.dependencies?.find(key=>dependency(tree,key).status!=='completed')
+      const reason=waiting?'Wait for prerequisite '+waiting:
+        (!t.granted||t.carried?.length||t.continuesTaskId)&&await changedInput(tree,t,true,'use')
+      if(reason)throw new CheckRejection('PSTACK_DEPENDENCY','[PSTACK_DEPENDENCY] '+reason)
       if (!t.granted && t.role !== 'acceptance') {
         // Verification has no resource footprint. Never acquire a dormant
         // declaration as a side effect of running a test.
@@ -183,7 +191,7 @@ export function createWorkerChecks({ ctx, tools, pool, assignment, locked, save,
         t.nodeScope=testFiles?'task':'project'
       }else if(args.checkScope==='task')throw new CheckRejection('PSTACK_ARGUMENTS','Task scope unavailable here.')
       t.checks ??= []
-      const last = t.checks.filter(c => c.suite === args.suite).slice(-2)
+      const last = t.checks.filter(c => checkKey(c)===checkKey(attempt)).slice(-2)
       if (args.suite === 'node' && last.length === 2 && last.every(c => !c.passed && /\b(?:tests 0|0 tests)\b/i.test(c.output)) &&
           last.every(c => c.fingerprint === last[0]?.fingerprint) &&
           last[0]?.fingerprint === await verificationFingerprint(job.cwd,t))
@@ -194,11 +202,16 @@ export function createWorkerChecks({ ctx, tools, pool, assignment, locked, save,
         return { cached: JSON.parse(JSON.stringify(last.at(-1))) as Check }
       if(t.role==='acceptance'&&suite==='node')delete t.businessProof
       if(t.contractTask?.kind==='reviewer')delete t.redTest
+      // Pin this attempt to the plan at admission. A parallel Node request
+      // may widen later requirements but cannot alter a running check.
+      const inputs={...t}
+      if(criterionId)t.boundCriteria=[...new Set([...t.boundCriteria??[],criterionId])]
       t.checks.push(attempt)
       await save(tree)
-      return t
+      return {task:t,inputs}
     })
-    if ('cached' in task) return { ...task.cached, reused: true }
+    if ('cached' in admission) return { ...admission.cached, reused: true }
+    const {task,inputs}=admission
     // A worker may issue multiple checks in one turn. Share the in-flight
     // lookup without serializing local checks or storing promises on disk.
     const key = exec.agent.session.id
@@ -218,8 +231,8 @@ export function createWorkerChecks({ ctx, tools, pool, assignment, locked, save,
         t.remoteDiscovery = remote
         await save(tree)
       })
-      const record = listing ? await inventory(job.cwd, task, exec.signal) : await execute(task,suite,args.script)
-      result = { ...record, id: attempt.id }
+      const record = listing ? await inventory(job.cwd, task, exec.signal) : await execute(inputs,suite,args.script)
+      result = { ...record, id: attempt.id, ...(criterionId?{criterionId}:{}) }
       const goal=lookup(tree,task.goalId)
       const trusted=suite==='node'&&result.passed&&result.terminal&&dataRequest(tree,goal,task)
       if(trusted&&task.businessBase===baseVersion(tree.cwd)&&active(tree)===task&&!shellGate(task,job)){
@@ -319,15 +332,23 @@ export function createWorkerChecks({ ctx, tools, pool, assignment, locked, save,
       if (failure) throw failure
       const receipt = proof ? {...result,business:proof} : remote ? { ...result, remote } : result
       if(proof&&proof.status!=='passed')return {...receipt,next:'Report BLOCKED with the business evidence. Do not edit checks, repeat attempts or claim product delivery.'}
-      if (!t.delivery && result?.terminal && result.fingerprint) {
-        const { latest, missing } = checkStatus(t.checks, result.fingerprint)
+      if (t.delivery!=='fail' && result?.terminal && result.fingerprint) {
+        const { latest, missing } = checkStatus(t.checks, result.fingerprint,t.boundCriteria)
         // Other calls from this step can still be in flight.
-        const pending = missing.filter(name => latest.get(name)?.fingerprint)
+        const pending = missing.filter(name => !latest.has(name)||latest.get(name)?.fingerprint||latest.get(name)?.terminal===false)
         if (pending.length) {
           const hint = !result.passed && args.script
             ? ' Fix genuine failures. For expected errors assert child status and streams in memory (e.g. spawnSync). No temp files. Nonzero exit/rc markers fail checks.'
             : ''
           return { ...receipt, next: 'PASS needs fresh passing checks for: ' + pending.join(', ') + '.' + hint }
+        }
+        if(t.delivery&&result.passed){
+          if(missing.length)return {...receipt,next:'Wait for the remaining checks before reporting.'}
+          if(missingNodeEvidence(t,contract))return {...receipt,next:'Run pstack_check suite=node checkScope=project before PASS.'}
+          if(t.carried?.some(c=>c.projectNode)){
+            const issue=await changedDelivery(tree,t,'diagnose')
+            if(issue)return {...receipt,next:issue}
+          }
         }
       }
       if (t.delivery && result?.passed) return { ...receipt, next: t.delivery === 'hold'
