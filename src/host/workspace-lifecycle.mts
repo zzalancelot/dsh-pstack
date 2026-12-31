@@ -1,3 +1,4 @@
+import {verificationFingerprint,missingNodeEvidence} from './task-verification.mjs'
 import {recoveryDecision,unresolvedEffects} from './worker-recovery.mjs'
 import {creationIssue} from './creation.mjs'
 import { baseVersion } from './team-business.mjs'
@@ -10,7 +11,6 @@ import type { WorkspaceServices } from './workspace-services.mjs'
 import { customSuites, hasReportEvidence, suiteNames, validatePartial } from './workspace-checks.mjs'
 import { naturalDelivery } from './workspace-answer.mjs'
 import { changedInput, reportOnly, goalBrief, lookup, record } from './workspace-goals.mjs'
-import { projectFingerprint } from './project-checks.mjs'
 import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { join, dirname } from 'node:path'
@@ -551,7 +551,7 @@ export function createTaskLifecycle({ stageLimits, controller, workspaceRegistry
         if (canContinue && child && task.goalId && !task.report && !task.deliveryRecovery && task.checks?.length &&
             (task.role === 'acceptance' || (task.parallelId && task.parentReadOnly)) &&
             interrupted(history)) {
-          const recovery = recoveryChecks(task, await projectFingerprint(taskCwd(tree,task), task.auditLog, task.writeScopes))
+          const recovery = recoveryChecks(task, await verificationFingerprint(taskCwd(tree,task),task))
           if (recovery && !abortRequested(tree)) {
             task.deliveryRecovery = recovery
             record(lookup(tree, task.goalId), 'resume-delivery', { taskId: task.id, ...recovery })
@@ -574,7 +574,7 @@ export function createTaskLifecycle({ stageLimits, controller, workspaceRegistry
           const end = events.findLast(e => e.type === 'turn/end')?.data.reason?.kind
           const checked = task.checks?.at(-1)
           if ((end === 'max-tokens' || (end === 'completed' && task.delivery === 'complete' && checked?.passed &&
-              checked.fingerprint && checked.fingerprint === await projectFingerprint(taskCwd(tree,task), task.auditLog, task.writeScopes))) &&
+              checked.fingerprint && checked.fingerprint === await verificationFingerprint(taskCwd(tree,task),task))) &&
               !abortRequested(tree)) {
             task.interruptedWork = true
             record(lookup(tree, task.goalId), 'resume-interrupted-work', task.id)
@@ -624,19 +624,19 @@ export function createTaskLifecycle({ stageLimits, controller, workspaceRegistry
           Object.assign(task, receipt)
         }
         if (task.goalId && task.verdict === 'ISSUES' && reportOnly(task)) {
-          const hash = await projectFingerprint(taskCwd(tree,task), task.auditLog, task.writeScopes)
+          const hash = await verificationFingerprint(taskCwd(tree,task),task)
           if (!hasReportEvidence(task, hash)) throw new Error('Missing or stale report evidence')
         }
         if (task.goalId && task.verdict === 'PARTIAL') {
           if (!reportOnly(task)) throw new Error('Invalid partial delivery')
-          validatePartial(task, task.report?.stages, await projectFingerprint(taskCwd(tree,task), task.auditLog, task.writeScopes))
+          validatePartial(task, task.report?.stages, await verificationFingerprint(taskCwd(tree,task),task))
         } else if (task.goalId && task.verdict !== 'ISSUES' && task.routing !== 'answered' && !discussing(task)) {
           const unconfirmed=await creationIssue(taskCwd(tree,task),task,child)
           if(unconfirmed)throw Error(unconfirmed)
           if (task.role === 'acceptance' && task.report?.verdict !== 'PASS') throw new Error('Missing integration report')
-          const hash = await projectFingerprint(taskCwd(tree,task), task.auditLog, task.writeScopes)
+          const hash = await verificationFingerprint(taskCwd(tree,task),task)
           const checks = [...new Map(task.checks?.map(c => [c.suite, c])).values()]
-          if (!checks.length || checks.some(c => !c.passed || c.fingerprint !== hash)) throw new Error('Missing or stale test evidence')
+          if (missingNodeEvidence(task,lookup(tree,task.goalId)) || !checks.length || checks.some(c => !c.passed || c.fingerprint !== hash)) throw new Error('Missing or stale test evidence')
           if (task.role === 'acceptance' && hash !== task.baseline?.fingerprint) throw new Error('Source changed during acceptance')
         }
         if (task.inputs?.length || task.plannedDependencies?.length) {

@@ -1,3 +1,4 @@
+import {verificationFingerprint,missingNodeEvidence} from './task-verification.mjs'
 import { creationIssue,freshTarget } from './creation.mjs'
 import {pinMap} from './verification-map.mjs'
 import { planOptions } from './team-speculation.mjs'
@@ -624,7 +625,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
           // grant partial product acceptance or inherit a worker's proof.
           const blockedReview = task.role === 'acceptance' && args.verdict === 'BLOCKED'
           if (blockedReview && args.stages) {
-            validateStages(task, args.stages, await projectFingerprint(job.cwd, task.auditLog, task.writeScopes))
+            validateStages(task, args.stages, await verificationFingerprint(job.cwd,task))
           }
           if (!blockedReview && args.stages && args.verdict === 'BLOCKED' && args.stages.some(s => s.verdict === 'PASS'))
             args = { ...args, verdict: 'PARTIAL' }
@@ -634,7 +635,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
           if (args.verdict === 'PARTIAL') {
             if (!reportOnly(task) || !task.granted) throw new Error('PARTIAL requires a read-only report task')
             if (resourceIssue(task)) throw new Error(resourceIssue(task))
-            validatePartial(task, args.stages, await projectFingerprint(job.cwd, task.auditLog, task.writeScopes))
+            validatePartial(task, args.stages, await verificationFingerprint(job.cwd,task))
           }
           if (!args.verdict || !args.evidence?.trim() || !['PASS','ISSUES','BLOCKED','PARTIAL'].includes(args.verdict ?? '')) throw Object.assign(new Error('Verdict and evidence required'), { code: 'PSTACK_INCOMPLETE_REPORT' })
           // Acceptance ISSUES must name a real, completed deliverable in this
@@ -650,14 +651,16 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
           if (args.verdict === 'ISSUES' && reportOnly(task)) {
             if (!args.coverage) normalizeCoverage(task.criteria, args.coverage, task.evidenceIndex ?? [])
             if (resourceIssue(task)) throw new Error(resourceIssue(task))
-            const hash = await projectFingerprint(job.cwd, task.auditLog, task.writeScopes)
+            const hash = await verificationFingerprint(job.cwd,task)
             if (!task.granted || !hasReportEvidence(task, hash)) throw new Error('Current terminal pstack_check evidence required for findings')
           }
           if (args.verdict === 'PASS') {
             if (!task.granted && task.role !== 'acceptance') throw new Error('Unregistered worker')
             if (resourceIssue(task)) throw new Error(resourceIssue(task))
-            const hash = await projectFingerprint(job.cwd, task.auditLog, task.writeScopes)
+            const hash = await verificationFingerprint(job.cwd,task)
             const { latest, missing } = checkStatus(task.checks, hash)
+            if(missingNodeEvidence(task,goal)&&!missing.includes('node'))
+              missing.push('node')
             if (!latest.size || missing.length) {
               const message = 'Current passing pstack_check evidence required' + (missing.length ? ' for: ' + missing.join(', ') : '')
               throw Object.assign(new Error(message), { code: 'PSTACK_CHECK_REQUIRED' })

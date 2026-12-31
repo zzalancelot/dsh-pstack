@@ -246,6 +246,7 @@ export interface WorkerInput {
   line?: number
   evidenceId?: string
   capability?: string
+  checkScope?:string | undefined
   suite?: string | undefined
   packagePath?: string | undefined
   target?: string | undefined

@@ -1,4 +1,4 @@
-import { fileWriter, shellWriter } from './write-tools.mjs'
+import { fileWriter, shellWriter, writers } from './write-tools.mjs'
 import type { SessionEvent } from './workspace-domain.mjs'
 
 // Decisions are scoped to one assignment. They describe who acts next,
@@ -19,6 +19,10 @@ export function recoveryDecision(state:{
   return 'stop'
 }
 
+// Only the host guard's structured pre-execution code proves non-execution.
+export function scopeRejected(data:SessionEvent['data']){
+  return data.message?.isError===true && data.error?.code==='PSTACK_SCOPE_REQUIRED'
+}
 const observations=new Set(['read','glob','grep','pstack_check','pstack_route','pstack_worker'])
 const mutates=(name:string)=>fileWriter(name)||shellWriter(name)||name==='delete'||name==='rename'
 export function unresolvedEffects(events:SessionEvent[]){
@@ -35,7 +39,8 @@ export function unresolvedEffects(events:SessionEvent[]){
     const message=data.message
     const id=message?.toolCallId??message?.source?.callId
     if(!id||!pending.has(id))continue
-    if(mutates(pending.get(id)!)&&(message?.isError!==false||message.content?.some(p=>p.isError)))return true
+    const name=pending.get(id)!
+    if(mutates(name)&&!(writers.has(name)&&scopeRejected(data))&&(message?.isError!==false||message.content?.some(p=>p.isError)))return true
     pending.delete(id)
     completed.add(id)
   }

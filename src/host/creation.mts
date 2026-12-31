@@ -1,3 +1,5 @@
+import {scopeRejected} from './worker-recovery.mjs'
+import {writers} from './write-tools.mjs'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { lstatSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
@@ -6,7 +8,7 @@ import type { Execution,RuntimeContext } from './runtime-services.mjs'
 
 import {taskEvents} from './workspace-state.mjs'
 import {projectFingerprint} from './project-checks.mjs'
-import {safePath} from './workspace-scopes.mjs'
+import {safePath,scopes} from './workspace-scopes.mjs'
 
 // Only a native write can request a fresh destination. Never interpret a
 // model-supplied flag, alternate path argument or patch as a creation intent.
@@ -64,25 +66,38 @@ export async function createdVersion(cwd:string,task:Task,file:string){
 }
 
 // A native UNKNOWN_TOOL can fail before our execution hook even runs.
-// Require the latest write attempt for that path to have a positive receipt.
+// A later successful edit resolves only a known pre-execution refusal.
+// Missing receipts and uncertain effects survive other successes.
 export async function creationIssue(cwd:string,task:Task,session?:Session){
-  const calls=new Map<string,string>(), pending=new Map<string,string>()
+  const pending=new Map<string,string>(), refused=new Set<string>()
+  const unknown='Unconfirmed write. Verify the target and host receipt before reporting.'
   for(const {type,data,surfaceOp} of taskEvents(session,task)){
     if(surfaceOp?.op==='replace')continue
-    if(type==='tool/call'&&data.name==='write'&&data.callId){
+    if(type==='tool/call'&&writers.has(data.name??'')&&data.callId){
       try{
         const args=JSON.parse(data.arguments??'')
         const path=args.file_path??args.path
-        if(typeof path==='string'){calls.set(data.callId,path);pending.set(path,data.callId)}
+        if(typeof path==='string'){
+          if(args.path!==undefined&&args.file_path!==undefined&&args.path!==args.file_path)return unknown
+          pending.set(data.callId,path)
+        }
       }catch{ /* no usable target */ }
     }
-    if(type==='tool/result'&&data.message?.isError===false){
-      const id=data.message.toolCallId??data.message.source?.callId??data.callId
-      const path=id&&calls.get(id)
-      if(path&&pending.get(path)===id)pending.delete(path)
-    }
+    if(type!=='tool/result')continue
+    const msg=data.message,id=msg?.toolCallId??msg?.source?.callId??data.callId
+    if(!id||!pending.has(id))continue
+    const path=pending.get(id)!
+    pending.delete(id)
+    const denied=scopeRejected(data)
+    if(!denied&&(msg?.isError!==false||msg.content?.some(p=>p.isError)))return unknown
+    if(!denied&&!refused.size)continue
+    let target:string
+    try{target=scopes([path])[0]!}catch{return unknown}
+    if(denied){refused.add(target);continue}
+    if(task.granted&&task.writeScopes.some(s=>target===s||target.startsWith(s+'/'))&&safePath(cwd,target))
+      refused.delete(target)
   }
-  if(pending.size)return 'Unconfirmed write. Read the target and complete an authorized write before reporting.'
+  if(pending.size||refused.size)return unknown
   for(const file of task.createOnly??[]){
     const version=task.createdFiles?.find(item=>item.file===file)?.version
     if(!version||version!==await createdVersion(cwd,task,file))

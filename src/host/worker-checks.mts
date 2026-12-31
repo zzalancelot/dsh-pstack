@@ -1,3 +1,4 @@
+import {verificationFingerprint,selectNodeTests} from './task-verification.mjs'
 import {CheckInterrupted,checkTimeout} from './check-timeout.mjs'
 import { bytes,digest,gitProvider } from './team-workspace.mjs'
 import { dataRequest,baseVersion,regress, type BusinessEvidence } from './team-business.mjs'
@@ -5,7 +6,6 @@ import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { errorMessage } from '../shared/contracts.mjs'
-import { projectFingerprint } from './project-checks.mjs'
 import { discoverArtifacts } from './worker-discovery.mjs'
 import { inventory } from './worker-results.mjs'
 import { checkStatus, artifactScript, checkScript, probeSandbox, projectScripts, suiteNames, runCheck } from './workspace-checks.mjs'
@@ -55,6 +55,9 @@ export function createWorkerChecks({ ctx, tools, pool, assignment, locked, save,
     if(args.suite==='prepare'&&args.script==='node --version')delete args.script
     const suite = args.suite
     if (!suite) throw new Error('Unknown suite')
+    if(args.checkScope!==undefined&&(suite!=='node'||!['task','project'].includes(args.checkScope)))
+      throw new CheckRejection('PSTACK_ARGUMENTS','checkScope is task or project for node only')
+    let testFiles:string[]|undefined
     const listing = args.suite === 'inventory'
     if (listing && [args.script, args.packagePath, args.target, args.reuse].some(v => v !== undefined))
       throw new Error('Inventory accepts no script, paths, target or reuse. Run exactly pstack_check({"suite":"inventory"}) in the assigned workspace.')
@@ -101,7 +104,7 @@ export function createWorkerChecks({ ctx, tools, pool, assignment, locked, save,
     // sandbox and host limits as the top-level suite.
     const execute=(worker:Task,name:string,script?:string,file?:string,callId?:string)=>
       runCheck(tools(),callId?{...exec,callId,agent:exec.agent,signal:exec.signal}:exec,job.cwd,worker,name,script,
-        ctx.get('sandbox'),file,contract.original,ctx.get('shell'),tree.cwd,ctx.get('jobs'))
+        ctx.get('sandbox'),file,contract.original,ctx.get('shell'),tree.cwd,ctx.get('jobs'),file?undefined:testFiles)
     if(suite==='prepare'){
       const examples=contract.business?.items.filter(c=>c.self&&!c.carried&&c.author===owner.id&&c.task===owner.id)??[]
       const space=owner.space
@@ -172,15 +175,22 @@ export function createWorkerChecks({ ctx, tools, pool, assignment, locked, save,
           throw new Error('Task parked')
         }
       }
+      if(suite==='node'&&t.parallelId&&t.role==='worker'&&!t.memberId&&!t.space&&!contract.business){
+        try{testFiles=selectNodeTests(job.cwd,t,contract,args.checkScope)}
+        catch(error){throw new CheckRejection('PSTACK_ARGUMENTS',errorMessage(error))}
+        if(!testFiles&&args.checkScope==='task')
+          throw new CheckRejection('PSTACK_ARGUMENTS','No attributable test or project verification required. Use checkScope=project.')
+        t.nodeScope=testFiles?'task':'project'
+      }else if(args.checkScope==='task')throw new CheckRejection('PSTACK_ARGUMENTS','Task scope unavailable here.')
       t.checks ??= []
       const last = t.checks.filter(c => c.suite === args.suite).slice(-2)
       if (args.suite === 'node' && last.length === 2 && last.every(c => !c.passed && /\b(?:tests 0|0 tests)\b/i.test(c.output)) &&
           last.every(c => c.fingerprint === last[0]?.fingerprint) &&
-          last[0]?.fingerprint === await projectFingerprint(job.cwd, t.auditLog, t.writeScopes))
+          last[0]?.fingerprint === await verificationFingerprint(job.cwd,t))
         throw new CheckRejection('PSTACK_EMPTY_SUITE','[PSTACK_EMPTY_SUITE] Repeated empty node suite. Inspect project tests or change plan.')
       if (!listing && args.reuse && !exec.signal?.aborted && !t.writeScopes?.length && t.role !== 'acceptance' && !args.script && last.at(-1)?.passed &&
           last.at(-1)?.timeoutMs===await checkTimeout(tree.cwd,suite,suiteNames,contract.original,ctx.get('shell')).catch(()=>-1) &&
-          last.at(-1)?.fingerprint === await projectFingerprint(job.cwd, t.auditLog, t.writeScopes))
+          last.at(-1)?.fingerprint === await verificationFingerprint(job.cwd,t))
         return { cached: JSON.parse(JSON.stringify(last.at(-1))) as Check }
       if(t.role==='acceptance'&&suite==='node')delete t.businessProof
       if(t.contractTask?.kind==='reviewer')delete t.redTest

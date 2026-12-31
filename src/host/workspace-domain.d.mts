@@ -24,6 +24,7 @@ interface Draft {
   raw: WorkerInput
 }
 export interface Check {
+  testFiles?:string[]
   timeoutMs?: number
   outcome?: import('./check-timeout.mjs').CheckOutcome
   durationMs?: number
@@ -76,6 +77,7 @@ export interface Citation {
 }
 
 export interface Task extends ResourceAssignment {
+  nodeScope?:'task'|'project'
   proposal?: import('./team-speculation.mjs').Proposal
   resumePoint?: { at:number, task:string, revision:number, space:string, base:string, snapshot:string, session:string,
     member:string, generation:number, permission:string, approval:string|null, effects:string[], files:string[], consumed?:number }
@@ -368,6 +370,7 @@ export interface SessionEvent {
     turn?: number
     inserted?: Message[]
     target?: string
+    error?: {code?:string}
     reason?: {kind:string, error?: {message:string, code?:string}}
     callId?: string
     name?: string

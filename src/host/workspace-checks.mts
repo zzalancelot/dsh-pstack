@@ -1,3 +1,4 @@
+import {verificationFingerprint} from './task-verification.mjs'
 import {checkTimeout,CheckInterrupted,type CheckOutcome,type ShellLimits} from './check-timeout.mjs'
 import { networkPolicy, trialReads, withSeatbelt, type SeatbeltProvider } from './check-seatbelt.mjs'
 import { isRecord } from '../shared/contracts.mjs'
@@ -39,7 +40,6 @@ import { mkdir, mkdtemp, realpath, rm, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { existsSync } from 'node:fs'
-import { projectFingerprint } from './project-checks.mjs'
 
 // Only nested native calls from this runner may use the shell. Retain the
 // host's approvals and timeout. Custom scripts are one quoted sandbox argument.
@@ -285,12 +285,15 @@ function launchUnavailable(value:Terminal, runner:string) {
     stderr==='env: '+runner+': No such file or directory' || stderr==='/usr/bin/env: ‘'+runner+'’: No such file or directory')
 }
 
-export async function runCheck(tools: Registry, exec: Execution, cwd: string, task: Task, suite: string, script?: string, provider?: SeatbeltProvider, pinnedFile?:string,request='',shell?:ShellLimits,root=cwd,jobs?:CheckJobs) {
+export async function runCheck(tools: Registry, exec: Execution, cwd: string, task: Task, suite: string, script?: string, provider?: SeatbeltProvider, pinnedFile?:string,request='',shell?:ShellLimits,root=cwd,jobs?:CheckJobs,testFiles?:string[]) {
   const timeoutMs=await checkTimeout(root,suite,suiteNames,request,shell)
   const cancelled=()=>new CheckInterrupted('cancelled','Check cancelled.',timeoutMs)
   if(exec.signal?.aborted)throw cancelled()
   if(pinnedFile!==undefined&&(suite!=='node'||!/^([a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_.-]+\.(?:test|case)\.[cm]?js$/.test(pinnedFile)))throw Error('Unsafe check file')
-  const source = pinnedFile?'node --test --test-reporter=tap ./'+pinnedFile:checkScript(suite, script)
+  if(testFiles && (suite!=='node'||pinnedFile||script!==undefined||!testFiles.length||
+    testFiles.some(path=>!/^(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-][\w.-]*\.(test|spec)\.[cm]?js$/.test(path))))
+    throw Error('Invalid scoped check')
+  const source = testFiles?'node --test '+testFiles.map(file=>'./'+file).join(' '):pinnedFile?'node --test --test-reporter=tap ./'+pinnedFile:checkScript(suite, script)
   const http=localRead(request,suite,script)
   const body = http?.command ?? (suite === 'build' ? buildCommand(source) : source)
   // A shell is not a device or port lease. Even a named suite may execute
@@ -316,7 +319,7 @@ export async function runCheck(tools: Registry, exec: Execution, cwd: string, ta
     if (suite === 'build') scratch.push('GRADLE_USER_HOME=' + quote(join(dir, 'gradle')))
     const inner = '/usr/bin/env GIT_OPTIONAL_LOCKS=0 PYTHONDONTWRITEBYTECODE=1 ' + scratch.join(' ') + ' ' + launcher + body
     const command = sandbox + ' ' + inner
-    const before = await projectFingerprint(cwd, task.auditLog, task.writeScopes)
+    const before = await verificationFingerprint(cwd,task)
     const started = Date.now()
     // Arm cancellation before DSH can promote an expired foreground job.
     // Await the native stop/settlement before removing scratch or restoring policy.
@@ -356,7 +359,7 @@ export async function runCheck(tools: Registry, exec: Execution, cwd: string, ta
       throw new CheckInterrupted('unavailable',result?.error?.message||'Sandbox unavailable',timeoutMs)
     if(!result||!value||value.signal||value.kind&&value.kind!=='foreground'||typeof value.exitCode!=='number'||!Number.isInteger(value.exitCode))
       throw new CheckInterrupted('incomplete','No terminal test result. Report BLOCKED.',timeoutMs)
-    const after=await projectFingerprint(cwd,task.auditLog,task.writeScopes)
+    const after=await verificationFingerprint(cwd,task)
     if(exec.signal?.aborted)throw cancelled()
     const unavailable=launchUnavailable(value,body.split(' ',1)[0]!)
     const stderr=value.stderr?.text??''
@@ -383,7 +386,7 @@ export async function runCheck(tools: Registry, exec: Execution, cwd: string, ta
     const terminal=!unavailable && namedCase && before===after && (!result.isError||value.exitCode!==0)
     const passed=terminal && (!script||!!full.trim()) && !result.isError && exitCode===0 && !(empty&&!cargoPassed)
     const outcome:CheckOutcome=unavailable?'unavailable':!terminal?'incomplete':passed?'passed':'failed'
-    return {suite,terminal,timeoutMs,outcome,at:Date.now(),durationMs:Date.now()-started,commandHash:digest(body),
+    return {suite,...(testFiles?{testFiles}:{}),terminal,timeoutMs,outcome,at:Date.now(),durationMs:Date.now()-started,commandHash:digest(body),
       outputHash:digest(full),output:full,failures,exitCode,shellExitCode:value.exitCode,fingerprint:before,passed}
   } finally { await rm(dir, { recursive: true, force: true }) }
 }

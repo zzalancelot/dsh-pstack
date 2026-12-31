@@ -8856,3 +8856,120 @@ test('P2 a real sandboxed runner cannot forge either launch failure with matchin
     assert.equal(receipt.passed,false)
   }
 })
+
+test('parallel receipts: guard refusal then granted edit and independent node verification',async t=>{
+  const f=await fullFixture(t),{check}=native104(f)
+  const put=(file:string,text:string)=>writeFile(join(f.cwd,file),text)
+  await put('left.test.mjs',"throw Error('sibling-negative')")
+  await put('prices.mjs','export default 0')
+  await put('prices.test.mjs',"import test from 'node:test';import value from './prices.mjs';test('prices',()=>{if(value!==1)throw Error()})")
+  const batch=await dispatchBatch(f,[{id:'a',prompt:'Fix left'},{id:'b',prompt:'Fix prices'}])
+  const a=await f.started(batch.tasks[0]),b=await f.started(batch.tasks[1])
+  await f.plan(a,'left.test.mjs')
+  const s=f.agents.get(b.sessionId).session
+  const call=(name:string)=>s.append('tool/call',{name,callId:name,arguments:JSON.stringify({file_path:'prices.mjs'})})
+  call('write')
+  s.append('tool/result',{error:{code:'PSTACK_SCOPE_REQUIRED'},message:{toolCallId:'write',isError:true}})
+  await f.plan(b,'prices.mjs',{readFiles:['prices.mjs','prices.test.mjs']})
+  call('edit')
+  await put('prices.mjs','export default 1')
+  s.append('tool/result',{message:{toolCallId:'edit',isError:false}})
+  const [bad,ok]=await Promise.all([check(a,'node'),check(b,'node')])
+  assert.equal(bad.passed,false)
+  assert.match(bad.output,/sibling-negative/)
+  assert.equal(ok.passed,true,ok.output)
+  assert.deepEqual(ok.testFiles,['prices.test.mjs'])
+  assert.doesNotMatch(ok.output,/sibling-negative/)
+  await put('left.test.mjs','syntax error')
+  await f.work(b,{action:'report',verdict:'PASS',evidence:'prices passed'})
+  f.stop(b);await f.sync()
+  assert.equal((await f.tasks.get(f.root,b.id)).status,'completed')
+})
+
+test('parallel receipts: stale inputs, ambiguous attribution and full failures block delivery',async t=>{
+  const f=await fullFixture(t),{check}=native104(f)
+  const put=(file:string,text:string)=>writeFile(join(f.cwd,file),text)
+  await put('other.test.mjs',"throw Error('other')")
+  await put('tax.mjs','export default 1')
+  await put('tax.test.mjs',"import test from 'node:test';test('local',()=>{})")
+  const batch=await dispatchBatch(f,[{id:'a',prompt:'Fix tax'},{id:'b',prompt:'Run all tests'}])
+  const a=await f.started(batch.tasks[0]),b=await f.started(batch.tasks[1])
+  await f.plan(a,'tax.mjs',{readFiles:['tax.test.mjs']})
+  await f.plan(b,'other.test.mjs')
+  const pass=()=>f.work(a,{action:'report',verdict:'PASS',evidence:'ok'})
+  for(const file of ['tax.mjs','tax.test.mjs']){
+    assert.equal((await check(a,'node')).passed,true)
+    await put(file,(await readFile(join(f.cwd,file),'utf8'))+'\n')
+    await assert.rejects(pass(),{code:'PSTACK_CHECK_REQUIRED'})
+  }
+  const project=await f.definitions.get('pstack_check').definition.execute({suite:'node',checkScope:'project'},
+    {agent:f.agents.get(a.sessionId),signal:new AbortController().signal,callId:'full'})
+  assert.equal(project.passed,false)
+  assert.equal((await check(a,'node')).passed,false)
+  await assert.rejects(pass(),{code:'PSTACK_CHECK_REQUIRED'})
+  assert.equal((await check(b,'node')).testFiles,undefined)
+  const {selectNodeTests}=await import('../lib/task-verification.mjs')
+  const task={parallelId:'a',role:'worker' as const,granted:true,writeScopes:['tax.mjs'],readFiles:['other.test.mjs']}
+  assert.throws(()=>selectNodeTests(f.cwd,task as import('../src/host/workspace-domain.mjs').Task,
+    {original:''} as import('../src/host/workspace-domain.mjs').Goal),/attribute/)
+})
+
+test('parallel receipts: only host refusal is safe to resume, only same authorized path resolves it',async t=>{
+  const f=await fullFixture(t)
+  const {creationIssue}=await import('../lib/creation.mjs')
+  const {unresolvedEffects}=await import('../lib/worker-recovery.mjs')
+  const task=await f.start('Verify receipts')
+  await f.plan(task,'item.mjs')
+  const live=await f.tasks.get(f.root,task.id)
+  const call=(id:string,path:string)=>({seq:1,type:'tool/call',data:{name:id,callId:id,arguments:JSON.stringify({file_path:path})}})
+  const refusal={seq:2,type:'tool/result',data:{error:{code:'PSTACK_SCOPE_REQUIRED'},message:{
+    toolCallId:'write',isError:true,content:[{type:'text' as const,text:'[PSTACK_SCOPE_REQUIRED]'}]}}}
+  const success={seq:4,type:'tool/result',data:{message:{toolCallId:'edit',isError:false}}}
+  const first=call('write','item.mjs')
+  const second=call('edit','item.mjs')
+  const events=[first,refusal,second,success]
+  const issue=(snapshot:typeof events,granted=true)=>creationIssue(f.cwd,{...live,granted,eventStart:undefined,eventEnd:undefined},
+    {...f.agents.get(task.sessionId).session,snapshotEvents:()=>snapshot})
+  assert.equal(unresolvedEffects([first,refusal]),false)
+  assert.equal(await issue(events),undefined)
+  assert.equal(await issue([first,refusal,call('edit','./item.mjs'),success]),undefined)
+  assert.ok(await issue([first,refusal,call('edit','wrong/../item.mjs'),success]))
+  assert.equal(unresolvedEffects([{...first,data:{...first.data,name:'shell'}},refusal]),true)
+  assert.ok(await issue(events,false))
+  assert.ok(await issue([first,refusal,call('edit','another.mjs'),success]))
+  for(const code of ['UNKNOWN_TOOL','UNKNOWN_RESULT','']){
+    const err={...refusal,data:{...refusal.data,error:{code}}}
+    assert.equal(unresolvedEffects([first,err]),true)
+    assert.ok(await issue([first,err,second,success]))
+  }
+  assert.ok(await issue([first,second,success]))
+  assert.equal(unresolvedEffects([first,second,success]),true)
+})
+
+test('parallel receipts: explicit project requirements override defaults and local requests',async t=>{
+  const {requiresProject,missingNodeEvidence}=await import('../lib/task-verification.mjs')
+  assert.equal(requiresProject({} as import('../src/host/workspace-domain.mjs').Task,
+    {original:'只运行 node --test tax.test.mjs'} as import('../src/host/workspace-domain.mjs').Goal),false)
+  assert.equal(missingNodeEvidence({parallelId:'a',role:'worker',checks:[{suite:'node',testFiles:['tax.test.mjs'],passed:true}]} as import('../src/host/workspace-domain.mjs').Task,
+    {original:'请跑全套测试'} as import('../src/host/workspace-domain.mjs').Goal),true)
+  for(const original of ['请执行全项目测试','请跑全套测试','请运行 node --test 再交付','Run the entire test suite']){
+    assert.ok(requiresProject({} as import('../src/host/workspace-domain.mjs').Task,
+      {original} as import('../src/host/workspace-domain.mjs').Goal),original)
+  }
+  const f=await fullFixture(t),{check}=native104(f)
+  await writeFile(join(f.cwd,'owned.test.mjs'),"import test from 'node:test';test('local',()=>{})")
+  await writeFile(join(f.cwd,'broken.test.mjs'),"throw Error('full-failure')")
+  const batch=await dispatchBatch(f,[{id:'a',prompt:'请运行 node --test 再交付'},{id:'b',prompt:'Fix unrelated issue'}])
+  const a=await f.started(batch.tasks[0])
+  await f.plan(a,'owned.test.mjs')
+  const local=await f.definitions.get('pstack_check').definition.execute({suite:'node',checkScope:'task'},
+    {agent:f.agents.get(a.sessionId),signal:new AbortController().signal,callId:'local'})
+  assert.equal(local.accepted,false)
+  assert.equal((await check(a,'custom','node --version')).passed,true)
+  const report=()=>f.work(a,{action:'report',verdict:'PASS',evidence:'local'})
+  await assert.rejects(report(),{code:'PSTACK_CHECK_REQUIRED'})
+  const result=await check(a,'node')
+  assert.equal(result.passed,false)
+  assert.match(result.output,/full-failure/)
+  await assert.rejects(report(),{code:'PSTACK_CHECK_REQUIRED'})
+})
