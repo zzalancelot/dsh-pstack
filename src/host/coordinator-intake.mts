@@ -1,4 +1,4 @@
-export const coordinatorNotice = 'FULL COORDINATOR. Delegate once via pstack_task_create. For the same topic, a follow-up, or a reply to a question, set followUpOf to "last" or the matching earlier Goal ID. Use {} for a new topic. The host forwards the original text. Only the worker may answer, classify, choose tools, ask for clarification or select an analyst, plan and acceptance level. Never solve, inspect files, poll or wait. End at the receipt.'
+export const coordinatorNotice = 'FULL COORDINATOR. Delegate once via pstack_task_create. For the same topic, a follow-up, or a reply to a question, set followUpOf to "last" or the matching earlier Goal ID. Use {} for a new topic. Set managed=true only for an explicitly requested analyst workflow or independent acceptance. The host forwards the original text. Leave answers, tools and clarification to the worker. Never solve, inspect files, poll or wait. End at the receipt.'
 const create = ['pstack_task_create']
 const results = ['pstack_task_status', 'pstack_task_output']
 export const coordinatorPhases: Record<Phase, { tools: string[], notice: string }> = {

@@ -34,7 +34,7 @@ export interface CapabilityContext {
     Promise<(Entry & { invocation?: { modelInvocable?: boolean }; whenToUse?: string })[]> } | undefined
   get(key: 'systemPrompt'): { assemble?(options: { scope: Agent | undefined; signal: AbortSignal }): Promise<Prompt> } | undefined
 }
-export interface Job { directWorker?: boolean; routing?: boolean; clarifying?: boolean; taskId: string; native?: boolean; mode?: string | undefined }
+export interface Job { directWorker?: boolean; routing?: boolean; clarifying?: boolean; taskId: string; native?: boolean; nativeLite?: boolean; mode?: string | undefined }
 export interface TaskView {
   closing?: boolean
   readOnly?: boolean | undefined
@@ -44,6 +44,8 @@ export interface TaskView {
     exploring?: boolean
     intakeStart?: number
     taskType?: string
+    requiredCapabilities?: string[]
+    permissionMode?: string
     parentReadOnly?: boolean
     approvalId?: string
     replan?: string

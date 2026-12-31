@@ -1,5 +1,5 @@
 import type { Level, Goal, GoalTask, Task, TaskType, Tree, Role } from './workspace-domain.mjs'
-import { unfinished } from './workspace-state.mjs'
+import { goalDelivered, unfinished } from './workspace-state.mjs'
 
 export interface Spec {
   title: string
@@ -18,7 +18,7 @@ export const current = (tree: Tree, goal: Goal) => tree.data.tasks.filter((t): t
 // BLOCKED describes missing evidence in a report. Only a live decision
 // can put a goal into approval, including when reading pre-migration stores.
 export function goalStatus(tree: Tree, goal: Goal) {
-  if (goal.status === 'verified' || goal.status === 'cancelled') return goal.status
+  if (goalDelivered(goal.status) || goal.status === 'cancelled') return goal.status
   if (goal.approvals?.some(a => a.status === 'pending' && a.revision === goal.revision)) return 'approval'
   // Project old stores too. Keep the workflow stage intact for resume.
   const group = current(tree, goal)

@@ -8,7 +8,7 @@ import { S } from './styles'
 
 // notifyTerminal queues the evidence as user input so the parent can
 // summarize it. Claim only that RPC in Chat, including during history replay.
-const resultRequest = /^[^/]+\/G-\d+\/\d+\/(?:(?:verified|failed)\/task-\d+(?:,task-\d+)*|stage\/task-\d+-[a-z]+-\d+(?:,task-\d+-[a-z]+-\d+)*)$/
+const resultRequest = /^[^/]+\/G-\d+\/\d+\/(?:(?:answered|verified|failed)\/task-\d+(?:,task-\d+)*|stage\/task-\d+-[a-z]+-\d+(?:,task-\d+-[a-z]+-\d+)*)$/
 interface ResultEvent {
   surfaceOp?: unknown
   data: {
@@ -297,6 +297,7 @@ const goalLabels: Record<string, string> = {
   repair: '修复中',
   acceptance: '整体验收',
   waiting: '等待输入',
+  answered: '工作会话已回答',
   verified: '验收通过',
   cancelled: '已取消',
   design: '方案设计',
@@ -670,6 +671,7 @@ export function TaskCenter({ session }: { session: string }) {
         paused: '已暂停',
         approval: '阻塞（待审批）',
         failed: '执行失败',
+        answered: '已回答',
         verified: '验收通过',
       }).map(([key, label]) => button(label, () => setFilter(key), key === filter)),
     ),
@@ -756,7 +758,7 @@ export function TaskCenter({ session }: { session: string }) {
                   .map((t) =>
                     button('更新 ' + t.id, () => act(g, 'revise', { prompt: draft[g.id], taskIds: [t.id] })),
                   ),
-                !['verified', 'cancelled'].includes(g.status) &&
+                !['answered', 'verified', 'cancelled'].includes(g.status) &&
                   button('取消整个需求', () => act(g, 'cancel-goal', {})),
               ),
           ),

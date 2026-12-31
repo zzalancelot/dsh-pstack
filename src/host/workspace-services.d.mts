@@ -136,6 +136,7 @@ export interface WorkspaceSettings {
   stageLimits?: Partial<import('./settings.mjs').StageLimits>
 }
 export interface TaskInput {
+  managed?: boolean
   finish?: boolean
   business?: unknown
   tasks?: unknown
@@ -154,6 +155,7 @@ export interface TaskInput {
 }
 
 export interface Assignment {
+  nativeLite?: boolean
   directWorker?: boolean
   routing?: boolean
   clarifying?: boolean

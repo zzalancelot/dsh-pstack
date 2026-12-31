@@ -3,6 +3,7 @@ import type { WorkspaceContext } from './workspace-services.mjs'
 export type HistoryTask = Pick<Task, 'taskType' | 'sessionId' | 'eventStart' | 'eventEnd' | 'previousStageId'> & {native?: boolean}
 import type { ToolGroup } from '../shared/tool-idle.mjs'
 import { toolGroup } from './capability-pool.mjs'
+import { goalDelivered } from './workspace-state.mjs'
 import { randomUUID } from 'node:crypto'
 
 // DSH's prune protocol changes only the model surface. Original events remain
@@ -143,7 +144,7 @@ export function pruneCoordinator(ctx: WorkspaceContext, session: Session,
   if (goals.length < 6) return
   const receipts = new Map<string, typeof goals[number]>()
   for (const goal of goals.slice(0, -2)) {
-    if (['verified', 'failed'].includes(goal.status) &&
+    if ((goalDelivered(goal.status) || goal.status === 'failed') &&
         goal.notified?.startsWith([session.id, goal.id, goal.revision, goal.status, ''].join('/')))
       receipts.set(goal.notified, goal)
   }

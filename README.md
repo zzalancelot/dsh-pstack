@@ -113,10 +113,11 @@ Under **Plugins → DSH pstack → 多 Agent 协作**, the two limits apply at d
 | Parallel work sessions (并行工作会话上限) | Active work sessions per Full parent. Set `taskConcurrency` to 1–8 or 0 for no plugin cap. | Unlimited, subject to host capacity and resource conflicts |
 | Participants per stage (每阶段人数上限) | Participants in one Standard collaboration stage. Set `discussionAgents` to 1–5. | 3 for work, 1 for review |
 
-Upgrades preserve saved limits. With **3 sessions** and **2 participants**, a fourth session queues when all three slots are busy. Each Standard session can use up to two participants per stage. Lite workers cannot delegate.
+Upgrades preserve saved limits. With **3 sessions** and **2 participants**, a fourth session queues when all three slots are busy. Each Standard session can use up to two participants per stage. Ordinary workers cannot delegate.
 
 - **StopAll** sits beside Send. Confirm to pause the current tasks. When only paused work remains, the button stays disabled. Resume each task in the task center.
-- **Worker upgrades.** Development and repair workers start in Lite. Only you can approve a request to enable `/pstack` (Standard) on the native DSH card. A Standard worker can delegate one level. Workers cannot enter Full or create more sessions.
+- **Full workers.** For a single ordinary assignment, a worker can use authorized tools and Bash directly and reply without a pStack report. [Managed workflows](docs/GUIDE.md#multi-session-task-mode) remain available when required.
+- **Worker upgrades.** A development or repair worker can request Standard when needed. Only you can approve the upgrade on the native DSH card. A Standard worker can delegate one level. Workers cannot enter Full or create more sessions.
 - **Questions and proposals.** Worker questions go to you by default. You can delegate one question or future questions for the same request to the parent. **选定方案后继续** separately pauses a discussion until you pick a proposal.
 - **Workflow activation.** **启用方式** controls whether `/pstack` stays active after entry (default), applies to one task or starts automatically. Choose Standard or Full for new sessions under 新会话默认模式. Saved session modes take precedence.
 - **Model authorization.** Automatic authorization is on by default. On supported hosts it enables child-model selection and adds validated native models to the DSH allowlist for all sessions. Turning it off leaves existing grants in place. [Authorization details](docs/GUIDE.md#entry-authorization)
@@ -124,7 +125,7 @@ Upgrades preserve saved limits. With **3 sessions** and **2 participants**, a fo
 ### Worker permissions and optimization
 
 - **[Full worker permissions](docs/GUIDE.md#full-worker-permissions)** inherit authorized capabilities by default. You can choose strict isolation or require approval per task for isolated commands. All three modes preserve host approvals, read-only restrictions and write scopes.
-- **[Child session optimization](docs/GUIDE.md#child-session-optimization)** is optional. Standard subagents and Full workers start with a tool-free model request and use authorized tools on subsequent steps. Full also removes unrelated instructions by default. Clicking **子对话优化** uses model tokens to run one agent from the saved strong pool and create an additional trimming policy for new workers.
+- **[Child session optimization](docs/GUIDE.md#child-session-optimization)** is optional. Standard subagents start with a tool-free model request. Full workers on managed engineering tasks can also start this way. Full removes unrelated instructions by default. Clicking **子对话优化** uses model tokens to run one agent from the saved strong pool and create an additional trimming policy for new workers.
 
 ## Run ledger
 

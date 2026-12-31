@@ -2009,7 +2009,7 @@ var pstack = (() => {
         /* @__PURE__ */ React.createElement("option", { value: "strict" }, "严格隔离（只读调研仅用内置检查）"),
         /* @__PURE__ */ React.createElement("option", { value: "ask" }, "按任务申请隔离命令权限")
       ),
-      /* @__PURE__ */ React.createElement("div", { style: { ...S.muted, gridColumn: "1 / -1" } }, "新任务生效。所有模式均保留宿主审批、只读限制和写入范围。授权不开放原始 Shell 或系统提权。"),
+      /* @__PURE__ */ React.createElement("div", { style: { ...S.muted, gridColumn: "1 / -1" } }, "新任务生效。默认策略下，普通工作会话可直接使用 DSH 的 Bash。只读限制和宿主审批始终有效。严格隔离和按任务申请沿用受管流程。"),
       /* @__PURE__ */ React.createElement("div", { className: "pstack-setting-label", style: S.name }, "并行工作会话上限"),
       h(
         "select",
@@ -3035,7 +3035,7 @@ var pstack = (() => {
   }
 
   // src/client/tasks.tsx
-  var resultRequest = /^[^/]+\/G-\d+\/\d+\/(?:(?:verified|failed)\/task-\d+(?:,task-\d+)*|stage\/task-\d+-[a-z]+-\d+(?:,task-\d+-[a-z]+-\d+)*)$/;
+  var resultRequest = /^[^/]+\/G-\d+\/\d+\/(?:(?:answered|verified|failed)\/task-\d+(?:,task-\d+)*|stage\/task-\d+-[a-z]+-\d+(?:,task-\d+-[a-z]+-\d+)*)$/;
   var resultNoticeNode = {
     kind: "pstack-result-notice",
     target: "chat",
@@ -3116,6 +3116,7 @@ var pstack = (() => {
     repair: "修复中",
     acceptance: "整体验收",
     waiting: "等待输入",
+    answered: "工作会话已回答",
     verified: "验收通过",
     cancelled: "已取消",
     design: "方案设计",
@@ -3337,6 +3338,7 @@ var pstack = (() => {
           paused: "已暂停",
           approval: "阻塞（待审批）",
           failed: "执行失败",
+          answered: "已回答",
           verified: "验收通过"
         }).map(([key, label]) => button(label, () => setFilter(key), key === filter))
       ),
@@ -3374,7 +3376,7 @@ var pstack = (() => {
               ...g.tasks.filter((t) => t.revision === g.revision && !t.retriedBy && t.role !== "acceptance" && !(t.role === "analyst" && t.status === "completed")).map(
                 (t) => button("更新 " + t.id, () => act(g, "revise", { prompt: draft[g.id], taskIds: [t.id] }))
               ),
-              !["verified", "cancelled"].includes(g.status) && button("取消整个需求", () => act(g, "cancel-goal", {}))
+              !["answered", "verified", "cancelled"].includes(g.status) && button("取消整个需求", () => act(g, "cancel-goal", {}))
             )
           )
         )

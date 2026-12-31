@@ -11,7 +11,7 @@ import { isWorkspace, prepare, persist } from './workspace-store.mjs'
 import { createWorkerAssignments } from './worker-assignment.mjs'
 import { registerSessionArchives } from './session-archives.mjs'
 import { activityRecorder, captureTransition } from "./parallel-work.mjs"
-import { isAgent, taskEvents, LIVE, RUNNING, SAFE_ID, TERMINAL, occupied, unfinished, unpausedWork } from './workspace-state.mjs'
+import { goalDelivered, isAgent, taskEvents, LIVE, RUNNING, SAFE_ID, TERMINAL, occupied, unfinished, unpausedWork } from './workspace-state.mjs'
 import type { Agent, Session, SessionState, Task, Tree, Workspace } from './workspace-domain.mjs'
 import type { Assignment, TaskExecution, TaskInput, WorkspaceContext, WorkspaceRuntime, WorkspaceSettings } from './workspace-services.mjs'
 import { errorMessage as message, isRecord } from '../shared/contracts.mjs'
@@ -25,7 +25,7 @@ import { pruneCoordinator } from './worker-history.mjs'
 import { createWorkerOptimizer } from './worker-optimizer.mjs'
 import { scopeBoundary,writers } from './write-tools.mjs'
 import { createdVersion,freshTarget } from './creation.mjs'
-import { registerPlan, changedInput, goalSessionId } from './workspace-goals.mjs'
+import { grant, registerPlan, changedInput, goalSessionId } from './workspace-goals.mjs'
 import { fullService } from './workspace-full.mjs'
 import { createTaskLifecycle } from './workspace-lifecycle.mjs'
 import {createWorkUnits,executionPhase,terminal} from './work-units.mjs'
@@ -227,7 +227,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
     if (recoveredQueue || migrated) await save(tree)
     // A quiet load (read-only batch status/close) must observe the tree without
     // waking queued workers; scheduling then happens only on a real operation.
-    if (data.enabled && (data.goals?.some(g => !['verified','cancelled'].includes(g.status)) ||
+    if (data.enabled && (data.goals?.some(g => !goalDelivered(g.status) && g.status !== 'cancelled') ||
         (!options.quiet && data.tasks.some(t => (t.status === 'queued' && t.shared) || t.resourceLease)))) wake(id)
     resources.publish(tree, data.tasks)
     trees.set(id, tree)
@@ -556,23 +556,35 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
       let edit: {task:Task,file:string}|undefined
       const release = await locked(id, async () => {
         const tree = await load(id)
-        const denial = service.writeDenial(session, cwd, args,name)
+        const shell = job.nativeLite && name === 'bash'
+        const denial = !shell && service.writeDenial(session, cwd, args,name)
         if (denial) throw new Error(denial)
         if (!tree) throw new Error('Resource coordinator unavailable')
         const task = find(tree, job.taskId)
         if (task.sessionId !== session.id || assignment(session)?.taskId !== task.id)
           throw new Error('Worker assignment mismatch')
-        const fresh=job.goalId&&freshTarget(task,cwd,args,name)
         const stale = await changedInput(tree, task, false, 'write')
         if (stale) throw new Error(stale)
         if (abortRequested(tree)) throw new Error('Coordinator stopped')
+        const peers=()=>[...trees.values()].filter(t=>t!==tree&&t.cwd===tree.cwd).flatMap(t=>t.data.tasks)
+        if (job.nativeLite) {
+          if (task.routing !== 'native' || task.mode !== 'lite' || !RUNNING.has(task.status) ||
+              task.pauseRequested || task.checkpoint || cwd !== job.cwd || !job.context || !name ||
+              !optimizer.pool.allowsNativeLite(name, task, job.context.policy.readOnly))
+            throw Error('Inactive or restricted Lite assignment')
+          if (!task.granted) await withCwdLock(tree.cwd, async () => {
+            if (!await grant(tree, task, peers())) throw Error('Workspace busy. No operation started. Re-read files before retrying.')
+            try { await save(tree) } catch (error) { delete task.granted; throw error }
+          })
+          return pinWrite(tree, task, schedule)
+        }
+        const fresh=job.goalId&&freshTarget(task,cwd,args,name)
         const target = relative(job.cwd, resolve(cwd, args.file_path ?? args.path ?? '')).normalize('NFC')
         if(fresh){
           create=true
           created={task,file:target}
           if(!task.createOnly?.includes(target)){
             if(writing(task))throw Error('[PSTACK_CREATE_CONFLICT] Wait for the active write')
-            const peers=()=>[...trees.values()].filter(t=>t!==tree&&t.cwd===tree.cwd).flatMap(t=>t.data.tasks)
             await withCwdLock(tree.cwd,async()=>{
               if(!freshTarget(task,cwd,args,name))throw Error('[PSTACK_CREATE_CONFLICT] Read latest and register before modifying')
               await registerPlan(tree,task,{plan:task.plan??'Create only',writeScopes:[target]},scopes,peers(),target)
@@ -669,10 +681,13 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
       if (tree && task && !currentMember(tree.data, task)) return 'Stale member'
       if(job.goalId&&(!safePath(cwd,path)||args.cwd!==undefined||
         [args.path,args.file_path].some(p=>p!==undefined&&p!==path)))return '[PSTACK_WRITE_DENIED] Ambiguous or unsafe target'
-      const fresh=job.goalId&&task&&freshTarget(task,cwd,args,name)
+      const native = job.nativeLite && task?.routing === 'native' && task.role === 'worker' && task.mode === 'lite'
+      if (job.nativeLite && (!native || !name || !writers.has(name) || !job.context ||
+          !optimizer.pool.allowsNativeLite(name, task, job.context.policy.readOnly))) return 'No active file grant'
+      const fresh=job.goalId&&!native&&task&&freshTarget(task,cwd,args,name)
       if(job.goalId&&task?.createOnly?.some(file=>target===file||target.startsWith(file+'/'))&&!fresh)return '[PSTACK_CREATE_CONFLICT] Read latest and explicitly register before modifying'
       if(job.goalId&&task&&(task.paused||task.report||task.approvalId||task.replan))return 'Inactive worker'
-      if (job.goalId && (job.context?.policy.readOnly || cwd !== job.cwd || !task || (!fresh&&(!task.granted||!task.writeScopes.length)) || task.checkpoint || task.park || task.role === 'acceptance')) return 'No active file grant'
+      if (job.goalId && (job.context?.policy.readOnly || cwd !== job.cwd || !task || (!native&&!fresh&&(!task.granted||!task.writeScopes.length)) || task.checkpoint || task.park || task.role === 'acceptance')) return 'No active file grant'
       if (target === job.auditLog) return
       const examples=tree?.data.goals?.find(g=>g.id===task?.goalId)?.business?.items.filter(c=>c.self&&!c.carried&&c.author===task?.id)
       if(task&&examples?.length){
@@ -860,7 +875,8 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
       const text = rejected ? (task.error || task.reportError || 'Pending validation') +
         (draft ? '\nUNVERIFIED draft: ' + draft : '') :
         partial || task.report?.evidence || task.error || task.result || publicOutput(child, task)
-      return { taskId: task.id, ...(rejected || partial ? { verified: false, status: 'UNVERIFIED' } : {}), text: text.slice(offset, offset + limit), nextOffset: text.length > offset + limit ? offset + limit : null }
+      const status = rejected || partial ? 'UNVERIFIED' : task.verdict === 'ANSWERED' && task.status === 'completed' ? 'ANSWERED' : undefined
+      return { taskId: task.id, ...(status ? { verified: false, status } : {}), text: text.slice(offset, offset + limit), nextOffset: text.length > offset + limit ? offset + limit : null }
     },
     async audit(agent: Agent, args: TaskInput) {
       return locked(agent.session.id, async () => {
@@ -972,7 +988,8 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
     }, ['tasks'], (agent, args, id) => full.dispatch(agent, undefined, id, args.followUpOf, { tasks: args.tasks, business:args.business }))
     register('create', 'Forward the user message unchanged. Reuse the worker for related requests. Call once and end at the receipt.', {
       followUpOf: { ...string, description: 'Same background: "last" for the preceding request, or an earlier Goal ID (G-1 etc.). Omit for independent work.' },
-    }, [], (agent, args, id) => full.dispatch(agent, undefined, id, args.followUpOf))
+      managed: { type: 'boolean', description: 'Omit for ordinary work, including editing and tests. Set true only for an explicitly requested structured workflow or independent acceptance.' },
+    }, [], (agent, args, id) => full.dispatch(agent, undefined, id, args.followUpOf, undefined, args.managed))
     register('control', 'Use taskId for individual controls. Paused jobs need resume. Blocked jobs start automatically, never revise to wake them. Only for changed requirements use revise with goalId, taskIds and replacement prompt, or amend to replan. Decide approvalId with answer.', {
       priority: { type: 'integer', minimum: -10, maximum: 10 },
       ...businessSchema,
@@ -1025,7 +1042,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
       if (!isAgent(agent)) return false
       const job = resourceJob(agent)
       if (!job?.goalId && !(runtime.canList?.(agent.session) ?? runtime.isActive(agent.session))) return false
-      if (!job || job.routing || job.clarifying) return false
+      if (!job || job.nativeLite || job.routing || job.clarifying) return false
       const tree = trees.get(job.coordinatorSessionId)
       return !tree || tree.data.tasks.some(task => task.id === job.taskId && task.sessionId === job.sessionId && LIVE.has(task.status))
     })
@@ -1103,12 +1120,12 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
       if (tree && task && (settings.stageLimits||policy) && RUNNING.has(task.status)) {
         const usage = stageUsage(taskEvents(payload.agent.session, task))
         task.stageUsage = usage
-        correction = usage.recovery
+        correction = job.nativeLite ? undefined : usage.recovery
         const reason = task.finalAttempt?.reason ?? stopReason(usage, task, limits)
         // One bounded delivery step on repeated tool failures only. Hard ceilings,
         // cancellations, approval holds and explicit stop requests always win.
         if (reason && !task.stopReason && !task.finalAttempt && !task.report && !task.park && !task.paused &&
-            task.mode === 'lite' && task.role === 'worker' && task.taskType === 'research' &&
+            !job.nativeLite && task.mode === 'lite' && task.role === 'worker' && task.taskType === 'research' &&
             !stopReason({ ...usage, failures: {} }, task, limits)) {
           const index = evidenceIndex(payload.agent.session, task)
           if (index.length || task.checks?.some(c => c.passed)) {

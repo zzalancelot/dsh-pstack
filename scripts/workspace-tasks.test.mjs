@@ -3704,7 +3704,7 @@ test('Full coordination-01 yields a shared cart to an urgent fix, keeps the home
     };
     const assign = async (prompt, id) => {
         intakeRequest(f, prompt);
-        return selectRoute(f, await forward(f, {}, id), 'direct', { criteria: [prompt] });
+        return selectRoute(f, await forward(f, { managed: true }, id), 'direct', { criteria: [prompt] });
     };
     const parent = (name, args) => f.definitions.get('pstack_task_' + name).definition.execute(args, { agent: f.root });
     const a = await assign('Add stock totals and fix availability', 'a');
@@ -5015,7 +5015,7 @@ async function stockReport(t) {
     t.after(() => rm(shop, { recursive: true, force: true }));
     await writeFile(join(f.cwd, 'items.json'), await readFile(join(shop, 'items.json')));
     intakeRequest(f, '只读检查 items.json，按 SKU 计算总库存和总货值，不执行脚本');
-    const task = await selectRoute(f, await forward(f), 'research', { criteria: ['来源', '分项', '合计', '范围'] });
+    const task = await selectRoute(f, await forward(f, { managed: true }), 'research', { criteria: ['来源', '分项', '合计', '范围'] });
     const agent = f.agents.get(task.sessionId);
     f.services.tools.getAll = () => [{ name: 'glob' }, { name: 'read' }];
     await f.work(task, { action: 'capabilities', capability: 'filesystem.read' });
@@ -5070,7 +5070,7 @@ test('Full can follow up after a rejected report without approving it or inherit
     await f.sync();
     f.states.get('root').running = false;
     intakeRequest(f, '解释上次为什么未通过');
-    const next = await forward(f, { followUpOf: 'last' }, 'why');
+    const next = await forward(f, { managed: true, followUpOf: 'last' }, 'why');
     assert.equal(next.sessionId, task.sessionId);
     const prompt = f.calls.findLast(([name, req]) => name === 'prompt' && req.sessionId === task.sessionId);
     assert.match(prompt?.[1].content[0].text, /prior report was rejected/);
@@ -5080,7 +5080,7 @@ test('Full can follow up after a rejected report without approving it or inherit
     assert.equal(original.status, 'failed');
     assert.equal(original.tasks[0].report, undefined);
     const follow = view.goals.find((g) => g.id === next.goalId);
-    assert.equal(follow.status, 'verified');
+    assert.equal(follow.status, 'answered');
     assert.equal(original.tasks[0].checks.length, 1);
     assert.equal(follow.tasks[0].checks, undefined);
 });
@@ -5244,15 +5244,138 @@ async function naturalReply(f, task, answer, legacyCall = false) {
     f.stop(task);
     await f.sync();
 }
-test('Full forwards verbatim, isolates worker decisions and relays a structured answer once', async (t) => {
+// DSH freezes its scoped tool list at turn/start and releases the mask at
+// pre-step. Exercise both that first declaration and the execution guard.
+function beginLiteTurn(f, task) {
+    const agent = f.agents.get(task.sessionId);
+    const session = agent.session;
+    const masks = new Set();
+    const scoped = { restrict({ deny }) { masks.add(deny); return () => masks.delete(deny); } };
+    const names = ['read', 'grep', 'glob', 'write', 'edit', 'bash', 'subagent', ...f.definitions.keys()];
+    agent.ctx = { get: (name) => name === 'tools' ? scoped : undefined };
+    f.services.tools.getAll = (owner) => names
+        .filter(name => owner !== agent || ![...masks].some(mask => mask.includes(name)))
+        .map(name => ({ name }));
+    session.append('turn/start', { turn: 1 });
+    f.ctx.hooks.get('session/event')(session, session.events.at(-1));
+    const visible = f.services.tools.getAll(agent).map((tool) => tool.name);
+    const denied = (name, args = {}) => f.tasks.full.denial({ agent, name, arguments: args }, session);
+    return { agent, session, visible, denied };
+}
+for (const exitCode of [0, 7])
+    test('Full Lite edits an existing file and directly runs bash with exit ' + exitCode, async (t) => {
+        const { spawnSync } = await import('node:child_process');
+        const f = await fullFixture(t);
+        const { hooks } = native104(f);
+        const request = '修改 note.txt，然后用 bash 检查文件内容并如实汇报退出码。';
+        await writeFile(join(f.cwd, 'note.txt'), 'old');
+        intakeRequest(f, request);
+        const task = await forward(f);
+        assert.equal(task.routing, 'native');
+        const { agent, session, visible, denied } = beginLiteTurn(f, task);
+        assert.deepEqual(visible, ['read', 'grep', 'glob', 'write', 'edit', 'bash']);
+        const prompt = required(f.calls.find(([name, req]) => name === 'prompt' && req.sessionId === task.sessionId))[1].content[0].text;
+        assert.ok(prompt.includes(request));
+        assert.doesNotMatch(prompt, /pstack_|\/pstack|writeScopes/);
+        for (const name of ['pstack_route', 'pstack_work', 'pstack_check', 'pstack_resource', 'pstack_clarify']) {
+            assert.ok(!f.definitions.get(name).options.when({ agent }), name);
+            assert.ok(denied(name), name);
+        }
+        assert.ok(denied('edit', { file_path: '../outside.txt' }));
+        const invoke = async (name, args, execute) => {
+            const callId = 'native-' + name;
+            const exec = { agent, name, arguments: args, callId };
+            session.append('tool/call', { callId, name, arguments: JSON.stringify(args) });
+            const decision = await hooks.get('tools/pre-execute')(exec, async () => ({ kind: 'allow' }));
+            assert.equal(decision.kind, 'allow', decision.reason);
+            const result = await hooks.get('tools/execute')(exec, execute);
+            assert.ok(result.value, JSON.stringify(result));
+            session.append('tool/result', { message: { source: { callId }, isError: result.isError,
+                    content: [{ type: 'text', text: JSON.stringify(result.value) }] } });
+            return result.value;
+        };
+        await invoke('edit', { file_path: 'note.txt', old_string: 'old', new_string: 'new' }, async () => {
+            await writeFile(join(f.cwd, 'note.txt'), 'new');
+            return { isError: false, value: { edited: true } };
+        });
+        const command = 'cat note.txt; exit ' + exitCode;
+        const result = await invoke('bash', { command }, async () => {
+            const child = spawnSync('/bin/bash', ['-c', command], { cwd: f.cwd, timeout: 3000, encoding: 'utf8' });
+            assert.ifError(child.error);
+            return { isError: child.status !== 0, value: { exitCode: child.status, stdout: child.stdout } };
+        });
+        assert.deepEqual(result, { exitCode, stdout: 'new' });
+        const answer = '文件内容为 new，退出码为 ' + exitCode + '。';
+        session.append('assistant/message', { message: { content: [{ type: 'text', text: answer }] } });
+        f.stop(task);
+        await f.sync();
+        const goal = (await f.view()).goals[0];
+        assert.equal(goal.status, 'answered');
+        assert.equal(goal.acceptanceLevel, 'L0');
+        assert.equal(goal.productVerdict, undefined);
+        assert.equal(goal.tasks.length, 1);
+        const [worker] = goal.tasks;
+        assert.equal(worker.status, 'completed');
+        assert.equal(worker.verdict, 'ANSWERED');
+        assert.equal(worker.report, undefined);
+        assert.equal(worker.result, answer);
+        const delivery = await f.tasks.output(f.root, { taskId: task.id });
+        assert.equal(delivery.text, answer);
+        assert.equal(delivery.verified, false);
+        const counts = required(f.tasks.full.status('root'));
+        assert.equal(counts.answered, 1);
+        assert.equal(counts.verified, 0);
+        assert.equal(f.calls.filter(([name, req]) => name === 'prompt' && req.sessionId === task.sessionId).length, 1);
+        assert.ok(denied('bash', { command }));
+    });
+test('Full Lite shares chat capacity but reserves the directory before the first shell command', async (t) => {
+    const f = await fullFixture(t);
+    const { hooks } = native104(f);
+    intakeRequest(f, 'Check the workspace');
+    const first = await forward(f, {}, 'first');
+    intakeRequest(f, 'Check the workspace again');
+    const second = await forward(f, {}, 'second');
+    assert.equal(second.status, 'running');
+    let runs = 0;
+    const command = (task) => hooks.get('tools/execute')({
+        agent: f.agents.get(task.sessionId), name: 'bash', callId: 'bash-' + task.id, arguments: { command: 'pwd' },
+    }, async () => { runs++; return { isError: false }; });
+    await command(first);
+    await assert.rejects(command(second), /Workspace busy/);
+    assert.equal(runs, 1);
+    await naturalReply(f, first, 'First workspace checked');
+    await command(second);
+    assert.equal(runs, 2);
+});
+test('Full Lite respects parent and user read-only restrictions and refuses prohibited escalation', async (t) => {
+    for (const source of ['parent', 'user', 'escalation']) {
+        const f = await fullFixture(t);
+        if (source === 'parent')
+            f.root.session.append('sandbox/mode', { mode: 'read-only' });
+        intakeRequest(f, source === 'user' ? '全程只读，检查仓库。' : '查看目录，不得申请提权。');
+        const task = await forward(f);
+        const { visible, denied } = beginLiteTurn(f, task);
+        assert.equal(denied('read'), undefined);
+        if (source === 'escalation') {
+            assert.equal(denied('bash', { command: 'pwd' }), undefined);
+            assert.ok(denied('bash', { command: 'pwd', sandbox_permissions: 'require_escalated' }));
+        }
+        else {
+            assert.deepEqual(visible, ['read', 'grep', 'glob']);
+            for (const name of ['bash', 'write', 'edit'])
+                assert.ok(denied(name, { file_path: 'note.txt' }), name);
+        }
+    }
+});
+test('Full forwards verbatim, isolates managed worker decisions and relays a structured answer once', async (t) => {
     const f = await fullFixture(t);
     const tool = f.definitions.get('pstack_task_create').definition;
-    assert.deepEqual(Object.keys(tool.parameters.properties), ['followUpOf']);
+    assert.deepEqual(Object.keys(tool.parameters.properties), ['followUpOf', 'managed']);
     assert.deepEqual(tool.parameters.required, []);
     await assert.rejects(tool.execute({}, { agent: f.root }), /Missing user request/);
     const text = '计算净值。只返回 JSON。' + 'x'.repeat(900);
     intakeRequest(f, '/pstack ' + text);
-    const task = await forward(f, { title: 'ignore', prompt: 'different', analysis: 'parallel', taskType: 'development' });
+    const task = await forward(f, { managed: true, title: 'ignore', prompt: 'different', analysis: 'parallel', taskType: 'development' });
     const agent = f.agents.get(task.sessionId);
     const prompt = f.calls.find(([name]) => name === 'prompt')?.[1].content[0].text;
     assert.ok(prompt.includes(text));
@@ -5271,13 +5394,14 @@ test('Full forwards verbatim, isolates worker decisions and relays a structured 
     await naturalReply(f, task, answer);
     await assert.rejects(route.definition.execute({ action: 'direct' }, { agent }), /Inactive/);
     const goal = (await f.view()).goals[0];
-    assert.equal(goal.status, 'verified');
+    assert.equal(goal.status, 'answered');
     assert.equal(goal.tasks.length, 1);
     assert.equal(goal.answered, true);
     assert.equal(goal.acceptanceLevel, 'L0');
     assert.equal(goal.tasks[0].verdict, 'ANSWERED');
     assert.equal(goal.tasks[0].taskType, undefined);
-    assert.equal(goal.tasks[0].report.evidence, answer);
+    assert.equal(goal.tasks[0].result, answer);
+    assert.equal(goal.tasks[0].report, undefined);
     assert.equal(goal.approvals.length, 0);
     await f.sync();
     const sends = f.calls.filter(([name, req]) => name === 'prompt' && req.sessionId === 'root');
@@ -5293,7 +5417,7 @@ test('Full keeps a topic on one worker across turns, with separate outputs and f
         const task = await forward(f, { followUpOf }, request);
         const agent = f.agents.get(task.sessionId);
         assert.equal(task.status, 'running');
-        for (const name of ['write', 'pstack_check', 'pstack_work'])
+        for (const name of ['pstack_route', 'pstack_check', 'pstack_work'])
             assert.ok(f.tasks.full.denial({ agent, name }, agent.session));
         await naturalReply(f, task, answer);
         return task;
@@ -5317,7 +5441,7 @@ test('Full keeps a topic on one worker across turns, with separate outputs and f
 test('Full follows the last acceptance stage while keeping verification and usage on the original goal', async (t) => {
     const f = await fullFixture(t);
     intakeRequest(f, 'Implement the export');
-    const author = await selectRoute(f, await forward(f), 'direct', { acceptanceLevel: 'L2' });
+    const author = await selectRoute(f, await forward(f, { managed: true }), 'direct', { acceptanceLevel: 'L2' });
     await f.plan(author, 'src');
     await f.finish(author);
     const review = await f.started((await f.view()).goals[0].tasks.at(-1));
@@ -5437,7 +5561,7 @@ test('Full clears a terminal receipt before running an amended revision', async 
     await naturalReply(f, first, '远山');
     await f.sync();
     const goal = async () => JSON.parse(await readFile(join(f.cwd, '.pstack/workspace-tasks/root.json'), 'utf8')).goals[0];
-    assert.match((await goal()).notified, /G-1\/1\/verified/);
+    assert.match((await goal()).notified, /G-1\/1\/answered/);
     f.states.get('root').running = false;
     await f.control(first.goalId, { action: 'amend', prompt: '改成两套方案' }, 'user');
     const revised = await goal();
@@ -5449,7 +5573,7 @@ test('Full clears a terminal receipt before running an amended revision', async 
 test('Full supplies actionable recovery once and respects the configured tool failure limit', async (t) => {
     const f = await fullFixture(t);
     intakeRequest(f, '翻译 hello');
-    const task = await forward(f);
+    const task = await forward(f, { managed: true });
     const agent = f.agents.get(task.sessionId);
     const step = f.ctx.hooks.get('agent/pre-step');
     const enter = async () => ({ kind: 'enter', messages: [] });
@@ -5492,12 +5616,12 @@ test('Full distinguishes text transformations from actions and rejects ungrounde
 test('Full 1017 regression: rejected legacy answer + L1 uses the subsequent public JSON only', async (t) => {
     const f = await fullFixture(t);
     intakeRequest(f, '汇总订单并只输出一行合法 JSON');
-    const task = await forward(f);
+    const task = await forward(f, { managed: true });
     const result = JSON.stringify({ paid_count: 3, gross_fen: 25780, refund_fen: 10800, net_fen: 14980, positive_ids: ['A01', 'A04'] });
     await naturalReply(f, task, result, true);
     const goal = (await f.view()).goals[0];
     assert.equal(goal.acceptanceLevel, 'L0');
-    assert.equal(goal.tasks[0].report.evidence, result);
+    assert.equal(goal.tasks[0].result, result);
     assert.equal(f.calls.filter(([name]) => name === 'create').length, 1);
 });
 test('Read-only web acceptance asks for runtime evidence without suggesting unrelated suites', async () => {
@@ -5573,7 +5697,7 @@ test('Full retries a truncated chat response without using its partial text as e
     assert.equal(next.sessionId, task.sessionId);
     assert.match(f.calls.filter(([name]) => name === 'prompt').at(-1)?.[1].content[0].text, /truncated/);
     await naturalReply(f, next, '潮汐是海水的周期性涨落。');
-    assert.equal((await f.view()).goals[0].tasks[0].report.evidence, '潮汐是海水的周期性涨落。');
+    assert.equal((await f.view()).goals[0].tasks[0].result, '潮汐是海水的周期性涨落。');
 });
 test('Follow-up clarification instructions request one decision without starting discovery', async () => {
     const { asksOneQuestion } = await import('../lib/workspace-answer.mjs');
@@ -5590,18 +5714,18 @@ test('Full enforces a requested single question before accepting a chat reply', 
     const next = await waitForFull(f, g => g.tasks[0].status === 'running' && g.tasks[0]);
     assert.equal(next.sessionId, task.sessionId);
     await naturalReply(f, next, '在哪里展出？');
-    assert.equal((await f.view()).goals[0].tasks[0].report.evidence, '在哪里展出？');
+    assert.equal((await f.view()).goals[0].tasks[0].result, '在哪里展出？');
 });
 test('A single discovery question stays in chat and collects just one decision', async (t) => {
     const f = await fullFixture(t);
     intakeRequest(f, '想做一个可搜索的电子目录。先确认一个关于用户需求的问题。');
-    const task = await forward(f);
+    const task = await forward(f, { managed: true });
     await assert.rejects(selectRoute(f, task, 'discussion'), /one question/);
     await naturalReply(f, task, '资料需要保存多久，过期后如何处理？');
     const next = await waitForFull(f, g => g.tasks[0].status === 'running' && g.tasks[0]);
     assert.equal(next.sessionId, task.sessionId);
     await naturalReply(f, next, '主要用户是谁？');
-    assert.equal((await f.view()).goals[0].tasks[0].report.evidence, '主要用户是谁？');
+    assert.equal((await f.view()).goals[0].tasks[0].result, '主要用户是谁？');
 });
 test('Full corrects invalid JSON in the same worker and ignores prior text', async (t) => {
     const f = await fullFixture(t);
@@ -5612,13 +5736,13 @@ test('Full corrects invalid JSON in the same worker and ignores prior text', asy
     assert.equal(next.sessionId, task.sessionId);
     assert.match(f.calls.filter(([name]) => name === 'prompt').at(-1)?.[1].content[0].text, /valid JSON only/);
     await naturalReply(f, next, '{"ok":true}');
-    assert.equal((await f.view()).goals[0].tasks[0].report.evidence, '{"ok":true}');
+    assert.equal((await f.view()).goals[0].tasks[0].result, '{"ok":true}');
 });
 test('Full cannot certify engineering, verification or tool use with a chat claim, even after retries', async (t) => {
     for (const request of ['修改 src/main.ts 并运行测试', '请使用 L2 标准验收', '查看项目文件', 'Run tests', '使用 L1 验收']) {
         const f = await fullFixture(t);
         intakeRequest(f, request);
-        let task = await forward(f);
+        let task = await forward(f, { managed: true });
         for (let attempt = 0; attempt < 3; ++attempt) {
             await naturalReply(f, task, '完成');
             if (attempt < 2)
@@ -5631,7 +5755,7 @@ test('Full cannot certify engineering, verification or tool use with a chat clai
         assert.equal(f.calls.filter(([name, q]) => name === 'prompt' && q.sessionId !== 'root').length, 3);
     }
 });
-test('Full never delivers a stale, aborted or tool-bearing turn as a natural answer', async (t) => {
+test('Full Lite never delivers a stale, aborted or unfinished tool turn as a natural answer', async (t) => {
     for (const kind of ['aborted', 'tool', 'stale']) {
         const f = await fullFixture(t);
         intakeRequest(f, '你好');
@@ -5652,7 +5776,7 @@ test('Full never delivers a stale, aborted or tool-bearing turn as a natural ans
 test('Full explore grants only reads before choosing implementation, without reusing exploration privileges', async (t) => {
     const f = await fullFixture(t);
     intakeRequest(f, '先看仓库再修复问题');
-    const task = await forward(f);
+    const task = await forward(f, { managed: true });
     const agent = f.agents.get(task.sessionId);
     const route = f.definitions.get('pstack_route').definition;
     agent.session.append('turn/start', {});
@@ -5668,12 +5792,12 @@ test('Full explore grants only reads before choosing implementation, without reu
 test('Full retries missing worker decisions without falling back to engineering', async (t) => {
     const f = await fullFixture(t);
     intakeRequest(f, '翻译 hello');
-    const first = await forward(f);
+    const first = await forward(f, { managed: true });
     f.stop(first);
     await f.sync();
     const failed = (await f.view()).goals[0];
     assert.equal(failed.status, 'failed');
-    assert.match(failed.tasks[0].error, /pstack_route/);
+    assert.match(failed.tasks[0].error, /Missing worker/);
     await f.control(failed.id, { action: 'retry', taskId: first.id });
     const retry = await f.started((await f.view()).goals[0].tasks.at(-1));
     assert.equal(retry.routing, 'pending');
@@ -5686,7 +5810,7 @@ test('Full retries missing worker decisions without falling back to engineering'
 test('Full worker can select static review and deliver evidence without an executable shell', async (t) => {
     const f = await fullFixture(t);
     intakeRequest(f, '请只读审查订单汇总，不运行代码');
-    const task = await selectRoute(f, await forward(f), 'research', { criteria: ['列出文件'] });
+    const task = await selectRoute(f, await forward(f, { managed: true }), 'research', { criteria: ['列出文件'] });
     const agent = f.agents.get(task.sessionId);
     assert.equal(f.definitions.get('pstack_route').options.when({ agent }), false);
     assert.equal(f.definitions.get('pstack_work').options.when({ agent }), true);
@@ -5700,6 +5824,28 @@ test('Full worker can select static review and deliver evidence without an execu
     const goal = (await f.view()).goals[0];
     assert.equal(goal.acceptanceLevel, 'L1');
     assert.equal(goal.status, 'verified');
+});
+test('Full preserves explicitly requested acceptance levels without a managed flag', async (t) => {
+    for (const level of ['L1', 'L2', 'L3']) {
+        const f = await fullFixture(t);
+        intakeRequest(f, '检查仓库，使用 ' + level + ' 验收。');
+        const task = await forward(f);
+        assert.equal(task.routing, 'pending');
+        const agent = f.agents.get(task.sessionId);
+        assert.equal(f.definitions.get('pstack_route').options.when({ agent }), true);
+        assert.ok(f.tasks.full.denial({ agent, name: 'bash', arguments: { command: 'pwd' } }, agent.session));
+    }
+});
+test('Explicit permissions keep managed shell approval in Full', async (t) => {
+    for (const policy of ['strict', 'ask']) {
+        const f = await fullFixture(t);
+        f.settings.workerPermissions = policy;
+        intakeRequest(f, 'Run project tests');
+        const task = await forward(f);
+        assert.equal(task.routing, 'pending');
+        const agent = f.agents.get(task.sessionId);
+        assert.ok(f.tasks.full.denial({ agent, name: 'bash', arguments: { command: 'pwd' } }, agent.session));
+    }
 });
 test('Full worker selects engineering scope and acceptance without parent classification', async (t) => {
     for (const action of ['direct', 'single', 'parallel']) {
@@ -5746,7 +5892,7 @@ const confirmScope = { action: 'confirm', prompt: '创建契约、邀请搭子�
 test('Full requirements sends native questions to the parent, then switches the same analyst to read-only technical work', async (t) => {
     const f = await fullFixture(t);
     assert.match(required(intakeRequest(f, '/pstack 我想做一个APP')), /analyst/);
-    const analyst = await selectRoute(f, await forward(f, { analysis: 'direct', tasks: analysisRows }), 'product');
+    const analyst = await selectRoute(f, await forward(f, { managed: true, analysis: 'direct', tasks: analysisRows }), 'product');
     assert.equal(analyst.role, 'analyst');
     const { agent, listed, clarify, reply } = analystTools(f, analyst);
     assert.equal(listed('pstack_clarify'), true);
@@ -5818,7 +5964,7 @@ test('Full requirements sends native questions to the parent, then switches the 
 test('Full requirements resume the same analyst after DSH strips recommendation badges from a four-question follow-up', async (t) => {
     const f = await fullFixture(t);
     intakeRequest(f, '/pstack 我想做一个APP');
-    const analyst = await selectRoute(f, await forward(f), 'product');
+    const analyst = await selectRoute(f, await forward(f, { managed: true }), 'product');
     const { reply, listed } = analystTools(f, analyst);
     await reply({ action: 'ask', questions: [
             choice('purpose', '生活管理', '学习'), choice('platform', '双端', '网页'), choice('scope', '可点击原型', '计划单'),
@@ -5855,7 +6001,7 @@ test('Full requirements only accept unambiguous DSH labels and require exact con
 test('Full requirements reload only the pending round and keep previous answers', async (t) => {
     const f = await fullFixture(t);
     intakeRequest(f, '梳理需求范围');
-    const analyst = await selectRoute(f, await forward(f), 'discussion');
+    const analyst = await selectRoute(f, await forward(f, { managed: true }), 'discussion');
     const { reply, clarify } = analystTools(f, analyst);
     await reply({ action: 'ask', questions: [choice('platform', '双端', '网页')] }, { platform: '双端' });
     f.services.userQuestions = { ask: () => ({ answers: [] }) };
@@ -5880,7 +6026,7 @@ test('Full requirements reload only the pending round and keep previous answers'
 test('Full plan remains advisory and an amendment reuses the analyst without prior authorization', async (t) => {
     const f = await fullFixture(t);
     intakeRequest(f, '请给我一份开发计划');
-    const task = await selectRoute(f, await forward(f, { analysis: 'direct' }), 'plan');
+    const task = await selectRoute(f, await forward(f, { managed: true, analysis: 'direct' }), 'plan');
     const { clarify } = analystTools(f, task);
     await assert.rejects(clarify(confirmScope), /unavailable/);
     await clarify({ action: 'deliver', prompt: '计划：先做离线记账' });
@@ -5903,7 +6049,7 @@ test('Full plan remains advisory and an amendment reuses the analyst without pri
 test('Full requirements never accept a delegated, incomplete or stale implementation decision', async (t) => {
     const f = await fullFixture(t);
     intakeRequest(f, '梳理需求范围');
-    const task = await selectRoute(f, await forward(f), 'discussion');
+    const task = await selectRoute(f, await forward(f, { managed: true }), 'discussion');
     const { clarify } = analystTools(f, task);
     f.services.userQuestions = { ask: () => ({ answers: [{ id: 'implementation', selected: [], custom: '确认开始实施' }] }) };
     await clarify(confirmScope);
@@ -6103,7 +6249,7 @@ async function prepareAnalysis(f, task) {
 test('Full assessment delivers a read-only analyst report without implementation', async (t) => {
     const f = await fullFixture(t);
     intakeRequest(f, '帮我分析一下这个项目');
-    const task = await prepareAnalysis(f, await selectRoute(f, await forward(f), 'assessment'));
+    const task = await prepareAnalysis(f, await selectRoute(f, await forward(f, { managed: true }), 'assessment'));
     await assert.rejects(f.plan(task, 'src'), /Read-only/);
     await f.work(task, { action: 'report', verdict: 'PASS', evidence: '项目结构与清单一致', coverage: ['已核对目录结构'] });
     f.stop(task);
@@ -6183,7 +6329,7 @@ test('Full analyst dependencies follow revisions and retry without re-running an
 test('Full separates explicit parallel analysis from direct work and report-only requests', async (t) => {
     const f = await fullFixture(t);
     intakeRequest(f, 'Implement dashboard');
-    const analyst = await prepareAnalysis(f, await selectRoute(f, await forward(f), 'parallel'));
+    const analyst = await prepareAnalysis(f, await selectRoute(f, await forward(f, { managed: true }), 'parallel'));
     const direct = await f.start('多模块换色', { analysis: 'direct' });
     assert.equal(direct.role, 'worker');
     const report = await f.start('多模块调研', { taskType: 'research', constraints: ['全程只读'] });
@@ -6202,7 +6348,7 @@ test('Full separates explicit parallel analysis from direct work and report-only
 test('Full requirements preserve user restrictions and reject invented scope or early prototype completion', async (t) => {
     const f = await fullFixture(t);
     intakeRequest(f, '/pstack 我想做一个APP');
-    const analyst = await selectRoute(f, await forward(f, { constraints: ['只做规划，不开始实现'], criteria: ['写计划'] }), 'product');
+    const analyst = await selectRoute(f, await forward(f, { managed: true, constraints: ['只做规划，不开始实现'], criteria: ['写计划'] }), 'product');
     const { clarify, reply } = analystTools(f, analyst);
     assert.deepEqual((await f.view()).goals[0].constraints, []);
     const deliver = () => clarify({ action: 'deliver', prompt: '仅交付规划' });
@@ -6236,7 +6382,7 @@ test('Full requirements collect explicit implementation consent and allow only b
     const { symlink } = await import('node:fs/promises');
     await symlink(join(f.cwd, '.env'), join(f.cwd, 'README.md'));
     intakeRequest(f, '梳理产品需求，禁止部署');
-    const analyst = await selectRoute(f, await forward(f), 'discussion', { constraints: ['禁止部署', '只要计划'] });
+    const analyst = await selectRoute(f, await forward(f, { managed: true }), 'discussion', { constraints: ['禁止部署', '只要计划'] });
     const { clarify, reply } = analystTools(f, analyst);
     assert.deepEqual((await f.view()).goals[0].constraints, ['禁止部署']);
     const context = await clarify({ action: 'context' });
@@ -6259,7 +6405,7 @@ test('Full requirements collect explicit implementation consent and allow only b
 test('Full requirements respect a user veto on project background', async (t) => {
     const f = await fullFixture(t);
     intakeRequest(f, '梳理产品需求，不允许读取项目文件');
-    const analyst = await selectRoute(f, await forward(f), 'discussion');
+    const analyst = await selectRoute(f, await forward(f, { managed: true }), 'discussion');
     const { clarify } = analystTools(f, analyst);
     await assert.rejects(clarify({ action: 'context' }), /disabled by request/);
     await assert.rejects(clarify({ action: 'context', document: 'README.md' }), /disabled by request/);
@@ -6404,7 +6550,7 @@ test('Full keeps the same session when correcting an explicit one sentence reque
     const next = await waitForFull(f, g => g.tasks[0].status === 'running' && g.tasks[0]);
     assert.equal(next.sessionId, task.sessionId);
     await naturalReply(f, next, '你好，我叫小张。');
-    assert.equal((await f.view()).goals[0].tasks[0].report.evidence, '你好，我叫小张。');
+    assert.equal((await f.view()).goals[0].tasks[0].result, '你好，我叫小张。');
 });
 test('Full engineering inventory requires read access and cannot substitute for test evidence', async (t) => {
     const f = await fullFixture(t);

@@ -1,12 +1,12 @@
 import { workerPolicy } from './workspace-policy.mjs'
 import type { Goal, Task, Tree } from './workspace-domain.mjs'
-import { SAFE_ID, unfinished } from './workspace-state.mjs'
+import { goalDelivered, SAFE_ID, unfinished } from './workspace-state.mjs'
 
 // Rejected delivery is terminal too. The worker can answer a follow-up
 // about its findings, but the failed task never supplies verified evidence.
 function followUpSource(tree: Tree, goal: Goal | undefined): goal is Goal {
   if (!goal?.notifyParent || goal.approvals.some(a => a.status === 'pending')) return false
-  if (goal.status === 'verified') return true
+  if (goalDelivered(goal.status)) return true
   return goal.status === 'failed' && tree.data.tasks.some(t => t.id === goal.primaryTaskId &&
     t.goalId === goal.id && t.role === 'worker' && t.status === 'failed' && !!t.reportError && !t.stopReason)
 }
@@ -62,7 +62,7 @@ interface Continuation {
 // from a parallel workflow as the owner of the entire conversation.
 function followUp(tree: Tree, task: Task, goal?: Goal): Continuation | undefined {
   if (!goal?.followUpOf || goal.primaryTaskId !== task.id || goal.revision !== 1 ||
-      task.routing !== 'pending' || task.role !== 'worker') return
+      (task.routing !== 'pending' && task.routing !== 'native') || task.role !== 'worker') return
   const prior = tree.data.goals?.find(g => g.id === goal.followUpOf)
   if (!prior?.sessionId || prior.parallel || prior.analysis || !followUpSource(tree, prior)) return
   const sessionId = prior.sessionId
@@ -71,7 +71,7 @@ function followUp(tree: Tree, task: Task, goal?: Goal): Continuation | undefined
   if (primary?.role !== 'worker' || primary.sessionId !== sessionId) return
   const previous = tree.data.tasks.findLast(t => t.sessionId === sessionId)
   if (!previous || previous.goalId !== prior.id) return
-  if (prior.status === 'verified') {
+  if (goalDelivered(prior.status)) {
     if (primary.status !== 'completed' || previous.status !== 'completed') return
   } else if (previous !== primary) return
   return { kind: 'follow-up', sessionId, previous }

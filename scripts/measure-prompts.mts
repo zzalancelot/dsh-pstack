@@ -120,8 +120,11 @@ async function measure(config: object, profile: string) {
     task = await tasks.get(agent, task.id)
   }
   hooks.get('session/event')(worker, { type: 'turn/start', data: { turn: 1 } })
+  // This catalog records only declarations added by the plugin. Native
+  // DSH tools are supplied by the host and measured separately.
   samples.workerIntakeTools = catalog(child)
-  assert.deepEqual(visible(child).map(({ definition }) => definition.name), ['pstack_route'])
+  assert.deepEqual(visible(child).map(({ definition }) => definition.name), [])
+  assert.deepEqual(JSON.parse(samples.workerKickoff!), { request: 'Update src/main.js and test it.' })
   if (calls.join(',') !== 'create,prompt') throw new Error('Unexpected worker calls: ' + calls)
   if (task.status !== 'running' || !samples.workerKickoff) throw new Error(task.error || 'Worker did not start')
 }

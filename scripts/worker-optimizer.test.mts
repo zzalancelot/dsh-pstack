@@ -137,6 +137,17 @@ test('installed DSH tool capture is empty on first step and respects prior denia
     assert.equal(tools.getAll({}).length, 2)
     await opt.preStep({ agent }, async () => ({ kind: 'enter', messages: [] }))
     assert.deepEqual(tools.getAll(agent).map((t: Fixture) => t.name), ['read'])
+    // A subsequent ordinary Lite assignment uses the same DSH scoped host.
+    // Its first capture keeps the original write denial and drops protocol tools.
+    for (const name of ['bash', 'pstack_route', 'pstack_work', 'pstack_check'])
+      tools.register({ name, description: name, parameters: { type: 'object', properties: {} },
+        output: { schema: { type: 'object' }, render: () => [] }, execute: async () => ({}) })
+    const task = { id: 't', role: 'worker', status: 'running' }
+    opt.prepare(agent, undefined, false, () => ({ task }), { taskId: task.id, mode: 'lite', nativeLite: true })
+    opt.pool.event(agent.session, { type: 'turn/start' })
+    assert.deepEqual(tools.getAll(agent).map((t: Fixture) => t.name).sort(), ['bash', 'read'])
+    assert.equal(tools.getAll({}).length, 6)
+    opt.pool.event(agent.session, { type: 'turn/end' })
   })
 
 test('installed DSH loop admits a tool-free worker request and continues automatically', { skip: !process.env.DSH_HOST_MODULE_ROOT }, async t => {
@@ -388,6 +399,33 @@ test('strong classification only receives anonymous features and cannot grant ac
   const fresh = f.make()
   assert.equal(required((inventory(await fresh.pool.scan())).rows.find((r) => r.kind === 'tool')).category, 'git')
   assert.deepEqual(await fresh.pool.scan({ candidates: true }), [])
+})
+
+test('ordinary Lite receives a compact first prompt without a role, handshake or report instruction', async t => {
+  const f = await fixture(t), opt = f.make()
+  const session = { id: 'ordinary', snapshotEvents: () => [] }
+  let identity: Fixture | undefined
+  const prompt = { getContextOrder: () => 1, context(value: Fixture) { identity = value; return () => {} } }
+  const definitions = ['read','edit','bash','apply_patch','pstack_work','pstack_check']
+  let denied: string[] = []
+  const available = () => definitions.filter(n => !denied.includes(n)).map(name => ({ name }))
+  f.services.tools = { getAll: available }
+  const scoped = { restrict({ deny }: Fixture) { denied = deny; return () => { denied = [] } } }
+  const agent = { session, ctx: { get: (name: string) => name === 'systemPrompt' ? prompt : scoped } }
+  const task = { id: 't', role: 'worker', status: 'starting' }
+  const job = { taskId: task.id, mode: 'lite', nativeLite: true }
+  opt.prepare(agent, undefined, false, () => ({ task }), job)
+  opt.pool.event(session, { type: 'turn/start' })
+  assert.deepEqual(available().map(t => t.name), ['read','edit','bash'])
+  assert.equal(identity?.text(), '')
+  const sections = ['host:security','tool:read','tool:edit','tool:bash','tool:apply_patch','subagent:identity']
+    .map(name => ({ name, text: name }))
+  const assembly = await f.hooks['system-prompt/assemble']({}, { session, toolStep: { declarations: available() } },
+    async () => ({ sections }))
+  assert.deepEqual(assembly.sections.map((s: Fixture) => s.name), ['host:security','tool:read','tool:edit','tool:bash'])
+  assert.match(assembly.sections[1].text, /read for files/)
+  const next = async () => ({ kind: 'enter', messages: [{ source: { kind: 'user' } }] })
+  assert.deepEqual(await opt.preStep({ agent }, next), await next())
 })
 
 test('hosts without injection expose only the capability entry before execution', async t => {

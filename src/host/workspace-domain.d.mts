@@ -4,7 +4,7 @@ import type { WorkerMode } from '../shared/contracts.mjs'
 import type { ResourceAssignment } from './workspace-resources.mjs'
 
 export type TaskStatus = 'queued' | 'starting' | 'running' | 'waiting' | 'parked' | 'cancelling' | 'cancelled' | 'completed' | 'failed'
-export type GoalStatus = 'dispatched' | 'approval' | 'developing' | 'acceptance' | 'repair' | 'verified' | 'failed' | 'cancelled' | 'blocked' | 'paused'
+export type GoalStatus = 'dispatched' | 'approval' | 'developing' | 'acceptance' | 'repair' | 'answered' | 'verified' | 'failed' | 'cancelled' | 'blocked' | 'paused'
 export type Role = 'analyst' | 'worker' | 'acceptance' | 'repair'
 export type TaskType = 'development' | 'research' | 'diagnosis' | 'test' | 'review'
 export type Level = 'L1' | 'L2' | 'L3'
@@ -125,7 +125,7 @@ export interface Task extends ResourceAssignment {
   resumedBeforeWrite?: boolean
   interruptedWork?: boolean
   exploring?: boolean
-  routing?: 'pending' | 'selected' | 'answered'
+  routing?: 'native' | 'pending' | 'selected' | 'answered'
   assessment?: boolean
   requirements?: import('./requirements.mjs').Requirements
   handoff?: import('./analysis-handoff.mjs').AssignmentPlan[]

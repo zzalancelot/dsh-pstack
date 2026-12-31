@@ -29,8 +29,8 @@ const groups: [string, RegExp][] = [
   ['office', /office|sheet|slides|document|notion/i],
   ['automation', /schedule|workflow|job_|automation/i],
 ]
-// Shell and patch are only exposed by native presets. Mapping for accounting
-// must not add them to the Full worker's grantable groups.
+// Mapping for accounting does not make shell or patch requestable via the
+// managed worker protocol.
 export function toolGroup(name: string): ToolGroup | undefined {
   if (name === 'bash') return 'shell'
   if (name === 'apply_patch') return 'filesystem.write'
@@ -133,12 +133,34 @@ export function createCapabilityPool(ctx: CapabilityContext, dir: string, signal
   let preview: { name: string; chars: number }[] | undefined
   function bind(agent: Agent, job: Job, current: State['current']) {
     const prior = sessions.get(agent.session)
-    if (prior && prior.id === job.taskId && prior.agent === agent && prior.job.clarifying === job.clarifying && prior.job.routing === job.routing) return
+    if (prior && prior.id === job.taskId && prior.agent === agent && prior.job.clarifying === job.clarifying &&
+        prior.job.routing === job.routing && prior.job.mode === job.mode && prior.job.native === job.native &&
+        prior.job.nativeLite === job.nativeLite) {
+      prior.current = current
+      return
+    }
     release(agent.session)
     sessions.set(agent.session, { id: job.taskId, agent, current, job, needs: new Map(),
       visible: new Set(), running: new Map(), expired: new Set() })
   }
+  // Keep native Lite's core tools available without a capability negotiation.
+  // Use the live policy at capture and again at dispatch, including when a
+  // setting changed since the model's last step.
+  function allowsNativeLite(name: string, task: NonNullable<TaskView['task']>, readOnly?: boolean) {
+    if (task.role !== 'worker' || task.paused || task.park || task.approvalId || task.replan) return false
+    if (observations.has(name)) {
+      const rule = mode('remote.read')
+      return rule === 'automatic' || (rule === 'on-demand' && !!task.requiredCapabilities?.includes('remoteInventory'))
+    }
+    const read = mode('filesystem.read') !== 'disabled'
+    if (readers.has(name)) return read
+    if (readOnly || task.parentReadOnly || mode('filesystem.write') === 'disabled') return false
+    if (name === 'bash') return read && (!task.permissionMode || task.permissionMode === 'inherit')
+    return writers.has(name)
+  }
   function admits(state: State, name: string, view?: TaskView) {
+    if (state.job.nativeLite) return state.job.mode === 'lite' && !view?.closing && view?.task?.id === state.id &&
+      allowsNativeLite(name, view.task, view.readOnly)
     if (state.job.routing) return name === 'pstack_route' || (!!view?.task?.exploring &&
       view.task.id === state.id && !view.task.paused && !view.task.park && name !== 'todo_write' &&
       readers.has(name) && mode('filesystem.read') !== 'disabled' && state.needs.has('filesystem.read'))
@@ -176,7 +198,7 @@ export function createCapabilityPool(ctx: CapabilityContext, dir: string, signal
   }
   function request(agent: Agent, value: unknown) {
     const state = sessions.get(agent.session)
-    if (!state || state.agent !== agent || typeof value !== 'string' || !value.trim() || value.length > 160) return { status: 'unavailable' }
+    if (!state || state.agent !== agent || state.job.nativeLite || typeof value !== 'string' || !value.trim() || value.length > 160) return { status: 'unavailable' }
     if (state.job.native && value === 'shell' && mode('filesystem.read') !== 'disabled' && available(agent).some(t => t.name === 'bash')) {
       touch(state, 'shell')
       return { status: 'granted', category: 'shell', tools: ['bash'] }
@@ -280,7 +302,7 @@ export function createCapabilityPool(ctx: CapabilityContext, dir: string, signal
     const state = sessions.get(session)
     if (!state) return
     release(session)
-    if (fallback) state.fallback = true
+    if (fallback && !state.job.nativeLite) state.fallback = true
     const { agent } = state
     const view = state.current()
     // The live task becomes visible after prompt admission. Bind file needs
@@ -289,7 +311,8 @@ export function createCapabilityPool(ctx: CapabilityContext, dir: string, signal
     const fileWork = task?.taskType === 'development' || task?.taskType === 'research'
     const routed = task?.role === 'worker' && (task.intakeStart != null || state.job.directWorker)
     const review = task?.role === 'acceptance' && task.acceptanceLevel === 'L2'
-    if (!state.workflowLoaded && !state.job.native && !state.job.routing && !state.job.clarifying &&
+    const managed = !state.job.nativeLite && !state.job.native && !state.job.routing && !state.job.clarifying
+    if (managed && !state.workflowLoaded &&
         task?.id === state.id && fileWork && (routed || review)) {
       state.workflowLoaded = true
       if (mode('filesystem.read') !== 'disabled') touch(state, 'filesystem.read')
@@ -297,7 +320,7 @@ export function createCapabilityPool(ctx: CapabilityContext, dir: string, signal
     // Preparation may have idled the write tools before the first edit.
     // Re-select once on recovery. admits still checks the live grant, tool
     // policy and task status on every capture, including later idle expiry.
-    if (!state.recoveryLoaded && !state.job.native && !state.job.routing && !state.job.clarifying &&
+    if (managed && !state.recoveryLoaded &&
         task?.id === state.id && task.resumedBeforeWrite && task.role === 'worker' &&
         task.taskType === 'development' && task.granted && task.writeScopes?.length &&
         !task.paused && !task.park && !view?.readOnly && !view?.closing) {
@@ -519,5 +542,5 @@ export function createCapabilityPool(ctx: CapabilityContext, dir: string, signal
     return state?.agent === agent && available(agent).some(t =>
       ['glob','list_directory','ls'].includes(t.name) && admits(state, t.name, state.current()))
   }
-  return { canReplay, canRead, noteUse, takeExpired, mask, verify, scan, scheduleScan, bind, request, capture, release, event, start, entered, known, observe, firstInstruction, continueInstruction }
+  return { allowsNativeLite, canReplay, canRead, noteUse, takeExpired, mask, verify, scan, scheduleScan, bind, request, capture, release, event, start, entered, known, observe, firstInstruction, continueInstruction }
 }

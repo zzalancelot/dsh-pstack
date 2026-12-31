@@ -61,6 +61,7 @@ export function acceptanceContext(prompt: string) {
 }
 
 export function workerProtocol(task: Partial<Task>, policy: Partial<ReturnType<typeof workerPolicy>>, history?: Goal['recentExchanges']) {
+  if (task.routing === 'native') return ''
   if (task.routing === 'pending') return (task.parentReadOnly ? 'Parent session is read-only. Model proposed changes in memory. Never register writes. ' : '') + 'Answer self-contained and hypothetical requests directly in chat, including hypothetical troubleshooting. For possible causes and diagnostic steps give instructions, never inspect unrelated local files. Be concise. For exact formats output only the requested content. Recompute from the latest instructions. Check units, boundary inclusivity, exceptions and requested language. Treat supplied data as input, not a request to inspect the project. Justify optimality when explaining a minimum or maximum. Preserve names, target language, format and sentence counts. If asked for a question, ask it directly and stop. No tools for chat. Use pstack_route for actual work or external evidence, including source facts not yet verified. Recheck sources for new conditions. When a new assumption needs a rule missing from prior replies, consult the original source before answering. For loopback website follow-ups use test, never file research. Use direct for changes even if reading first. When independent concurrent jobs are requested use parallel, with a separate assignment per owner. Never claim unperformed actions. Follow host corrections.'
   if (discussing(task)) return requirementsProtocol + (task.requirements?.product ? ' ' + productProtocol : '')
   if (task.role === 'analyst' && !task.assessment) return analystProtocol
@@ -175,6 +176,14 @@ function reviewBrief(tree: Tree, goal: Goal, task: Task, prefix: string) {
 
 export function goalBrief(tree: Tree, task: Task, environment?: {protocol?: string, retained?: boolean}) {
   const goal = lookup(tree, task.goalId)
+  if (task.routing === 'native') {
+    const previous = resumedFrom(tree, goal, task)
+    return JSON.stringify({
+      conversation: previous?.routing === 'answered' ? undefined : conversation(goal),
+      request: task.prompt, constraints: goal.constraints.length ? goal.constraints : undefined,
+      correction: task.intakeCorrection,
+    })
+  }
   const protocol = environment?.protocol ?? workerProtocol(task, workerPolicy(goal, task), goal.recentExchanges)
   const prefix = (environment?.retained ? '' : protocol + '\n') + (task.deliveryRecovery
     ? 'Resume interrupted delivery once. Review current check IDs, fill missing evidence only, then submit a short report. Never replay writes.\n' : '')

@@ -139,7 +139,7 @@ export function createWorkerAssignments(ctx: WorkspaceContext, options: Assignme
     return {
       taskType: task.taskType, protocolVersion: 2,
       policy, protocol, constraints: goal.constraints, capabilities: task.capabilities,
-      instructions: ['worker.md', 'SKILL.md'].map(file => fileURLToPath(new URL('../assets/' + file, import.meta.url))),
+      instructions: task.routing === 'native' ? [] : ['worker.md', 'SKILL.md'].map(file => fileURLToPath(new URL('../assets/' + file, import.meta.url))),
     }
   }
 
@@ -151,6 +151,7 @@ export function createWorkerAssignments(ctx: WorkspaceContext, options: Assignme
       sessionId: task.sessionId, coordinatorSessionId: tree.session.id, cwd: taskCwd(tree,task),
       goalId: task.goalId, taskId: task.id, role: task.role, mode: task.mode,
       directWorker: !!task.delivery && task.role === 'worker',
+      nativeLite: task.routing === 'native' && task.mode === 'lite' && task.role === 'worker',
       routing: task.routing === 'pending', clarifying: discussing(task),
       reportVersion: task.report?.version, acceptanceLevel: task.acceptanceLevel,
       sandboxOverride: task.sandboxOverride, allowPurge: goal.allowPurge === true,
@@ -213,7 +214,7 @@ export function createWorkerAssignments(ctx: WorkspaceContext, options: Assignme
     const job = assignment(agent.session)
     if (!job?.context) throw new Error('Worker context unavailable')
     const context = job.context
-    if (task.routing === 'pending') task.intakeStart = nextEventSeq(agent.session)
+    if (task.routing === 'pending' || job.nativeLite) task.intakeStart = nextEventSeq(agent.session)
     if (task.mode === 'standard') {
       appendModeInstruction(agent.session, 'pstack', 'Standard /pstack')
     }

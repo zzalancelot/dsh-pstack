@@ -26,6 +26,7 @@ export interface Execution {
 interface Result { isError?: boolean; error?: { message?: string; info?: {code?: string} } }
 export interface GateArgs { scope?: string; kind?: 'read-only' | 'code' }
 export interface Job {
+  nativeLite?: boolean
   goalId?: string | undefined
   taskId: string
   mode?: import("../shared/contracts.mjs").WorkerMode | undefined

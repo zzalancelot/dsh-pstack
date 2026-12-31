@@ -4,6 +4,7 @@ import { parallelEvidence } from './parallel-work.mjs'
 import type { Goal, SessionEvent, Task, Tree } from './workspace-domain.mjs'
 import { discussing } from './requirements.mjs'
 import { workerPolicy } from './workspace-policy.mjs'
+import { goalDelivered } from './workspace-state.mjs'
 import { summary } from './workspace-batches.mjs'
 import { partialOutput } from './workspace-evidence.mjs'
 
@@ -51,8 +52,8 @@ export function createNotice(value: unknown) {
 // actually saw. Never forward the notification payload, tool results or reasoning.
 export function recentExchanges(tree: Tree, events: SessionEvent[], prior: Goal) {
   const goals = new Map((tree.data.goals ?? []).filter(g => g === prior || g.id === prior.followUpOf)
-    .filter(g => g.notifyParent && g.status === 'verified' &&
-      g.notified?.startsWith(notificationPrefix(tree.session.id, g) + 'verified/'))
+    .filter(g => g.notifyParent && goalDelivered(g.status) &&
+      g.notified?.startsWith(notificationPrefix(tree.session.id, g) + g.status + '/'))
     .map(g => [g.notified, g]))
   if (!goals.size) return
   const replies = new Map<Goal, string>()
@@ -96,7 +97,7 @@ function terminalEvidence(goal: Goal, group: Task[], status: string) {
     let limit = Math.min(text.length, proof || advisory ? budget : 1200)
     for (;;) {
       const row = { id: t.id, status: t.status, verdict: t.verdict, evidence: text.slice(0, limit),
-        ...(text.length > limit ? { truncated: true, nextOffset: t.report?.evidence === text && !rejected ? limit : 0 } : {}) }
+        ...(text.length > limit ? { truncated: true, nextOffset: !rejected && (t.report?.evidence === text || t.result === text) ? limit : 0 } : {}) }
       const payload = JSON.stringify({ ...header, results: [...results, row], omitted: group.length - results.length - 1 })
       if (payload.length <= budget) {
         if (proof && status === 'verified' && t.status === 'completed' && t.report?.verdict === 'PASS' && !rejected && limit === text.length) {

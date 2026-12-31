@@ -495,7 +495,9 @@ export function createTaskLifecycle({ released, stageLimits, controller, workspa
         const nextAction=recoveryDecision({
           stopped:last==='aborted'||abortRequested(tree)||!!task.pauseRequested||!!task.paused||!!task.checkpoint,
           exhausted:!!stopReason(usage,task,effectiveLimits(stageLimits,pinned)),
-          unresolved:writing(task)||unresolvedEffects(history,task),
+          // Native Lite checks the current call/result pairs in naturalDelivery.
+          // A completed but unsuccessful command must not trigger a replay.
+          unresolved:writing(task)||(!(task.routing === 'native' && last === 'completed') && unresolvedEffects(history,task)),
           approval:!!task.approvalId,waiting:!!task.park,defect:task.report?.verdict==='ISSUES',
           truncated:truncated||last==='completed',
           authorized:!!child && !!task.goalId && !task.resourceLease && !task.resourcePools?.length && !task.finalAttempt &&
@@ -505,7 +507,7 @@ export function createTaskLifecycle({ released, stageLimits, controller, workspa
         const canContinue=nextAction==='continue-once'
         if(task.goalId && !task.report && !task.park && !task.checkpoint && nextAction==='verify-effects' && (truncated||last==='error'||last==='completed'))
           throw Error('[PSTACK_VERIFY_EFFECTS] Verify the current state and write receipts before any further operation. Do not replay.')
-        if (task.routing === 'pending' && task.goalId && child) {
+        if ((task.routing === 'native' || task.routing === 'pending') && task.goalId && child) {
           const goal = lookup(tree, task.goalId)
           const result = naturalDelivery(child, goal, task)
           if ('correction' in result) {
@@ -519,7 +521,9 @@ export function createTaskLifecycle({ released, stageLimits, controller, workspa
             task.updatedAt = Date.now()
             return
           }
-          task.report = { version: 1, verdict: 'PASS', evidence: result.answer, at: Date.now() }
+          task.result = result.answer
+          task.verdict = 'ANSWERED'
+          delete task.granted
           task.routing = 'answered'
           task.phase = 'reported'
           delete task.intakeCorrection
@@ -624,7 +628,9 @@ export function createTaskLifecycle({ released, stageLimits, controller, workspa
         }
         const issue = resourceIssue(task)
         if (issue) throw new Error(issue)
-        if (task.goalId && (task.mode === 'lite' || (task.report && task.report.verdict !== 'PASS'))) {
+        if (task.goalId && task.routing === 'answered') {
+          if (!task.result?.trim() || task.verdict !== 'ANSWERED') throw new Error('Missing worker reply')
+        } else if (task.goalId && (task.mode === 'lite' || (task.report && task.report.verdict !== 'PASS'))) {
           const report = task.report
           if (!report && task.routing === 'pending') throw new Error('Missing worker decision via pstack_route')
           if (!report || report.verdict === 'BLOCKED') {
@@ -634,8 +640,7 @@ export function createTaskLifecycle({ released, stageLimits, controller, workspa
           const end = taskEvents(child, task).findLast(e => e.type === 'turn/end')
           if (end?.data?.reason?.kind !== 'completed') throw new Error('Worker did not complete normally')
           task.result = report.evidence
-          task.verdict = task.routing === 'answered' ? 'ANSWERED' :
-            report.verdict === 'PASS' ? 'INDIVIDUALLY_VERIFIED' : report.verdict
+          task.verdict = report.verdict === 'PASS' ? 'INDIVIDUALLY_VERIFIED' : report.verdict
         } else {
           if (task.requiredMode === 'standard' && (task.mode !== 'standard' || task.report?.verdict !== 'PASS'))
             throw new Error('Standard requires an approved assignment and PASS report')

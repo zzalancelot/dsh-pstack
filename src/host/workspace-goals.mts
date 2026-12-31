@@ -48,7 +48,7 @@ import { missingCitations } from './workspace-evidence.mjs'
 import { inventory } from './worker-results.mjs'
 import { randomUUID } from 'node:crypto'
 import { projectFingerprint,projectFingerprintSync } from './project-checks.mjs'
-import { LIVE, unfinished } from './workspace-state.mjs'
+import { goalDelivered, LIVE, unfinished } from './workspace-state.mjs'
 import { hasScopeBarrier, scopedConflict } from './workspace-scheduler.mjs'
 import { find } from './workspace-batches.mjs'
 import { resourcePools } from './workspace-resources.mjs'
@@ -115,7 +115,14 @@ async function lightweightProof(tree: Tree, goal: Goal, task: GoalTask) {
     counts: JSON.parse(fresh.output), criteria: report.coverage.length, at: Date.now() }
 }
 
-export function intake(tree: Tree, spec: Intake | undefined, request: string | undefined, taskId: string | undefined, callId: string, available: Capabilities) {
+// A normal single assignment needs no workflow selection. Explicit review
+// requirements and protected deliveries keep their existing evidence contract.
+export function initialRoute(goal: Goal, task: Task, managed = false) {
+  return managed || acceptanceFloor(goal, [task]) || /\bL1\b/i.test([goal.original, task.prompt, ...(goal.changes ?? [])].join('\n'))
+    ? 'pending' : 'native'
+}
+
+export function intake(tree: Tree, spec: Intake | undefined, request: string | undefined, taskId: string | undefined, callId: string, available: Capabilities, managed = false) {
   const data = { ...tree.data, tasks: [...tree.data.tasks], goals: [...(tree.data.goals ?? [])] }
   const args = spec ?? { title: required(request).slice(0, 80), prompt: required(request), taskType: 'development' }
   const goal: Goal = { id: 'G-' + (data.nextGoalId ?? 1), revision: 1, taskType: taskType(args), title: required(args.title),
@@ -125,14 +132,13 @@ export function intake(tree: Tree, spec: Intake | undefined, request: string | u
   if (!goal.criteria.length) throw new Error('Acceptance criteria required')
   data.nextGoalId = (data.nextGoalId ?? 1) + 1
   data.goals.push(goal)
-  // A fresh request has no workflow until its own worker chooses one.
   const tasks = spec ? configure(data, goal, spec, available) : [newTask(data, goal, args, 'worker', available)]
   const first = tasks[0]
   if (!first) throw new Error('Missing worker task')
   if (!spec) {
-    first.routing = 'pending'
     first.prompt = goal.original
     goal.objective = goal.original
+    first.routing = initialRoute(goal, first, managed)
   }
   goal.primaryTaskId = first.id
   record(goal, 'dispatched', tasks.map(t => t.id))
@@ -466,6 +472,11 @@ function reserveAcceptance(tree: Tree, task: GoalTask, cwdPeers: Task[]) {
 export async function grant(tree: Tree, task: Task, cwdPeers: Task[] = [], addition?:string) {
   const deps = unmetDependencies(tree, task)
   task.blockers = blockedBy(tree, task, cwdPeers,addition)
+  if (task.routing === 'native') {
+    // No plan or validation baseline. A conflicting operation never starts.
+    task.granted = !task.blockers.length
+    return task.granted
+  }
   if (tree.budget && task.writeScopes.length && !task.granted && !addition) {
     const writers = [...tree.data.tasks,...cwdPeers].filter(t => t !== task && t.granted && unfinished(t) && t.writeScopes.length)
     if (writers.length >= tree.budget.limits.writers) {
@@ -712,7 +723,7 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
         continue
       }
     }
-    if (['verified', 'cancelled'].includes(goal.status)) continue
+    if (goalDelivered(goal.status) || goal.status === 'cancelled') continue
     const group = current(tree, goal)
     if (goal.repairBlock && group.at(-1)?.id !== goal.repairBlock.review) delete goal.repairBlock
     for (const approval of goal.approvals) {
@@ -847,9 +858,13 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
         continue
       }
     }
-    if (last.routing === 'answered' && last.status === 'completed' && last.report?.verdict === 'PASS') {
+    // Older L0 sessions persisted their answer in a PASS report. Neither
+    // representation supplies verification evidence for another task.
+    if (!goal.parallel && group.length === 1 && last.role === 'worker' && last.mode === 'lite' &&
+        last.routing === 'answered' && last.status === 'completed' &&
+        (last.report?.verdict === 'PASS' || (!last.report && last.verdict === 'ANSWERED' && last.result?.trim()))) {
       goal.acceptanceLevel = 'L0'
-      stage(goal, 'verified')
+      stage(goal, 'answered')
       continue
     }
     if (last.role === 'analyst' && !last.assessment && last.status === 'completed') {

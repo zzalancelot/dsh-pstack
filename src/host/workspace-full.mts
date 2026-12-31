@@ -27,7 +27,7 @@ import { receipt, recentExchanges, summaryPrefix, terminalMessage, notificationP
 import { parseHandoff } from './analysis-handoff.mjs'
 import { coordinatorPhases } from './coordinator-intake.mjs'
 import { discussing, interview, needsConfirmation, reopenRequirements } from './requirements.mjs'
-import { RUNNING, SAFE_ID, unfinished, unpausedWork, occupied } from './workspace-state.mjs'
+import { goalDelivered, RUNNING, SAFE_ID, unfinished, unpausedWork, occupied } from './workspace-state.mjs'
 import type { Actor, Agent, Approval, Goal, GoalTask, Part, Session, SessionEvent, Task, Tree } from './workspace-domain.mjs'
 import type { Control, FullOptions, TaskExecution, WorkerInput } from './workspace-services.mjs'
 import { errorMessage, isRecord } from '../shared/contracts.mjs'
@@ -47,7 +47,7 @@ import { projectFingerprint } from './project-checks.mjs'
 import { find, summary } from './workspace-batches.mjs'
 import { workerPolicy, allowsInventory, capabilityPlan, current, goalStatus, lookup, reportOnly, taskType } from './workspace-policy.mjs'
 import {
-  addTestJobs, advanceGoals, changedInput, validateDependencies, decide, dependency, goalSessionId, intake, parallelIntake, newTask,
+  addTestJobs, advanceGoals, changedInput, validateDependencies, decide, dependency, goalSessionId, initialRoute, intake, parallelIntake, newTask,
   record, registerPlan, requestDecision, requireStandard, routeWorker, stage,
 } from './workspace-goals.mjs'
 import { hasScopeBarrier } from './workspace-scheduler.mjs'
@@ -154,7 +154,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
   }
   function notice(agent: Agent, messages: {source?: {kind?: string}, content?: Part[]}[]) {
     const info = assignment(agent.session)
-    if (info?.context?.protocol) return
+    if (info?.nativeLite || info?.context?.protocol) return
     if (info?.goalId) return info.mode === 'lite' ? 'Lite. No delegation. Register before edits.' :
       info.role === 'acceptance' ? 'Read-only Standard acceptance. No edits. Test via pstack_check. Submit pstack_work report, verify, close out.' : undefined
     const user = messages.findLast(m => m.source?.kind === 'user')
@@ -190,7 +190,8 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
     if (trees.get(agent.session.id)?.data.tasks.some(t => t.goalId && unfinished(t))) wake(agent.session.id)
     return guidance
   }
-  async function dispatch(agent: Agent, args: Parameters<typeof intake>[1], callId: string, followUpOf?: string, parallel?: { tasks: unknown, business?:unknown }) {
+  const managedPermissions = () => settings.workerPermissions === 'ask' || settings.workerPermissions === 'strict'
+  async function dispatch(agent: Agent, args: Parameters<typeof intake>[1], callId: string, followUpOf?: string, parallel?: { tasks: unknown, business?:unknown }, managed = false) {
     return locked(agent.session.id, async () => {
       const tree = await guard(agent)
       if (parallel && !['live', 'parallel'].includes(phaseOf(agent.session) ?? '')) throw new Error('Parallel dispatch unavailable')
@@ -208,7 +209,8 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
       const command = original?.trimStart().match(/^\/\S+/)?.[0]
       const request = command && isCommand(command) ? original?.trimStart().slice(command.length).trimStart() : original
       if (!args && (!request?.trim() || request.startsWith(summaryPrefix))) throw new Error('Missing user request')
-      const { data, goal, tasks } = parallel ? parallelIntake(tree, parallel.tasks, request, taskId, callId, available, followUpOf) : intake(tree, args, request, taskId, callId, available)
+      const { data, goal, tasks } = parallel ? parallelIntake(tree, parallel.tasks, request, taskId, callId, available, followUpOf)
+        : intake(tree, args, request, taskId, callId, available, managed || managedPermissions())
       if(goal.teamId)goal.deliveryPolicy={version:settings.teamDeliveryMode==='owner'?2:1,tiered:!!settings.teamRiskReview,mode:settings.teamDeliveryMode??'legacy',atdd:!!settings.teamATDD,standard:settings.persistentTeam==='standard'}
       if(goal.deliveryPolicy?.version===2&&tasks.some(t=>t.afterCheckpoint&&tasks.find(o=>o.id===t.afterCheckpoint)?.delivery!=='hold'))
         throw Error('Owner delivery needs complete outcomes. Use dependencies for completed inputs, not temporary checkpoint barriers.')
@@ -302,6 +304,16 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
     const task = trees.get(job.coordinatorSessionId)?.data.tasks.find(t => t.id === job.taskId && t.sessionId === root.id)
     if (!task || !RUNNING.has(task.status) || task.park || task.checkpoint || task.paused) return 'Inactive or parked task'
     if (task.memberId && !currentMember(trees.get(job.coordinatorSessionId)!.data, task)) return 'Stale member'
+    const policy = job.context?.policy
+    if (policy?.noEscalation && exec.arguments?.sandbox_permissions !== undefined) return 'Sandbox escalation prohibited'
+    if (job.nativeLite || task.routing === 'native') {
+      if (!job.nativeLite || task.routing !== 'native' || task.mode !== 'lite' || task.role !== 'worker' ||
+          !policy || session.id !== root.id || task.approvalId || task.replan || task.pauseRequested)
+        return 'Inactive Lite assignment'
+      if (!pool.allowsNativeLite(name, task, policy.readOnly)) return 'Tool unavailable for this assignment'
+      if (writers.has(name) && !safePath(job.cwd, exec.arguments?.path ?? exec.arguments?.file_path)) return 'Unsafe write path'
+      return
+    }
     if (job.routing || task.routing) {
       if (task.routing === 'pending' && session.id === root.id && (name === 'pstack_route' ||
           (task.exploring && readers.has(name) && pool.canReplay(exec.agent, name)))) return
@@ -310,8 +322,6 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
     if (discussing(task)) return name === 'pstack_clarify' && session.id === root.id ? undefined : 'Requirements only. Use pstack_clarify.'
     if (task.finalAttempt && (name !== 'pstack_work' || exec.arguments?.action !== 'report'))
       return 'Final report only'
-    const policy = job.context?.policy
-    if (policy?.noEscalation && exec.arguments?.sandbox_permissions !== undefined) return 'Sandbox escalation prohibited'
     if (policy?.noDelegation && (delegate.has(name) || name === 'spawn_agent')) return 'Delegation prohibited by assignment'
     if (policy?.readOnly && (writers.has(name) || name === 'pstack_implement')) return 'Read-only assignment'
     if (readers.has(name) || isCheck(exec)) return
@@ -442,6 +452,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
   async function worker(args: WorkerInput, exec: TaskExecution) {
     const job = assignment(exec.agent?.session)
     if (!job?.goalId) throw new Error('Task tools require an active worker assignment')
+    if (job.nativeLite) throw new Error('Workflow tools unavailable for this assignment')
     if (job.routing) throw new Error('Worker intake only. Use pstack_route')
     if (job.role === 'analyst') {
       if (job.clarifying) throw new Error('Requirements only. Use pstack_clarify')
@@ -824,7 +835,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
     const status = goalStatus(tree, goal)
     const group = current(tree, goal)
     const checkpoint = stageKey(group, settings.taskConcurrency || Infinity)
-    if (!goal.notifyParent || (!checkpoint && (!['failed','verified'].includes(status) || group.some(unfinished)))) return
+    if (!goal.notifyParent || (!checkpoint && ((!goalDelivered(status) && status !== 'failed') || group.some(unfinished)))) return
     const sessionId = tree.session.id
     const revision = goal.revision
     const baseKey = notificationPrefix(sessionId, goal) + (checkpoint ?? status + '/' + group.map(t => t.id).join(','))
@@ -1109,7 +1120,8 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
               if (t.stopOnExit) replacement.stopOnExit = t.stopOnExit
               if ((!direct || fresh || goal.business) && t.outputFile) replacement.outputFile = t.outputFile
             }
-            if (t.routing && t.routing !== 'selected') replacement.routing = 'pending'
+            if (t.routing && t.routing !== 'selected')
+              replacement.routing = initialRoute(goal, replacement, t.routing === 'pending' || managedPermissions())
             if (t.role === 'analyst' && t.requirements) {
               replacement.requirements = reopenRequirements(goal, t.requirements, t.requirements.stage === 'plan')
               if (t.sessionId) replacement.continueFrom = t.id
@@ -1219,7 +1231,8 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
           }
           if (t.requiredMode === 'standard') requireStandard(goal, next)
           if (t.parentReadOnly) next.parentReadOnly = true
-          if (t.routing && t.routing !== 'selected') next.routing = 'pending'
+          if (t.routing && t.routing !== 'selected')
+            next.routing = initialRoute(goal, next, t.routing === 'pending' || managedPermissions())
           if (t.role === 'acceptance') {
             next.readFiles = t.readFiles
             next.reportsOnly = t.reportsOnly
@@ -1403,8 +1416,9 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
     return { pending: goals.flatMap(approvals).filter(a => a.status === 'pending').length,
       canStop: targets.size > 0,
       paused: states.filter(s => s === 'paused').length,
-      active: states.filter((s, i) => targets.has(goals[i]?.id ?? '') && !['verified','cancelled','approval','failed'].includes(s)).length,
+      active: states.filter((s, i) => targets.has(goals[i]?.id ?? '') && !goalDelivered(s) && !['cancelled','approval','failed'].includes(s)).length,
       failed: states.filter(state => state === 'failed').length,
+      answered: states.filter(state => state === 'answered').length,
       verified: states.filter(state => state === 'verified').length, blocked: states.filter(state => state === 'approval').length }
   }
   function promptContext(session: Session) {

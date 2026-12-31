@@ -15,7 +15,7 @@ interface SchedulerOptions {
   advance?(tree: Tree): Promise<void>
   withCwdLock?: Lock
 }
-type Scope = Pick<Task, 'goalId' | 'writeScopes' | 'readFiles'>
+type Scope = Pick<Task, 'goalId' | 'writeScopes' | 'readFiles' | 'routing'>
 import { LIVE, TERMINAL, unfinished } from './workspace-state.mjs'
 
 // Unscoped writers take the whole directory. Use path boundaries, so a and ab can run together.
@@ -29,6 +29,9 @@ export function overlaps(a: string[] = [], b: string[] = []) {
 // scopes are the empty list (which `overlaps` treats as everything) rather than
 // "no scopes", keeping the check symmetric in either argument order.
 export function scopedConflict(a: Scope, b: Scope) {
+  // A native shell has no declared file set. Its first write or command
+  // reserves the whole workspace. Chat and discovery need no grant.
+  if (a.routing === 'native' || b.routing === 'native') return true
   const writes = (task: Scope) => !task.goalId || !!task.writeScopes?.length
   const scopes = (task: Scope) => task.goalId ? (task.writeScopes ?? []) : (task.writeScopes?.length ? task.writeScopes : [])
   return !!(

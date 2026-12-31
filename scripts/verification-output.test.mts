@@ -220,7 +220,7 @@ const mode=await readFile(join(process.cwd(),'mode'),'utf8');if(mode==='exit')pr
   assert.ok(tools.get('pstack_task_create', agent))
   assert.deepEqual(names(worker), common, 'worker has its own /pstack but cannot schedule sessions')
   const intake = await tools.execute({ agent, signal: new AbortController().signal,
-    calls: [{ type: 'tool-call', id: 'new-goal', name: 'pstack_task_create', arguments: '{}' }] })
+    calls: [{ type: 'tool-call', id: 'new-goal', name: 'pstack_task_create', arguments: '{"managed":true}' }] })
   assert.equal(intake.results[0].result.isError, false)
   assert.equal(intake.concluded, true)
   const dispatched = intake.results[0].result.value

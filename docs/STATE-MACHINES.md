@@ -5,7 +5,7 @@
 | 对象 | 事件、条件与终止 | 落盘与恢复 |
 | --- | --- | --- |
 | 会话 | Lite 不启用工作流。确认进入后 Standard 启用工作流，父会话再开多会话为 Full。子会话只可 Lite 或 Standard。退出、任务结束与常驻规则由 mode-state 和 exit-mode 处理。 | 宿主已提交的指令和精确会话 ID 决定模式。恢复展示不能取得新授权。旧 audit 仅重建合法任务边界，忽略外来降级和评审结论。 |
-| 需求 | dispatch 建立 dispatched。advanceGoals 按当前修订、待审批、依赖、工作任务和验收结果进入 approval、developing、acceptance 或 repair。paused 可恢复，blocked 或 failed 需处理阻塞或重试，verified 和 cancelled 不再自动推进。 | 保存需求与任务后返回回执。按当前修订和重试链取有效任务，取消前置任务会阻止依赖者启动。旧修订不得推进当前结果。 |
+| 需求 | dispatch 建立 dispatched。advanceGoals 按当前修订、待审批、依赖、工作任务和验收结果进入 approval、developing、acceptance 或 repair。paused 可恢复，blocked 或 failed 需处理阻塞或重试，answered、verified 和 cancelled 不再自动推进。answered 只表示已回复，不能代替验证凭据。 | 保存需求与任务后返回回执。按当前修订和重试链取有效任务，取消前置任务会阻止依赖者启动。旧修订不得推进当前结果。 |
 | 任务 | queued → starting → running。waiting 或 parked 保留等待原因，审批或资源满足后继续。暂停单独记录 paused。停止中的任务可能处于 cancelling，确认停止后进入 cancelled 或可恢复的停放状态。其他终态为 completed、failed。 | workspace-lifecycle 对照控制器状态、任务归属、事件区间和结束凭证。启动晚到仍要处理取消。重试保留原尝试，异常旧状态拒绝加载。 |
 | Agent | 协作项从 pending 到 running，再进入 completed、error 或 cancelled。证据不足为 unknown。工作会话启动、模型响应及工具事件按所属会话关联。 | 原始消息由 DSH 管理。恢复协作展示时验证记录，子任务和模型参与情况分别记账。结束一轮不等于全部任务完成。 |
 | 审批 | pending 仅允许匹配当前需求、修订、任务和 authority 的答复。结果为 answered 或 rejected，失效为 expired 或 cancelled。升级固定由用户决定。 | 申请和回复随工作区记录保存。DSH 原生卡片可恢复，重复或迟到回复无效。普通问题可按用户委托交给父会话。 |

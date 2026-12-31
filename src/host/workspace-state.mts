@@ -9,6 +9,8 @@ export function isTaskStatus(value: unknown): value is TaskStatus {
   return typeof value === 'string' && taskStatuses.has(value)
 }
 export const unfinished = (task: Pick<Task, 'status' | 'paused'>) => !TERMINAL.has(task.status)
+// Both can supply conversation history. Only verified goals can supply proof.
+export const goalDelivered = (status: string) => status === 'answered' || status === 'verified'
 // Paused tasks retain their plan, but have no work for StopAll to interrupt.
 export const unpausedWork = (task: Pick<Task, 'status' | 'paused'>) => unfinished(task) && !task.paused
 export const occupied = (state: SessionState | undefined) => state?.running === true || (state?.queue?.length ?? 0) > 0 || (state?.pendingInput?.length ?? 0) > 0

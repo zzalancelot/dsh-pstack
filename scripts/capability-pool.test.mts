@@ -189,7 +189,62 @@ test('idle policy survives reload, validates before saving and respects automati
   assert.equal(step(11), false)
 })
 
-test('native Bash expires independently of file reads and never admits Bash into Full', async t => {
+test('ordinary Lite starts with native tools and cannot retain or acquire a managed protocol', async t => {
+  const { pool, task, agent, names, event, definitions } = await setup(t)
+  definitions.push(...['edit','apply_patch','pstack_route','pstack_resource','pstack_worker','pstack_verify',
+    'remote_list_hosts'].map(name => ({ name })))
+  const job = { taskId: task.id, mode: 'lite', nativeLite: true }
+  const view = { task, readOnly: false }
+  pool.bind(agent, job, () => view)
+  event('turn/start')
+  const core = ['bash','read','write','edit']
+  assert.deepEqual(names(), core)
+  assert.throws(() => pool.verify(agent, [{ name: 'pstack_check' }], false), /pstack_check/)
+  assert.equal(pool.request(agent, 'browser').status, 'unavailable')
+  pool.entered(agent.session)
+  for (let step = 1; step <= 12; step++) {
+    event('step/end', { turn: 1, step })
+    assert.deepEqual(names(), core)
+    pool.entered(agent.session)
+  }
+  task.requiredCapabilities = ['remoteInventory']
+  pool.capture(agent.session)
+  assert.deepEqual(names(), [...core, 'remote_list_hosts'])
+  view.readOnly = true
+  pool.capture(agent.session)
+  assert.deepEqual(names(), ['read','remote_list_hosts'])
+  pool.entered(agent.session)
+  await pool.scan({ category: 'remote.read', mode: 'disabled' })
+  view.readOnly = false
+  task.parentReadOnly = true
+  pool.capture(agent.session)
+  assert.deepEqual(names(), ['read'])
+  task.parentReadOnly = false
+  pool.bind(agent, { taskId: task.id, mode: 'lite' }, () => view)
+  pool.capture(agent.session)
+  assert.deepEqual(names(), ['pstack_work','pstack_check','pstack_resource'])
+  pool.bind(agent, job, () => view)
+  pool.capture(agent.session)
+  assert.deepEqual(names(), core)
+})
+
+test('ordinary Lite checks live read and write policy again before bash', async t => {
+  const { pool, task, agent, names } = await setup(t)
+  pool.bind(agent, { taskId: task.id, mode: 'lite', nativeLite: true }, () => ({ task }))
+  for (const group of ['filesystem.read','filesystem.write']) {
+    pool.capture(agent.session)
+    assert.ok(names().includes('bash'))
+    pool.entered(agent.session)
+    await pool.scan({ category: group, mode: 'disabled' })
+    assert.equal(pool.allowsNativeLite('bash', task), false)
+    pool.capture(agent.session)
+    assert.deepEqual(names(), group === 'filesystem.read' ? ['write'] : ['read'])
+    pool.entered(agent.session)
+    await pool.scan({ category: group, mode: 'on-demand' })
+  }
+})
+
+test('native delegate Bash expires independently of file reads and stays outside the managed protocol', async t => {
   const { pool, agent, task, names, event } = await setup(t)
   assert.equal(pool.request(agent, 'shell').status, 'unavailable')
   task.id = 'native'

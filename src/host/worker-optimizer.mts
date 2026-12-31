@@ -17,6 +17,7 @@ interface View {
 interface Worker {
   agent: Agent
   native: boolean | undefined
+  nativeLite: boolean | undefined
   routing: boolean | undefined
   clarifying: boolean | undefined
   omit: Set<string>
@@ -256,7 +257,7 @@ function filterPrompt(result: Assembly, worker: Worker|undefined, first: boolean
     if (name==='tool:bridge-browser') return [!!browser,'resource-lease']
     if (name==='tool:write'||name==='tool:edit') {
       const create = name==='tool:write' && task?.role==='worker' && !task.writeScopes?.length && !task.park && !task.paused
-      return [!!(declared && !readOnly && (worker.native || writable || create)),'write-surface']
+      return [!!(declared && !readOnly && (worker.native || worker.nativeLite || writable || create)),'write-surface']
     }
     if (declared) return [true,'declared-tool']
     if (tool && (worker.known(tool)||fileHints.has(name))) return [false,'inactive-tool']
@@ -365,7 +366,9 @@ export function createWorkerOptimizer(ctx: WorkspaceContext, signal: AbortSignal
     const session = agent.session
     const omit = new Set(selected ? validate({ omit: selected.omit }) : [])
     explanations.delete(session)
-    workers.set(session, { agent, routing: job?.routing, clarifying: job?.clarifying, native: job?.native, omit, allowPurge, current, known: name => !!pool.known(session, name) })
+    if (job?.nativeLite) release(session)
+    workers.set(session, { agent, routing: job?.routing, clarifying: job?.clarifying, native: job?.native,
+      nativeLite: job?.nativeLite, omit, allowPurge, current, known: name => !!pool.known(session, name) })
     if (job) pool.bind(agent, job, current)
     // DSH refreshes required contexts after pre-step. Use its scoped provider
     // so the host's root-agent routing instructions never reappear on refresh.
@@ -374,13 +377,14 @@ export function createWorkerOptimizer(ctx: WorkspaceContext, signal: AbortSignal
       const order = prompt.getContextOrder('SUBAGENT_DELEGATION')
       if (Number.isFinite(order)) identities.set(session, prompt.context({
         name: 'subagent:identity', order, required: true, interpolate: false,
-        text: () => workers.get(session)?.routing ? 'Independent worker. Answer directly or request a workflow.' :
+        text: () => workers.get(session)?.nativeLite ? '' :
+          workers.get(session)?.routing ? 'Independent worker. Answer directly or request a workflow.' :
           workers.get(session)?.clarifying ? 'Requirements analyst. Use pstack_clarify only.' : workers.get(session)?.native ? 'pstack delegate. Return evidence in the final reply.' : 'pstack worker. Report via pstack_work.',
       }))
     }
     // A direct assignment already has a workflow. Its first tool view
     // is scoped by capture() at turn/start, just like a routed worker.
-    if (job?.directWorker || job?.routing || job?.clarifying || pending.has(session) || session.snapshotEvents().some(e => e.type === 'turn/start')) return
+    if (job?.nativeLite || job?.directWorker || job?.routing || job?.clarifying || pending.has(session) || session.snapshotEvents().some(e => e.type === 'turn/start')) return
     const scoped = agent.ctx !== ctx ? agent.ctx?.get?.('tools') : undefined
     if (!scoped?.restrict) throw new Error('宿主不支持子会话首步工具隔离')
     if (typeof agent.inject !== 'function' && job) {

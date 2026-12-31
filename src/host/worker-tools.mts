@@ -33,7 +33,7 @@ export function registerWorkerTools({ tools, assignment, worker, clarify, select
     },
   }, agent => {
     const job = isAgent(agent) && assignment(agent.session)
-    if (!job || !job.goalId) return false
+    if (!job || !job.goalId || job.nativeLite) return false
     if (job.routing) return name === 'pstack_route'
     return name !== 'pstack_route' && (name === 'pstack_clarify') === !!job.clarifying
   })

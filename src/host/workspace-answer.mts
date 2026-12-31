@@ -7,7 +7,8 @@ import { acceptanceFloor } from './workspace-policy.mjs'
 // a reasoning block, a prior attempt or a compaction replacement as output.
 function finalReply(session: Session, task: Task) {
   const start = task.intakeStart
-  if (start == null) throw new Error('Missing worker decision via pstack_route or fresh reply')
+  const native = task.routing === 'native'
+  if (start == null) throw new Error('Missing start of worker reply')
   const events = taskEvents(session, task).filter((e, i) => (e.seq ?? i + (task.eventStart ?? 0)) >= start &&
     e.surfaceOp?.op !== 'replace' && session.isOwnSeq?.(e.seq) !== false)
   const last = events.findLastIndex(e => e.type === 'turn/start')
@@ -17,20 +18,24 @@ function finalReply(session: Session, task: Task) {
   if (last >= 0 && end > last && events[end]?.data.reason?.kind === 'max-tokens' &&
       !task.exploring && !events.some(e => e.type === 'tool/call' || e.type === 'tool/result')) return undefined
   if (last < 0 || end <= last || events[end]?.data.reason?.kind !== 'completed')
-    throw new Error('Missing worker decision via pstack_route or normally completed turn')
+    throw new Error(native ? 'Missing normally completed worker turn' : 'Missing worker decision via pstack_route or normally completed turn')
   const pending = new Set<string>()
+  let usedTools = false
   let text = ''
   for (const [i, { type, data }] of events.entries()) {
     const msg = data.message
     if (type === 'tool/call') {
-      if (!data.callId || (data.name !== 'pstack_route' && !task.exploring))
+      if (!data.callId || pending.has(data.callId)) throw new Error('Missing or duplicate tool call ID')
+      if (!native && data.name !== 'pstack_route' && !task.exploring)
         throw new Error('External tool use requires an evidence workflow')
       pending.add(data.callId)
+      usedTools = true
       text = ''
     }
     if (type === 'tool/result') {
-      const id = msg?.toolCallId ?? msg?.source?.callId
-      if (!id || !pending.delete(id) || (!task.exploring && !msg?.isError && !msg?.content.some(p => p.isError)))
+      const id = msg?.toolCallId ?? msg?.source?.callId ?? data.callId
+      if (!id || !pending.delete(id)) throw new Error('Unmatched tool result')
+      if (!native && !task.exploring && !msg?.isError && !msg?.content.some(p => p.isError))
         throw new Error('Tool activity requires an evidence workflow')
       text = ''
     }
@@ -40,7 +45,7 @@ function finalReply(session: Session, task: Task) {
     }
   }
   if (pending.size) throw new Error('Unresolved tool calls cannot be delivered')
-  return text
+  return { text, usedTools }
 }
 
 // These are evidence requirements, not a choice of implementation strategy.
@@ -92,14 +97,22 @@ export function asksOneQuestion(request: string) {
 }
 
 export function naturalDelivery(session: Session, goal: Goal, task: Task): { answer: string } | { correction: string } {
-  const answer = finalReply(session, task)
-  if (answer === undefined)
-    return { correction: 'Output was truncated. Give a short complete answer from scratch. Avoid long derivations. Route external work as usual.' }
-  if (needsEvidence(goal, task, answer))
+  const reply = finalReply(session, task)
+  if (!reply)
+    return { correction: 'Output was truncated. Give a short complete answer from scratch. Avoid long derivations.' }
+  const answer = reply.text
+  const native = task.routing === 'native'
+  // Tool results may include failed commands. Deliver the agent's explanation
+  // without turning those results into a verdict or retrying side effects.
+  if (native && reply.usedTools) {
+    if (!answer.trim()) throw new Error('Missing final reply after tool use')
+    return { answer }
+  }
+  if (!native && needsEvidence(goal, task, answer))
     return { correction: 'Evidence required. Use pstack_route to enter the appropriate workflow. A chat reply cannot verify actions.' }
   if (/^(?:已?完成|已处理|搞定|done|completed)[。.!！]?$/i.test(answer.trim()) && !task.prompt.includes(answer.trim()))
-    return { correction: 'A completion claim alone is not a delivery. Provide the requested answer or use pstack_route for external work.' }
-  if (!answer.trim()) return { correction: 'No visible answer. Reply directly or use pstack_route for work needing tools.' }
+    return { correction: 'Evidence required. Provide the requested answer, perform the work or explain what prevented it.' }
+  if (!answer.trim()) return { correction: 'No visible answer. Provide the requested reply.' }
   if (asksOneQuestion(task.prompt) && (answer.match(/[？?]+/g)?.length !== 1 ||
       /(?:多久|几天|多长时间|谁|哪里|什么时间)[，,、]\s*.{0,10}(?:如何|怎样|何时|谁来|由谁|是否)/.test(answer)))
     return { correction: 'Ask exactly one focused question in chat, with one question mark. No additional questions or proposed solution.' }

@@ -618,7 +618,9 @@ export function registerSessionRuntime(ctx: RuntimeContext, settings: Settings, 
       if (!exec.agent || !(fileWriter(exec.name) || shellWriter(exec.name))) return next()
       const owner = ownerOf(exec.agent.session), state = owner && states.get(owner.id)
       const service = workspaceTasks
-      const dispatch = owner && fileWriter(exec.name) && service?.withWriteLease
+      const job = owner && service?.assignment(owner)
+      const nativeShell = shellWriter(exec.name) && job?.nativeLite
+      const dispatch = owner && (fileWriter(exec.name) || nativeShell) && service?.withWriteLease
         ? () => service.withWriteLease(owner, cwdOf(exec.agent), exec.arguments, create=>create?createNative(exec,next):next(), owner===exec.agent.session?exec.name:undefined)
         : next
       if (!state || !active({ session: owner }) || (owner !== exec.agent.session && !state.childRuns[exec.agent.session.id])) return dispatch()

@@ -1,5 +1,16 @@
 # 架构与边界
 
+## Full 的工作会话
+
+默认权限策略下，Full 通过 `pstack_task_create({})` 把单独任务交给普通 Worker。它不激活 `/pstack`，不加载方法论、角色协议或报告模板。
+
+- `worker-assignment` 继承宿主预设和权限上限。`worker-optimizer` 保留项目规则、用户原文、必要的对话历史及沙箱限制，精简重复提示。
+- `capability-pool` 和 `workspace-full` 共用工具权限判断。首轮直接提供获准的读取、搜索、写入、编辑和 `bash`。这些基础工具无需申请，直接执行的 Worker 不持有 `pstack_*` 工具。只读任务隐藏写入和 Bash，禁用文件读或写时也不开放 Bash。
+- `workspace-tasks` 在首次写文件或执行 Bash 时检查同一工作目录的冲突。由于原生命令没有声明写入范围，授权覆盖整个工作区，持续到本次任务结束或暂停。有冲突时拒绝本次操作。纯对话和查询可以并行。
+- `workspace-answer` 只接收当前任务正常结束时的公开回复，检查工具调用和结果是否配对。非零退出码允许如实交付。父会话收到 `ANSWERED`，Goal 状态为 `answered`，任务中心显示 L0。不会生成 `PASS`、放行需要验证的依赖或自动追加模型验收。
+
+显式要求结构化工作流时可传 `managed: true`。指定验收等级、风险要求触发验收下限、使用 `ask` 或 `strict` 权限策略以及并行协作时，Full 保留受管流程和证据规则。受管任务沿用原有的 Standard 升级审批。Standard 的方法论和验证流程保持原样。
+
 ## 加载路径
 
 DSH 按 `cordis.patch.yml` 和 `dsh-plugin.json` 加载插件。根入口 `index.js` 只转出 `Config`、`name`、`inject`、`apply`。宿主名为 `skill-pstack`，npm 和浏览器模块名为 `ds-harness-pstack`。保留 `./native-delegate`、`./research-policy`、`./client`、`./icon`、`./locale/*.json`、`./cordis.patch.yml`、`./package.json`。
@@ -66,7 +77,7 @@ DSH 按 `cordis.patch.yml` 和 `dsh-plugin.json` 加载插件。根入口 `index
 
 上表假设每次追问时原会话都可用。代码按以下顺序处理。
 
-1. **接单时**，`workspace-full` 从父会话取得原文。缺少关联编号时，`refersToLast` 识别对上一轮回答的明确引用，跳过换话题的请求。`worker-continuity.selectFollowUp` 只在本父会话的任务树里查找关联目标。`coordinator-messages` 用通知编号匹配已验证的公开答复，保留至多两轮相关问答供回退使用。
+1. **接单时**，`workspace-full` 从父会话取得原文。缺少关联编号时，`refersToLast` 识别对上一轮回答的明确引用，跳过换话题的请求。`worker-continuity.selectFollowUp` 只在本父会话的任务树里查找关联目标。`coordinator-messages` 用通知编号匹配已回答或已验证的公开答复，保留至多两轮相关问答供回退使用。
 2. **分配时**，`workspace-lifecycle` 调用 `worker-continuity.planContinuation`。它区分跨 Goal 的追问和同一 Goal 的阶段续用。实际占用检查在锁外执行，提交前回到父会话锁内复核归属和释放状态。[状态与恢复](STATE-MACHINES.md#工作会话交接)列出了两种路径的失败处理。
 3. **执行时**，`worker-assignment` 核对工作目录，按本轮任务设置权限、可用工具和协议。`workspace-brief` 与历史隔离逻辑都依据 `resumedFrom` 判断交接是否发生。直接续聊时使用原会话历史，避免向模型重复发送旧问答。执行或验收结束后再追问，若已匹配到相关公开问答，宿主通过 DSH 的历史压缩接口将已完成的工具交互移出模型上下文，并在接单时附上最近两轮相关公开问答。原始事件按序号保留，仍可核对先前任务的用量和交付。
 4. **L2 验收时**，`workspace-brief` 提供交付范围、待核对的简短结论和可复跑的内置套件名称。执行者报告不作为验收证据。验收者只读核查并提交报告。未配置外部评审时，支持结束回合的宿主在报告持久化并释放协调锁后直接运行只读收尾，回执绑定验收任务和报告版本。收尾失败、需独立评审或宿主不支持时保留显式工具路径。报告重开时恢复验收工具。
