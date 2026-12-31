@@ -5,7 +5,7 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isRecord, isSessionId, isWorkerMode } from '../shared/contracts.mjs'
-import { appendModeInstruction } from './mode-command.mjs'
+import { appendModeInstruction, moduleEntry, workerEntry } from './mode-command.mjs'
 import { projectFingerprint } from './project-checks.mjs'
 import { discussing } from './requirements.mjs'
 import { resumedFrom } from './worker-continuity.mjs'
@@ -216,7 +216,7 @@ export function createWorkerAssignments(ctx: WorkspaceContext, options: Assignme
     const context = job.context
     if (task.routing === 'pending' || job.nativeLite) task.intakeStart = nextEventSeq(agent.session)
     if (task.mode === 'standard') {
-      appendModeInstruction(agent.session, 'pstack', 'Standard /pstack')
+      appendModeInstruction(agent.session, 'pstack', workerEntry)
     }
     if (readOnly || prior?.sandboxOverride != null || task.mode === 'standard') await ctx.get('sessions')?.flush?.(agent.session)
     // Do not assume a previously queued prompt was accepted into model history.
@@ -248,7 +248,7 @@ export function createWorkerAssignments(ctx: WorkspaceContext, options: Assignme
     checkProvider(agent)
     if (cwdOf(agent.session) !== tree.cwd) throw new Error('Worker directory differs from the coordinator workspace')
     restrictWorker(agent)
-    appendModeInstruction(agent.session, 'pstack', `Enter /pstack for shared module ${task.id}. Use independent multi-agent collaboration. Only the coordinator can schedule sessions.`)
+    appendModeInstruction(agent.session, 'pstack', `${moduleEntry}${task.id}. Use independent multi-agent collaboration. Only the coordinator can schedule sessions.`)
     await ctx.get('sessions')?.flush?.(agent.session)
     if (stopped()) return
     if (!runtime.isActive(agent.session)) throw new Error('Child pstack mode activation failed')

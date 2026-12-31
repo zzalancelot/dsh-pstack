@@ -1,8 +1,14 @@
 # 架构与边界
 
+## 会话状态
+
+Lite 表示用户在同一会话中先提交过 `/pstack`（或入口别名），随后又提交了 `/pstack-off`。这时工作流已关闭，由当前 DSH Agent 继续处理。再次进入时，按已有多会话设置恢复 Standard 或 Full。只输入退出命令、仅当前任务结束时自动退出、Full 注入的工作指令都不会产生 Lite。
+
+`mode-state` 依据本会话已提交的命令更新状态。恢复时读取原始事件，排除其他会话继承的记录和压缩后的替换消息。Lite 只用于用户直接操作的会话。它保留普通工具与上下文精简，关闭前台派单、方法论和收尾门槛。
+
 ## Full 的工作会话
 
-默认权限策略下，Full 通过 `pstack_task_create({})` 把单独任务交给普通 Worker。它不激活 `/pstack`，不加载方法论、角色协议或报告模板。
+默认权限策略下，Full 通过 `pstack_task_create({})` 把单独任务交给普通 Worker。它不激活 `/pstack`，不加载方法论、角色协议或报告模板。前台的 Lite 标识不参与派单。
 
 - `worker-assignment` 继承宿主预设和权限上限。`worker-optimizer` 保留项目规则、用户原文、必要的对话历史及沙箱限制，精简重复提示。
 - `capability-pool` 和 `workspace-full` 共用工具权限判断。首轮直接提供获准的读取、搜索、写入、编辑和 `bash`。这些基础工具无需申请，直接执行的 Worker 不持有 `pstack_*` 工具。只读任务隐藏写入和 Bash，禁用文件读或写时也不开放 Bash。

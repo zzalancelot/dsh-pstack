@@ -10,6 +10,7 @@ export interface Todo { content: string; status: 'completed' | 'pending' | 'in_p
 export interface Event {
   seq: number
   type: string
+  surfaceOp?: { op: string }
   data: Message & {
     callId?: string; name?: string; childId?: string
     provider?: string; model?: string

@@ -103,6 +103,7 @@ export interface WorkspaceRuntime {
   retain?(session: Session, key: string): void
   release?(session: Session, key: string): void
   canList?(session: Session): boolean
+  isLite?(session: Session): boolean
   isActive(session: Session): boolean
   execution?(id: string, options?: {forTaskSwitch: true}): {participants: {route?:string}[], coordinator?:string} | null
   restoreWorkers?(rootSession: string, cwd: string, tasks: Task[]): void

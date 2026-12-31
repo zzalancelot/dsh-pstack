@@ -1,6 +1,6 @@
 import type { SessionContext, Session, CommandAgent, CommandResult, Meter, Invocation } from './session-services.mjs'
 import { errorMessage } from '../shared/contracts.mjs'
-import { appendModeInstruction, latestMode, registerModeCommand, waitForIdle } from './mode-command.mjs'
+import { appendModeInstruction, automaticInstruction, latestMode, registerModeCommand, waitForIdle } from './mode-command.mjs'
 import { settleTodos } from './todo-lifecycle.mjs'
 
 export const BILLION_CONTEXT_RULE = 'Before answering the next request after this exit, if billion-context is enabled and exposes acp_status and compress, use those tools in this same agent to compress eligible consumed history first. Read acp_status for real ranges and follow the live compress schema; never invent message IDs or summaries of unread content. Preserve user constraints, permissions, corrections, verified facts, files and pending work, including this off-mode instruction. Confirm the result with acp_status. If there is no eligible range, skip compression; if the tools are unavailable or fail, report that briefly and continue normally with the retained history. Do not run native /compact or another summarizer alongside billion-context, spawn a compression child, or claim that writing a summary cleared context. This is a one-time exit request, not a requirement to compress before every follow-up.'
@@ -37,7 +37,7 @@ export function registerExitCommand(ctx: SessionContext, { exitCompactMinTokens 
       const billion = billionContextPresent(ctx, agent)
       const previousExit = agent.session.deriveMessages().findLast(message => message.source?.kind === 'skill-invocation' && message.source.name === 'pstack-off')
       const hasBillionRule = previousExit?.content?.some(block => block.type === 'text' && block.text.includes(BILLION_CONTEXT_RULE))
-      if (latestMode(agent.session, 'pstack', aliases) === 'pstack-off' && (!billion || hasBillionRule)) {
+      if (previousExit && !automaticInstruction(previousExit) && latestMode(agent.session, 'pstack', aliases) === 'pstack-off' && (!billion || hasBillionRule)) {
         if (typeof sessions?.flush !== 'function') throw new Error('宿主未提供会话保存服务')
         await sessions.flush(agent.session)
         return { kind: 'success', text: `pstack 已关闭；未重复生成摘要。${pending}` }

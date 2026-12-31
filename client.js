@@ -580,6 +580,7 @@ var pstack = (() => {
   }
   var HOST_MODE = {
     value: void 0,
+    lite: false,
     execution: null,
     taskMode: false,
     taskModeAvailable: void 0,
@@ -598,6 +599,7 @@ var pstack = (() => {
     const [hostAnswer, setHostAnswer] = React.useState({
       session: props.sessionId,
       mode: readHostMode(props),
+      lite: HOST_MODE.session === props.sessionId && HOST_MODE.lite,
       pollGeneration: 0,
       execution: HOST_MODE.session === props.sessionId ? HOST_MODE.execution : null,
       taskWorker: HOST_MODE.session === props.sessionId && HOST_MODE.taskWorker,
@@ -633,6 +635,7 @@ var pstack = (() => {
           const taskMode = revision === updates.revision ? data.taskMode === true : void 0;
           updates.pollAccepted = issued;
           HOST_MODE.value = data?.mode === "on" || data?.mode === "off" ? data.mode : "";
+          HOST_MODE.lite = HOST_MODE.value === "off" && data.sessionMode === "lite";
           HOST_MODE.at = Date.now();
           HOST_MODE.session = session;
           HOST_MODE.execution = execution;
@@ -645,6 +648,7 @@ var pstack = (() => {
           setHostAnswer((previous) => ({
             session: props.sessionId,
             mode: snapshot.value,
+            lite: snapshot.lite,
             execution,
             pollGeneration: issued,
             goalStatus,
@@ -669,6 +673,7 @@ var pstack = (() => {
     }, [props.sessionId, typed]);
     return {
       mode: hostMode,
+      lite: hostMode === "off" && hostAnswer.lite,
       execution: hostAnswer.session === props.sessionId ? hostAnswer.execution : null,
       hostPollGeneration: hostAnswer.session === props.sessionId ? hostAnswer.pollGeneration : 0,
       blockIssuedPolls: () => {
@@ -3455,6 +3460,7 @@ var pstack = (() => {
     const typed = readTyped(props);
     const {
       mode: hostMode,
+      lite,
       execution,
       goalStatus,
       taskMode,
@@ -3663,7 +3669,9 @@ var pstack = (() => {
         setAvatarPreview({ session: props.sessionId, left, top, size });
       }, 5e3);
     };
-    if (!active) return null;
+    if (!active) {
+      return lite && !typed ? /* @__PURE__ */ React.createElement("span", { "data-pstack-lite": "", title: "已退出 pStack，按普通 DSH 会话运行", style: S.muted }, "Lite") : null;
+    }
     const preview = working && avatarPreview?.session === props.sessionId ? /* @__PURE__ */ React.createElement(
       "div",
       {

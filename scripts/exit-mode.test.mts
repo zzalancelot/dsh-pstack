@@ -71,18 +71,27 @@ test('a committed skill load and native exit update only their own session', asy
   const entries: Fixture[] = await required(provider).list()
   await required(provider).get(entries.find((entry) => entry.name === 'pstack'))
   assert.equal((await query('session-skill-test')).known, false)
+  assert.equal((await query('session-skill-test')).sessionMode, 'normal')
+  f.messages.splice(1) // No prior mode command in this new conversation.
   const session = { ...f.agent.session, id: 'session-skill-test' }
   session.append = (type: string, data: Fixture) => {
     f.agent.session.append(type, data)
     listeners.get('session/event')(session, { type, data })
   }
-  session.append('user/message', { role: 'user', source: { kind: 'skill-invocation', name: 'pstack', form: 'instructions' } })
+  const enter = () => session.append('user/message', { role: 'user', source: { kind: 'skill-invocation', name: 'pstack', form: 'instructions' } })
+  const exit = (commandId: string) => commands.get('pstack-off').handler({ agent: { ...f.agent, session },
+    rawInput: '', commandId, signal: new AbortController().signal })
+  assert.equal((await exit('off-first')).kind, 'success')
+  assert.equal((await query(session.id)).sessionMode, 'normal')
+  enter()
   assert.equal((await query('session-skill-test')).mode, 'on')
+  assert.equal((await query(session.id)).sessionMode, 'standard')
   assert.equal((await query('session-unrelated')).known, false)
-  const result = await commands.get('pstack-off').handler({ agent: { ...f.agent, session },
-    rawInput: '', commandId: 'exit', signal: new AbortController().signal })
-  assert.equal(result.kind, 'success')
+  assert.equal((await exit('exit')).kind, 'success')
   assert.equal((await query('session-skill-test')).mode, 'off')
+  assert.equal((await query(session.id)).sessionMode, 'lite')
+  enter()
+  assert.equal((await query(session.id)).sessionMode, 'standard')
   assert.equal((await query('session-unrelated')).known, false)
 })
 

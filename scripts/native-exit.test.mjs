@@ -13,6 +13,7 @@ test('native command and tool registries persist the ACP rule without dispatchin
     const { ToolsService } = await host('dsh-tools');
     const { NativeToolRegistry } = await host('dsh-tool-registry-native');
     const { registerExitCommand, BILLION_CONTEXT_RULE } = await import('../lib/exit-mode.mjs');
+    const { createModeState, registerModeTracking } = await import('../lib/mode-state.mjs');
     const ctx = new Context(), data = new SessionDataService(ctx), sessions = new SessionStore(ctx);
     await Promise.resolve();
     ctx.provide('systemPrompt', { tools: () => () => { }, section: () => () => { }, getSectionOrder: () => 0, getContextOrder: () => 0, context: () => () => { } });
@@ -23,10 +24,15 @@ test('native command and tool registries persist the ACP rule without dispatchin
             parameters: { type: 'object', properties: {} }, output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
             execute: () => assert.fail('The exit command only saves a rule; the next model turn calls ACP') });
     const commands = new CommandRuntime(ctx);
+    const state = createModeState();
+    const mode = registerModeTracking(ctx, {}, state);
+    assert.ok('isActive' in mode);
     const session = sessions.prepare(new ArraySessionData({ header: buildSessionHeader('billion-exit'), events: [], inheritedEventCount: 0 }, data), { mode: 'create' });
     sessions.enter(session);
     sessions.announce(session);
+    assert.equal(state.query(session.id).sessionMode, 'normal');
     session.append('user/message', { id: 'entry', role: 'user', source: { kind: 'skill-invocation', name: 'pstack', form: 'instructions' }, content: [{ type: 'text', text: 'Preserve pending work' }] }, { surfaceOp: 'append' });
+    assert.equal(state.query(session.id).sessionMode, 'standard');
     const agent = { id: session.id, sessionId: session.id, ctx, session, whenIdle: async () => { },
         followup: () => assert.fail('No extra model turn') };
     let flushes = 0;
@@ -35,7 +41,12 @@ test('native command and tool registries persist the ACP rule without dispatchin
     for (let i = 0; i < 2; i++) {
         const outcome = await commands.execute(agent, '/pstack-off', [], new AbortController().signal);
         assert.equal(outcome.result.kind, 'success', JSON.stringify(outcome));
+        assert.equal(state.query(session.id, { taskMode: true }).sessionMode, 'lite');
+        assert.equal(mode.isActive(session), false);
     }
+    const restored = createModeState();
+    registerModeTracking(ctx, {}, restored);
+    assert.equal(restored.query(session.id).sessionMode, 'lite');
     const messages = session.deriveMessages();
     assert.equal(messages.length, 2);
     assert.ok(messages.at(-1).content[0].text.includes(BILLION_CONTEXT_RULE));

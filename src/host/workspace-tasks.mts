@@ -93,7 +93,8 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
   const syncArchives = registerSessionArchives(ctx, shutdown.signal)
   function coordinatorMode(session: Session): boolean | 'full' {
     if (visible({ session }, true, full.preview(session))) return 'full'
-    return !!runtime?.canList?.(session) || !!runtime?.isActive?.(session)
+    // Lite keeps the ordinary prompt filter without enabling workflow tools.
+    return !!runtime?.canList?.(session) || !!runtime?.isActive?.(session) || !!runtime?.isLite?.(session)
   }
   const optimizer = createWorkerOptimizer(ctx, shutdown.signal, undefined, coordinatorMode, runtime?.trace)
   // Ordinary pauses and terminal tasks release their grants. A checkpoint

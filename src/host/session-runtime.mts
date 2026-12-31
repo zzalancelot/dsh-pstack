@@ -777,6 +777,7 @@ export function registerSessionRuntime(ctx: RuntimeContext, settings: Settings, 
     })
   }
   return { enabled, units, trace, inspect, prepare, closeout, canList, standard, isActive: (session: Session) => active({ session }),
+    isLite: (session: Session) => !!entryAuthorization?.isLite?.(session) && !workspaceTasks?.assignment(session),
     retain: (session: Session, id: string) => entryAuthorization?.retain?.(session, id),
     release: (session: Session, id: string) => entryAuthorization?.release?.(session, id),
     assignment: (session: Session) => workspaceTasks?.assignment(session),

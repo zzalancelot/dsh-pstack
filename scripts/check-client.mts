@@ -262,7 +262,7 @@ function loadClient({ gate = 'gated', host = {}, notes = new Map(), withEffect =
         ? { ok: true, group: JSON.parse(JSON.stringify(host.collaboration ?? null)) }
         : String(url).includes('/audit') ? { ok: true, audit: JSON.parse(JSON.stringify(host.audit ?? null)) }
         : String(url).includes('/mode')
-        ? { ok: true, mode: host.mode ?? '', known: host.mode !== undefined, execution: host.execution ?? null, taskMode: host.taskMode === true,
+        ? { ok: true, mode: host.mode ?? '', sessionMode: host.sessionMode, known: host.mode !== undefined, execution: host.execution ?? null, taskMode: host.taskMode === true,
           taskModeAvailable: host.taskModeAvailable !== false,
           taskSwitchLocked: host.taskSwitchLocked === true, taskSwitchLockedReason: host.taskSwitchLockedReason ?? '', asked: 'fixture', onRecord: [] }
         : String(url).includes('/models')
@@ -703,6 +703,36 @@ if (mark !== undefined) {
       failures.push(`mark ${label}: ${(error instanceof Error ? error.message : String(error))}`)
     }
   }
+}
+
+// A recorded exit alone cannot distinguish a manual exit after entry from
+// a session that never entered, or a per-task automatic exit.
+{
+  const host: Fixture = { mode: 'off', sessionMode: 'lite', taskMode: true }
+  const notes = new Map([['dsh-pstack:confirmed:fixture', 'off']])
+  const instance = loadClient({ host, notes })
+  const mark = instance.seats['dsh-pstack-mode-mark']
+  const render = (sessionId = 'fixture', input = '') => instance.render(mark, { sessionId, input })
+  if (render() !== null) failures.push('remembered off was promoted to Lite before confirmation')
+  await instance.settle()
+  const lite = render()
+  if (lite?.type !== 'span' || lite.children.length !== 1 || lite.children[0] !== 'Lite' ||
+      lite.props?.onClick || lite.props?.role || lite.props?.tabIndex != null)
+    failures.push('confirmed Lite should render only a passive label')
+  if (render('fixture', '/pstack')?.props?.['data-pstack-mode-mark'] !== '')
+    failures.push('entry preview did not replace the Lite label')
+  if (render('fixture', '/pstack-off') !== null) failures.push('exit preview exposed the Lite label')
+  host.sessionMode = undefined
+  if (render('other') !== null) failures.push('Lite label leaked to a different session')
+  await instance.settle()
+  if (render('other') !== null) failures.push('plain off acquired the Lite label')
+  host.mode = 'on'
+  host.sessionMode = 'lite'
+  instance.poll()
+  await instance.settle()
+  if (render('other')?.props?.['data-pstack-mode-mark'] !== '')
+    failures.push('Lite overrode an active pStack session')
+  instance.unmount()
 }
 
 for (const gate of ['per-task', 'always']) {

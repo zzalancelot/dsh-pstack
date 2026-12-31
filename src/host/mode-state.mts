@@ -1,8 +1,8 @@
-import type { SessionContext, Session, Message } from './session-services.mjs'
+import type { SessionContext, Session, Message, Event } from './session-services.mjs'
 import type { Bindings } from './model-catalog.mjs'
-import { errorMessage } from '../shared/contracts.mjs'
+import { errorMessage, type SessionMode } from '../shared/contracts.mjs'
 import { createEntryAuthorization } from './entry-authorization.mjs'
-import { appendModeInstruction, modeIsActive } from './mode-command.mjs'
+import { appendModeInstruction, automaticInstruction, modeIsActive, taskExit } from './mode-command.mjs'
 
 function sessionKey(id: unknown) {
   return typeof id === 'string' && id.trim() !== ''
@@ -11,23 +11,30 @@ function sessionKey(id: unknown) {
 
 /** Only an exact session identity can answer which mode that conversation used. */
 export function createModeState() {
-  const entries = new Map<string, { mode: 'on' | 'off'; at: number }>()
+  const entries = new Map<string, { mode: 'on' | 'off'; at: number; entered: boolean; lite: boolean }>()
   return {
-    record(id: unknown, mode: 'on' | 'off') {
+    reset(id: unknown) {
+      entries.delete(sessionKey(id) ?? '')
+    },
+    isLite(id: unknown) {
+      return entries.get(sessionKey(id) ?? '')?.lite === true
+    },
+    record(id: unknown, mode: 'on' | 'off', explicit = true) {
       const key = sessionKey(id)
       if (key === undefined) return
-      entries.set(key, { mode, at: Date.now() })
-      if (entries.size > 64) {
-        for (const [entryKey, value] of entries) {
-          if (Date.now() - value.at > 12 * 60 * 60 * 1000) entries.delete(entryKey)
-        }
-      }
+      const entered = (mode === 'on' && explicit) || !!entries.get(key)?.entered
+      entries.set(key, { mode, at: Date.now(), entered, lite: mode === 'off' && entered && explicit })
     },
-    query(id: unknown) {
+    query(id: unknown, { taskMode = false, always = false, taskWorker = false } = {}) {
       const entry = entries.get(sessionKey(id) ?? '')
+      // Keep the activation switch independent of this display state. Lite
+      // cannot enable tools, and a saved Full preference cannot override exit.
+      const active = entry?.mode === 'on' || (!entry && always)
+      const sessionMode: SessionMode = active ? taskMode ? 'full' : 'standard' : entry?.lite && !taskWorker ? 'lite' : 'normal'
       return {
         ok: true,
         mode: entry?.mode ?? '',
+        sessionMode,
         at: entry?.at ?? 0,
         known: entry !== undefined,
         fallback: false,
@@ -70,33 +77,44 @@ export function registerModeTracking(ctx: SessionContext, settings: Bindings & {
     const holds = [...(retained.get(session)?.values() ?? [])]
     if (settings.collaboration !== 'per-task' || session.header?.origin === 'subagent' || !isActive(session) || holds.some(kind => !interrupted || kind !== 'child')) return
     closed.add(session)
-    state.record(session.id, 'off')
+    state.record(session.id, 'off', false)
     try {
-      appendModeInstruction(session, 'pstack-off', 'The per-task pstack workflow has ended. Handle subsequent requests normally in this agent unless the user explicitly enters /pstack again. Preserve pending work, facts and user constraints. This automatic task-scope exit does not compact history.')
+      appendModeInstruction(session, 'pstack-off', taskExit)
     } catch (error) { ctx.logger?.warn?.(`pstack task exit could not be saved: ${errorMessage(error)}`) }
   }
   const observe = (session: Session, message: Message, live = false) => {
     const source = message?.source
     if (source?.kind !== 'skill-invocation' || source.form !== 'instructions') return
     if (live && (source.name === 'pstack-off' || names.has(source.name))) pending.delete(session)
-    if (source.name === 'pstack-off') state.record(session.id, 'off')
+    const manual = session.header?.origin !== 'subagent' && !session.header?.parentSession && !automaticInstruction(message)
+    if (source.name === 'pstack-off') state.record(session.id, 'off', manual)
     else if (names.has(source.name)) {
       closed.delete(session)
-      state.record(session.id, 'on')
+      state.record(session.id, 'on', manual)
       if (live) return authorization.enter(session)
     }
     return undefined
   }
+  const owned = (session: Session, event: Event) =>
+    event.surfaceOp?.op !== 'replace' && (!session.isOwnSeq || session.isOwnSeq(event.seq))
   const restore = (session: Session) => {
-    for (const message of session.deriveMessages()) observe(session, message)
+    // Compaction can leave just the exit on the visible surface. Replay
+    // original commands from this session only, never inherited history.
+    state.reset(session.id)
+    const history = session.snapshotEvents?.() ?? []
+    const events = history.filter(event => owned(session, event))
+    if (history.length) {
+      for (const event of events) if (event.type === 'user/message') observe(session, event.data)
+    } else {
+      for (const message of session.deriveMessages()) observe(session, message)
+    }
     if (settings.collaboration !== 'per-task' || session.header?.origin === 'subagent' || !isActive(session)) return
-    const events = (session.snapshotEvents?.() ?? []).filter(event => !session.isOwnSeq || session.isOwnSeq(event.seq))
     const entry = events.findLastIndex(event => event.type === 'user/message' && event.data.source?.kind === 'skill-invocation' && names.has(event.data.source.name))
     const end = events.findLastIndex(event => event.type === 'turn/end')
     if (entry >= 0 && end > entry && end > events.findLastIndex(event => event.type === 'turn/start')) complete(session)
   }
   ctx.on('session/event', (session, event) => {
-    if (event.type === 'user/message') return observe(session, event.data, true)
+    if (event.type === 'user/message' && owned(session, event)) return observe(session, event.data, true)
     if (event.type === 'turn/end' && session.header?.origin !== 'subagent') {
       pending.delete(session)
       // Let synchronous panel observers release interrupted rounds first. A new
@@ -129,6 +147,9 @@ export function registerModeTracking(ctx: SessionContext, settings: Bindings & {
   })
   ctx.on('session/disposed', (session: Session) => {
     disposed.add(session)
+    // A long-lived session must keep its explicit entry until it closes.
+    // Loading it again reconstructs the state from its own event history.
+    state.reset(session.id)
     retained.delete(session)
     for (const [id, child] of childOwners) if (id === session.id || child.owner === session) {
       release(child.owner, child.runId); childOwners.delete(id)
@@ -136,5 +157,5 @@ export function registerModeTracking(ctx: SessionContext, settings: Bindings & {
   })
   // Linked-plugin reloads can occur after sessions have already been announced.
   for (const session of ctx.get('sessions')?.list?.() ?? []) restore(session)
-  return { ...authorization, isActive, canList, retain, release }
+  return { ...authorization, isActive, canList, retain, release, isLite: (session: Session) => !stopped && !disposed.has(session) && state.isLite(session.id) }
 }

@@ -330,7 +330,8 @@ export function registerConfigRoute(ctx: SettingsContext, settings: Settings, co
         taskSwitchLockedReason = '任务执行中，暂不能切换多会话任务模式'
       }
       const goalStatus = taskMode && tasks?.full?.status?.(id)
-      send(200, { ...modeState.query(id), ...(goalStatus ? { goalStatus } : {}), execution, taskMode, taskWorker, taskModeAvailable: available, taskSwitchLocked, taskSwitchLockedReason })
+      const mode = modeState.query(id, { taskMode, taskWorker, always: settings?.collaboration === 'always' && !taskWorker })
+      send(200, { ...mode, ...(goalStatus ? { goalStatus } : {}), execution, taskMode, taskWorker, taskModeAvailable: available, taskSwitchLocked, taskSwitchLockedReason })
       return
     }
 

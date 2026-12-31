@@ -1,5 +1,16 @@
-import type { SessionContext, Session, CommandAgent, CommandResult, Command, Invocation } from './session-services.mjs'
+import type { SessionContext, Session, Message, CommandAgent, CommandResult, Command, Invocation } from './session-services.mjs'
 import { randomUUID } from 'node:crypto'
+
+// These instructions are persisted as ordinary skill messages by DSH. Keep
+// the original text recognizable when restoring pre-existing sessions.
+export const taskExit = 'The per-task pstack workflow has ended. Handle subsequent requests normally in this agent unless the user explicitly enters /pstack again. Preserve pending work, facts and user constraints. This automatic task-scope exit does not compact history.'
+export const workerEntry = 'Standard /pstack'
+export const moduleEntry = 'Enter /pstack for shared module '
+
+export function automaticInstruction(message: Message) {
+  const text = message.content?.find(part => part.type === 'text')?.text
+  return text === taskExit || text === workerEntry || !!text?.startsWith(moduleEntry)
+}
 
 export function waitForIdle(agent: CommandAgent, signal: AbortSignal) {
   signal.throwIfAborted()

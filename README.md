@@ -37,9 +37,11 @@ The npm package includes ready-to-load JavaScript. Features in this checkout may
 
 | Mode | How to enter | What happens |
 | --- | --- | --- |
-| **Lite** | Leave pstack off or enter `/pstack-off` | Use the normal DSH conversation. A managed Lite worker handles its own assignment without delegating. |
 | **Standard** | Enter `/pstack` with multi-session mode off | Run the workflow in this conversation. Agents can investigate, implement or review a change in stages. |
 | **Full** | In the parent, enter `/pstack`, then enable **Multi-session task mode** (多会话任务模式) in the status menu beside the composer | The parent dispatches work to separate sessions in the same workspace. Risk and evidence coverage determine the [acceptance level](docs/GUIDE.md#full-acceptance-levels). |
+| **Lite** | Submit `/pstack` or a configured alias, then `/pstack-off` in the same session | Temporarily leave Standard or Full. Your current agent handles simple tasks directly in the same workspace without starting a multi-agent workflow. |
+
+Sessions that never entered pStack or received only `/pstack-off` stay unlabeled. Automatic workflow injection and automatic exit after a task do not trigger Lite.
 
 ### Start a task
 

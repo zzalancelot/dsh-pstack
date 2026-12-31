@@ -14,6 +14,7 @@ export interface ComposerProps {
 }
 interface HostState {
   session: string
+  lite: boolean
   execution: { coordinator?: string; participants?: { id: string; label?: string; route?: string }[] } | null
   taskMode: boolean
   taskModeAvailable: boolean | undefined
@@ -179,6 +180,7 @@ export function useBusy(props: ComposerProps) {
 /** The host's own answer, cached briefly. Undefined means "not asked yet". */
 export const HOST_MODE: HostState & { value: string | undefined; at: number } = {
   value: undefined,
+  lite: false,
   execution: null,
   taskMode: false,
   taskModeAvailable: undefined,
@@ -203,6 +205,7 @@ export function useHostMode(props: ComposerProps, typed: string) {
   >({
     session: props.sessionId,
     mode: readHostMode(props),
+    lite: HOST_MODE.session === props.sessionId && HOST_MODE.lite,
     pollGeneration: 0,
     execution: HOST_MODE.session === props.sessionId ? HOST_MODE.execution : null,
     taskWorker: HOST_MODE.session === props.sessionId && HOST_MODE.taskWorker,
@@ -239,6 +242,7 @@ export function useHostMode(props: ComposerProps, typed: string) {
           const taskMode = revision === updates.revision ? data.taskMode === true : undefined
           updates.pollAccepted = issued
           HOST_MODE.value = data?.mode === 'on' || data?.mode === 'off' ? data.mode : ''
+          HOST_MODE.lite = HOST_MODE.value === 'off' && data.sessionMode === 'lite'
           HOST_MODE.at = Date.now()
           HOST_MODE.session = session
           HOST_MODE.execution = execution
@@ -254,6 +258,7 @@ export function useHostMode(props: ComposerProps, typed: string) {
           setHostAnswer((previous) => ({
             session: props.sessionId,
             mode: snapshot.value,
+            lite: snapshot.lite,
             execution,
             pollGeneration: issued,
             goalStatus,
@@ -280,6 +285,7 @@ export function useHostMode(props: ComposerProps, typed: string) {
 
   return {
     mode: hostMode,
+    lite: hostMode === 'off' && hostAnswer.lite,
     execution: hostAnswer.session === props.sessionId ? hostAnswer.execution : null,
     hostPollGeneration: hostAnswer.session === props.sessionId ? hostAnswer.pollGeneration : 0,
     blockIssuedPolls: () => {

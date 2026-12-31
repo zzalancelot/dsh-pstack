@@ -40,6 +40,7 @@ export function ModeMark(props: ComposerProps) {
   const typed = readTyped(props)
   const {
     mode: hostMode,
+    lite,
     execution,
     goalStatus,
     taskMode,
@@ -265,7 +266,12 @@ export function ModeMark(props: ComposerProps) {
       setAvatarPreview({ session: props.sessionId, left, top, size })
     }, 5000)
   }
-  if (!active) return null
+  if (!active) {
+    // Only a confirmed session transition can show Lite. Keep all active-mode controls off.
+    return lite && !typed ? (
+      <span data-pstack-lite="" title="已退出 pStack，按普通 DSH 会话运行" style={S.muted}>Lite</span>
+    ) : null
+  }
   const preview =
     working && avatarPreview?.session === props.sessionId ? (
       <div

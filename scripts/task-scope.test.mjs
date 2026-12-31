@@ -7,6 +7,7 @@ import { mkdtemp, readFile, readdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createModeState, registerModeTracking } from '../lib/mode-state.mjs';
+import { registerExitCommand } from '#plugin/exit-mode.mjs';
 import { normalizeConfig } from '../lib/settings.mjs';
 import { registerSessionRuntime } from '../lib/session-runtime.mjs';
 import { registerCollaboration } from '#plugin/collaboration.mjs';
@@ -75,6 +76,7 @@ test('per-task ends at the root turn boundary, disables tools and preflight, and
     await f.end();
     assert.equal(f.state.query('root').mode, 'off');
     assert.equal(f.mode.isActive(f.parent), false);
+    assert.equal(f.state.query('root').sessionMode, 'normal');
     assert.equal(f.definitions.has('pstack_preflight'), false);
     assert.equal(f.definitions.has('pstack_verify'), false);
     for (const name of ['pstack_closeout', 'pstack_collaboration']) {
@@ -87,6 +89,31 @@ test('per-task ends at the root turn boundary, disables tools and preflight, and
     assert.equal((await f.preStep()).messages.length, 2);
     await f.end();
     assert.equal(f.parent.deriveMessages().filter(message => message.source.name === 'pstack-off').length, 2);
+});
+test('manual exit after a per-task exit records Lite exactly once without enabling the workflow', async (t) => {
+    const f = await fixture(t);
+    await f.preStep(f.enter('work-mode'));
+    await f.end();
+    assert.equal(f.state.query('root').sessionMode, 'normal');
+    let command;
+    const services = {
+        commands: { register(definition) { command = definition; return () => { }; } },
+        sessions: { flush: async () => { } },
+    };
+    registerExitCommand({ get: (key) => services[key], effect() { } }, { aliases: ['work-mode'] });
+    const exit = (commandId) => required(command).handler({ agent: { ...f.agent, whenIdle: async () => { } },
+        commandId, rawInput: '', signal: new AbortController().signal });
+    const exits = () => f.parent.deriveMessages().filter(message => message.source.name === 'pstack-off').length;
+    assert.equal(exits(), 1);
+    assert.equal((await exit('manual')).kind, 'success');
+    assert.equal(exits(), 2);
+    assert.equal(f.state.query('root').sessionMode, 'lite');
+    assert.equal(f.mode.isLite(f.parent), true);
+    assert.equal(f.mode.isActive(f.parent), false);
+    assert.equal(f.mode.canList(f.parent), false);
+    assert.equal((await exit('repeat')).kind, 'success');
+    assert.equal(exits(), 2);
+    assert.equal(f.state.query('root').sessionMode, 'lite');
 });
 test('a pending human choice survives a turn boundary and failed delivery; the continued turn then exits', async (t) => {
     const f = await fixture(t, { humanConfirmation: true });
@@ -134,19 +161,23 @@ test('gated persists between tasks; always is active before entry but explicit o
     assert.equal(gated.mode.isActive(gated.parent), true);
     const always = await fixture(t, { collaboration: 'always' });
     assert.equal(always.mode.isActive(always.parent), true);
+    assert.equal(always.state.query('root', { always: true }).sessionMode, 'standard');
     assert.equal((await always.preStep()).messages.length, 2);
     assert.equal(always.parent.snapshotEvents().some(event => event.type === 'subagent/model-selection-policy'), false);
     always.enter('pstack-off');
     assert.equal(always.mode.isActive(always.parent), false);
+    assert.equal(always.state.query('root', { always: true }).sessionMode, 'normal');
     assert.equal((await always.preStep()).messages.length, 1);
 });
 test('reload honors a saved automatic exit and expires an ended legacy per-task session without granting permission', async (t) => {
     const f = await fixture(t);
     await f.preStep(f.enter());
     await f.end();
-    const restored = registerModeTracking(f.ctx, normalizeConfig({ collaboration: 'per-task' }), createModeState());
+    const state = createModeState();
+    const restored = registerModeTracking(f.ctx, normalizeConfig({ collaboration: 'per-task' }), state);
     assert.ok('isActive' in restored);
     assert.equal(restored.isActive(f.parent), false);
+    assert.equal(state.query('root').sessionMode, 'normal');
     const past = f.session('legacy');
     past.append('user/message', { id: 'past-entry', source: { kind: 'skill-invocation', name: 'pstack', form: 'instructions' } });
     // Simulate a pre-fix log that ended without an automatic exit marker.

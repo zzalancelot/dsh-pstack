@@ -3,6 +3,7 @@ import type { WorkspaceContext } from './workspace-services.mjs'
 export type HistoryTask = Pick<Task, 'taskType' | 'sessionId' | 'eventStart' | 'eventEnd' | 'previousStageId'> & {native?: boolean}
 import type { ToolGroup } from '../shared/tool-idle.mjs'
 import { toolGroup } from './capability-pool.mjs'
+import { workerEntry } from './mode-command.mjs'
 import { goalDelivered } from './workspace-state.mjs'
 import { randomUUID } from 'node:crypto'
 
@@ -54,7 +55,7 @@ export function isolateHistory(ctx: WorkspaceContext, session: Session, task: Hi
     if (e?.type !== 'user/message' || e.seq >= task.eventStart || !session.isOwnSeq?.(e.seq)) continue
     const m = session.deriveEventMessage?.(e)
     if (m?.role === 'user' && m.source?.kind === 'skill-invocation' && m.source.name === 'pstack' &&
-        m.source.form === 'instructions' && m.content.length === 1 && m.content[0]?.text === 'Standard /pstack') {
+        m.source.form === 'instructions' && m.content.length === 1 && m.content[0]?.text === workerEntry) {
       if (seenStandard) redundant.add(e.seq)
       seenStandard = true
     }

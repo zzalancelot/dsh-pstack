@@ -1,7 +1,8 @@
 export const HOST_BASE = '/dsh-pstack'
 export const API_BASE = '/api' + HOST_BASE
-export type SessionMode = 'lite' | 'standard' | 'full'
-export type WorkerMode = Exclude<SessionMode, 'full'>
+export type SessionMode = 'normal' | 'lite' | 'standard' | 'full'
+// Assignment modes are independent of a conversation's command history.
+export type WorkerMode = 'lite' | 'standard'
 export const isWorkerMode = (mode: unknown): mode is WorkerMode => mode === 'lite' || mode === 'standard'
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
