@@ -5559,6 +5559,32 @@ test('Full Lite shares chat capacity but reserves the directory before the first
   assert.equal(runs, 2)
 })
 
+test('a released legacy file lease wakes a Full directory waiter before a younger lease', { timeout: 10000 }, async t => {
+  const f = await fullFixture(t, { concurrency: 3 })
+  const file = 'src/shared.txt'
+  const start = (title: string) => f.started(f.tasks.create(f.root, { title, prompt: title, writeScopes: [file], preemptiveFiles: [file] }))
+  const a = await start('A'), b = await start('B')
+  const resource = (task: WorkerTask, args: Fixture) => f.definitions.get('pstack_resource').definition.execute(args, { agent: f.agents.get(task.sessionId) })
+  const acquire = { action: 'acquire', pools: ['file:' + file], timeoutSeconds: 6 }
+  const holder = await resource(a, acquire)
+  assert.equal(holder.status, 'acquired')
+  const full = await f.start('Full')
+  const plan = await f.plan(full, 'src')
+  assert.equal(plan.parked, 'resources')
+  assert.deepEqual(plan.blockers, [a.id])
+  endBackgroundWorker(f, full)
+  await waitForFull(f, g => g.tasks[0].status === 'parked', full.goalId)
+  const later = resource(b, acquire)
+  await resource(a, { action: 'release', leaseId: holder.leaseId })
+  await waitForFull(f, g => g.tasks[0].status === 'running', full.goalId)
+  assert.match(required(f.tasks.writeDenial(f.agents.get(b.sessionId).session, f.cwd, { file_path: file })), /file:src/)
+  await f.work(full, { action: 'report', verdict: 'BLOCKED', evidence: 'finished using src' })
+  endBackgroundWorker(f, full)
+  const lease = await later
+  assert.equal(lease.status, 'acquired')
+  await resource(b, { action: 'release', leaseId: lease.leaseId })
+})
+
 test('After /pstack-off Lite and Full workers respect each other’s live writes', { timeout: 12000 }, async t => {
   const f = await fullFixture(t)
   const skill = foregroundMode(f)

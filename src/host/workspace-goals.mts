@@ -49,7 +49,7 @@ import { inventory } from './worker-results.mjs'
 import { randomUUID } from 'node:crypto'
 import { projectFingerprint,projectFingerprintSync } from './project-checks.mjs'
 import { goalDelivered, LIVE, unfinished } from './workspace-state.mjs'
-import { foregroundConflict, hasScopeBarrier, scopedConflict } from './workspace-scheduler.mjs'
+import { clearScopeWait, fileLocks, markScopeWait, precedes } from './workspace-file-locks.mjs'
 import { find } from './workspace-batches.mjs'
 import { resourcePools } from './workspace-resources.mjs'
 
@@ -403,18 +403,6 @@ function interfaceConflict(tree: Tree, task: Task) {
   return undefined
 }
 
-let nextWaitOrder = 1
-function clearScopeWait(task: Task) {
-  delete task.waitingSince
-  delete task.waitOrder
-}
-function precedes(a: Task, b: Task) {
-  const ta = a.waitingSince ?? Infinity, tb = b.waitingSince ?? Infinity
-  if (ta !== tb) return ta < tb
-  const oa = a.waitOrder ?? Infinity, ob = b.waitOrder ?? Infinity
-  if (oa !== ob) return oa < ob
-  return String(a.sessionId ?? a.id).localeCompare(String(b.sessionId ?? b.id)) < 0
-}
 // Only host-captured delivery versions pin inputs. Worker prose is never a digest receipt.
 export async function changedInput(tree: Tree, task: Task, beforeStart = false, phase:'use'|'write'|'commit'|'diagnose'='commit') {
   const previous=await changedDelivery(tree,task,phase)
@@ -443,19 +431,7 @@ function unmetDependencies(tree: Tree, task: Task) {
 }
 function blockedBy(tree: Tree, task: Task, cwdPeers: Task[] = [], addition?:string) {
   const blocked = unmetDependencies(tree, task)
-  const requested = addition ? { goalId: task.goalId!, writeScopes: [addition] } : task
-  if (foregroundConflict(tree, requested)) blocked.push('foreground')
-  for (const peer of [...tree.data.tasks, ...cwdPeers]) {
-    if (peer === task || !unfinished(peer)) continue
-    const active = peer.goalId ? peer.granted : LIVE.has(peer.status)
-    // Acceptance always takes priority over parked writers to protect newly
-    // completed deliverables from being overwritten before verification.
-    const barrier = task.role !== 'acceptance' && hasScopeBarrier(peer) && precedes(peer, task)
-    if (!active && !barrier) continue
-    if (task.space && peer.space && task.space.id!==peer.space.id) continue
-    // An extension does not release and reacquire files already held.
-    if (scopedConflict(requested, peer)) blocked.push(peer.id)
-  }
+  blocked.push(...fileLocks(tree).scopeBlockers(task, [...tree.data.tasks, ...cwdPeers], addition))
   task.waitCause = unmetDependencies(tree,task).length ? 'dependency' : blocked.length ? 'file' : undefined
   return [...new Set(blocked)]
 }
@@ -492,8 +468,7 @@ export async function grant(tree: Tree, task: Task, cwdPeers: Task[] = [], addit
     if (deps.length || task.role === 'acceptance' || task.paused || task.approvalId || task.replan) {
       clearScopeWait(task)
     } else if (!Number.isFinite(task.waitingSince)) {
-      task.waitingSince = Date.now()
-      task.waitOrder = nextWaitOrder++
+      markScopeWait(task)
     }
     return false
   }
@@ -517,6 +492,8 @@ export async function registerPlan(tree: Tree, task: Task, args: Plan, scopes: (
   const dependencies = list([...(task.plannedDependencies ?? []), ...(args.dependencies ?? task.dependencies ?? [])])
   validateDependencies(tree, task, dependencies)
   const pools = resourcePools(args.resourcePools ?? task.resourcePools)
+  if (args.resourcePools && pools?.some(pool => [pool.name, ...pool.candidates].some(id => /^file(?:-sha256)?:/i.test(id))))
+    throw Error('Use writeScopes for file paths. The runtime manages their locks automatically.')
   const businessGoal=lookup(tree,task.goalId)
   const auto:string[]=[]
   if(!create&&businessGoal.deliveryPolicy?.version===2&&task.mode==='standard'&&task.space&&task.role==='worker'&&

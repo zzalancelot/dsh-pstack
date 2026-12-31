@@ -17,73 +17,9 @@ interface SchedulerOptions {
   advance?(tree: Tree): Promise<void>
   withCwdLock?: Lock
 }
-type Scope = Pick<Task, 'goalId' | 'writeScopes' | 'readFiles' | 'routing'>
 import { LIVE, TERMINAL, unfinished } from './workspace-state.mjs'
-
-// Unscoped writers take the whole directory. Use path boundaries, so a and ab can run together.
-export function overlaps(a: string[] = [], b: string[] = []) {
-  const paths = (list: string[]) => list.map(path => path.normalize('NFC').toLowerCase() + '/')
-  return !a.length || !b.length || paths(a).some(x => paths(b).some(y => x.startsWith(y) || y.startsWith(x)))
-}
-// Symmetric write/read conflict shared by the scheduler and blockedBy. A Full
-// (goal) task is read-only until granted, and only its own write scopes count.
-// A legacy task without write scopes owns the whole directory, so its effective
-// scopes are the empty list (which `overlaps` treats as everything) rather than
-// "no scopes", keeping the check symmetric in either argument order.
-export function scopedConflict(a: Scope, b: Scope) {
-  // A native shell has no declared file set. Its first write or command
-  // reserves the whole workspace. Chat and discovery need no grant.
-  if (a.routing === 'native' || b.routing === 'native') return true
-  const writes = (task: Scope) => !task.goalId || !!task.writeScopes?.length
-  const scopes = (task: Scope) => task.goalId ? (task.writeScopes ?? []) : (task.writeScopes?.length ? task.writeScopes : [])
-  return !!(
-    (writes(a) && writes(b) && overlaps(scopes(a), scopes(b))) ||
-    (a.readFiles?.length && writes(b) && overlaps(a.readFiles, scopes(b))) ||
-    (writes(a) && b.readFiles?.length && overlaps(scopes(a), b.readFiles))
-  )
-}
-// A foreground shell reserves the whole workspace with an empty scope list.
-export function foregroundConflict(tree: Tree, task: Scope & { granted?: boolean }) {
-  // Queued Lite edits stop *new* grants. An owner already granted the
-  // file must still be able to start, finish its work and release it.
-  return !!tree.foreground?.size && [...tree.foreground].some(write =>
-    !(task.granted && write.waiting) && scopedConflict(task, write))
-}
-// A Full worker parked purely on scope contention (with all explicit
-// dependencies already satisfied) raises a writer barrier so younger
-// overlapping tasks cannot repeatedly cut ahead and starve it.
-export function hasScopeBarrier(task: Task) {
-  return Boolean(
-    task?.goalId && task.role !== 'acceptance' && unfinished(task) &&
-    !task.granted && !task.paused && !task.approvalId && !task.replan && task.plan &&
-    ((task.status === 'parked' && task.phase === 'resources') || task.park === 'resources') &&
-    Number.isFinite(task.waitingSince) &&
-    (task.writeScopes?.length > 0 || !!task.readFiles?.length),
-  )
-}
-// Two tasks may overlap only when every overlapping scope pair is the exact
-// same preemptive file on both tasks. Directories, prefixes, unscoped tasks and
-// shared exact files not marked preemptive by both stay serialized.
-function conflicts(a: Task, b: Task) {
-  if (a.space && b.space && a.space.id !== b.space.id) return false
-  // Ungranted Full tasks are read-only and cannot conflict yet.
-  if ((a.goalId && !a.granted) || (b.goalId && !b.granted)) return false
-  // A granted Full task serializes symmetrically by write/read scopes, so a
-  // legacy retry can never overlap a live granted worker.
-  if (a.goalId || b.goalId) return scopedConflict(a, b)
-  // Legacy tasks keep the preemptive-file rules.
-  if (!overlaps(a.writeScopes, b.writeScopes)) return false
-  const aFiles = new Set(a.preemptiveFiles ?? [])
-  const bFiles = new Set(b.preemptiveFiles ?? [])
-  const aScopes = a.writeScopes ?? []
-  const bScopes = b.writeScopes ?? []
-  if (!aScopes.length || !bScopes.length) return true
-  for (const sa of aScopes) for (const sb of bScopes) {
-    if (!overlaps([sa], [sb])) continue
-    if (sa !== sb || !aFiles.has(sa) || !bFiles.has(sb)) return true
-  }
-  return false
-}
+import { fileLocks, hasScopeBarrier } from './workspace-file-locks.mjs'
+export { overlaps, scopedConflict, hasScopeBarrier } from './workspace-file-locks.mjs'
 
 // The caller owns the coordinator lock for schedule and refresh. The wakeup
 // timer acquires it independently, and never holds it while waiting for a host launch.
@@ -179,9 +115,7 @@ export function createTaskScheduler({ concurrency, lifecycle, save, locked, tree
           if (live.length >= concurrency) break
           if (task.status !== 'queued' || task.paused) continue
           if (task.requiredMode === 'standard' && task.mode !== 'standard') continue
-          if ((!task.goalId || task.granted) && foregroundConflict(tree, task)) continue
-          if (holders.some(peer => conflicts(peer, task)) || live.some(peer => conflicts(peer, task)) || crossTree.some(peer => conflicts(peer, task))) continue
-          if (!task.goalId && barriers.some(waiter => scopedConflict(waiter, task))) continue
+          if (!fileLocks(tree).canStart(task, [...holders, ...live, ...crossTree], barriers)) continue
           if (task.goalId && !data.goals?.some(g => g.id === task.goalId && g.revision === task.revision && g.status !== 'cancelled')) continue
           if (task.goalId && task.role !== 'acceptance' && tree.budget &&
               live.filter(t => t.goalId && t.role !== 'acceptance').length >= tree.budget.limits.workers) continue

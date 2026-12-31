@@ -348,15 +348,8 @@ export interface Workspace {
   goals?: Goal[]
   tasks: Task[]
 }
-export interface ForegroundWrite {
-  sessionId: string
-  writeScopes: string[]
-  since: number
-  waiting: boolean
-}
 export interface Tree {
-  // Insertion order is FIFO for overlapping foreground requests. Never persisted.
-  foreground?: Set<ForegroundWrite>
+  fileLocks?: import('./workspace-file-locks.mjs').FileLockManager
   budget?: ReturnType<typeof import('./team-budget.mjs').createBudget>
   data: Workspace
   cwd: string

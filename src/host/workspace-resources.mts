@@ -1,5 +1,5 @@
 import { leaseIndex } from './workspace-leases.mjs'
-import { foregroundConflict } from './workspace-scheduler.mjs'
+import { fileLocks, type FileRequest } from './workspace-file-locks.mjs'
 import type { Lock, Save, Tree, Task } from './workspace-domain.mjs'
 import { isRecord } from '../shared/contracts.mjs'
 
@@ -31,6 +31,7 @@ type Response = ({ status: 'acquired' } & Lease) |
   { status: 'busy', requestId: string, waitMs: number | undefined, retry: string }
 interface Outcome {value: Response | null, error: unknown}
 interface Request {
+  files?: FileRequest | undefined
   since: number
   record: RequestRecord
   deadline: number
@@ -65,7 +66,7 @@ export function filePool(path: string) {
 
 export const resourcePoolsSchema = {
   type: 'array',
-  description: 'Identify exclusive resources during plan registration. Each pool supplies one interchangeable unit per acquisition. Reuse stable non-secret IDs across sessions. Omit for freely shared work.',
+  description: 'Non-file resources only. Files are locked automatically via writeScopes. Each pool supplies one interchangeable unit per acquisition. Reuse stable non-secret IDs across sessions. Omit for freely shared work.',
   items: { type: 'object', additionalProperties: false, required: ['name', 'candidates'],
     properties: { name: identifier, candidates: { type: 'array', minItems: 1, items: identifier },
       guardTools: { type: 'array', items: identifier, maxItems: 32, description: 'Optional exact tool names dedicated to this resource. These require a lease in this worker.' },
@@ -205,7 +206,16 @@ export function createResourceScheduler(save: Save, shutdown: AbortSignal, locke
   // back. Peers must continue seeing the previous lease until the save succeeds.
   const leases = leaseIndex()
   function publish(tree: Tree, tasks: Task[]) {
-    if (!leases.publish(tree, tasks) || shutdown.aborted) return
+    const released = leases.publish(tree, tasks)
+    const files = new Map<string, string>()
+    for (const task of tasks) {
+      if (!task.resourceLease) continue
+      for (const path of task.preemptiveFiles ?? []) {
+        if (task.resourceLease.resources.some(unit => unit.name === filePool(path))) files.set(path, task.id)
+      }
+    }
+    fileLocks(tree).publishLeases(tree.session.id, files)
+    if (!released || shutdown.aborted) return
     // Queue behind the peer coordinator without waiting for its lock. A waiter
     // still persisting its queued state will see this release on the next drain.
     for (const peer of trees.values()) {
@@ -251,9 +261,13 @@ export function createResourceScheduler(save: Save, shutdown: AbortSignal, locke
       }
       const history = requestHistory(task)
       const resources: Unit[] = [], blocked: string[] = []
+      // Legacy leases still commit atomically with their non-file pools.
+      // The file manager owns position and eligibility for the entire bundle.
+      const files = request.files
+      const conflict = files && fileLocks(tree).blocker(files, files)
       for (const { name, candidates } of request.pools) {
-        const file = task.preemptiveFiles?.find(path => filePool(path) === name)
-        const id = file && foregroundConflict(tree, { writeScopes: [file] }) ? undefined : candidates.find(id => !busy.has(id))
+        const id = conflict && files.writeScopes.some(path => filePool(path) === name)
+          ? undefined : candidates.find(id => !busy.has(id))
         if (id) resources.push({ name, id })
         else blocked.push(name)
       }
@@ -357,12 +371,16 @@ export function createResourceScheduler(save: Save, shutdown: AbortSignal, locke
         if (task[pending] === entry) entry.finish(null, failure)
       })
     const abort = () => cancel('cancelled', signal.reason)
+    const paths = task.preemptiveFiles?.filter(path => names.includes(filePool(path)))
+    const files = paths?.length ? fileLocks(tree).enqueue('lease', paths, tree.session.id, task) : undefined
     const entry: Request = {
+      files,
       record, since: record.requestedAt, deadline: record.requestedAt + timeout * 1000, pools, signal, active,
       finish(value, error) {
         clearTimeout(timer)
         signal.removeEventListener('abort', abort)
         waiters.delete(task)
+        if (files) fileLocks(tree).release(files)
         delete task[pending]
         resolve({ value, error })
       },
@@ -387,9 +405,5 @@ export function createResourceScheduler(save: Save, shutdown: AbortSignal, locke
     task[pending]?.finish(null, new Error('Resource task has stopped'))
     delete task.resourceLease
   }
-  // A release can still roll back until the atomic save commits.
-  function fileHeld(tree: Tree, path: string) {
-    return leases.directory(tree.cwd).get(tree.session.id)?.has(filePool(path)) === true
-  }
-  return { request, drain, retire, publish, fileHeld, recover: leases.recover, exclusive: leases.exclusive }
+  return { request, drain, retire, publish, recover: leases.recover, exclusive: leases.exclusive }
 }
