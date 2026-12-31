@@ -5424,7 +5424,9 @@ test('After /pstack-off Lite and Full workers respect each other’s live writes
         call('apply_patch', { patch: '*** Begin Patch\n*** Add File: src/file.txt\n+new\n*** End Patch' }),
     ];
     assert.equal((await pre(call('read', { file_path: 'src/file.txt' }))).kind, 'allow');
-    for (const exec of blocked) {
+    for (const exec of blocked.slice(0, 2))
+        assert.equal((await pre(exec)).kind, 'allow', exec.name);
+    for (const exec of blocked.slice(2)) {
         const denial = await pre(exec);
         assert.equal(denial.kind, 'deny', exec.name);
         assert.match(denial.reason, /PSTACK_WORKSPACE_BUSY/);
@@ -5461,7 +5463,97 @@ test('After /pstack-off Lite and Full workers respect each other’s live writes
         await writing;
     }
     await waitForFull(f, g => g.tasks[0].status === 'running', waiter.goalId);
-    assert.match((await pre(blocked[0])).reason, /PSTACK_WORKSPACE_BUSY/);
+    assert.equal((await pre(blocked[0])).kind, 'allow');
+    const cancel = new AbortController();
+    const pending = run({ ...blocked[0], signal: cancel.signal }, async () => assert.fail('cancelled write ran'));
+    assert.equal(f.tasks.liteWait('root')?.file, 'src/file.txt');
+    cancel.abort();
+    await assert.rejects(pending, /abort/i);
+    assert.equal(f.tasks.liteWait('root'), undefined);
+});
+test('Lite waits without holding the scheduler and takes the next scope before queued B and C', { timeout: 12000 }, async (t) => {
+    const f = await fullFixture(t, { concurrency: 3 });
+    const skill = foregroundMode(f);
+    const { hooks } = native104(f);
+    await skill('pstack');
+    const a = await f.start('A'), b = await f.start('B'), c = await f.start('C');
+    const file = 'shared.txt';
+    await f.plan(a, file);
+    for (const task of [b, c]) {
+        assert.equal((await f.plan(task, file)).parked, 'resources');
+        endBackgroundWorker(f, task);
+        await waitForFull(f, g => g.tasks[0].status === 'parked', task.goalId);
+    }
+    const release = async (task) => {
+        await f.work(task, { action: 'report', verdict: 'BLOCKED', evidence: 'done using the file' });
+        endBackgroundWorker(f, task);
+    };
+    await skill('pstack-off');
+    const exec = { agent: f.root, name: 'write', arguments: { file_path: file, content: 'lite' }, callId: 'lite' };
+    const gate = deferred(), entered = deferred();
+    let calls = 0;
+    const write = hooks.get('tools/execute')(exec, async () => {
+        calls++;
+        entered.resolve();
+        await gate.promise;
+        await writeFile(join(f.cwd, file), 'lite');
+        return { isError: false };
+    });
+    try {
+        await waitForFull(f, () => (f.tasks.liteWait('root')?.seconds ?? 0) >= 1);
+        assert.equal(calls, 0);
+        assert.equal(f.tasks.liteWait('root')?.file, file);
+        await release(a);
+        await Promise.race([entered.promise, write.then(() => assert.fail('Lite skipped'))]);
+        assert.equal(f.tasks.liteWait('root'), undefined);
+        assert.deepEqual((await f.view()).goals.slice(1).map((g) => g.tasks[0].status), ['parked', 'parked']);
+    }
+    finally {
+        gate.resolve();
+        await write;
+    }
+    assert.equal(calls, 1);
+    assert.equal(await readFile(join(f.cwd, file), 'utf8'), 'lite');
+    await waitForFull(f, g => g.tasks[0].status === 'running', b.goalId);
+    assert.equal((await f.view()).goals[2].tasks[0].status, 'parked');
+    await release(b);
+    await waitForFull(f, g => g.tasks[0].status === 'running', c.goalId);
+});
+test('Lite takes the next file lease, preserves FIFO and never preempts a granted owner', { timeout: 10000 }, async (t) => {
+    const f = await fullFixture(t, { concurrency: 3 });
+    const skill = foregroundMode(f);
+    await skill('pstack');
+    const file = 'shared.txt';
+    const start = (title) => f.started(f.tasks.create(f.root, { title, prompt: title, writeScopes: [file], preemptiveFiles: [file] }));
+    const a = await start('A'), b = await start('B'), c = await start('C');
+    const order = [];
+    const resource = (task, args) => f.definitions.get('pstack_resource').definition.execute(args, { agent: f.agents.get(task.sessionId) });
+    const acquire = async (task, label) => {
+        const lease = await resource(task, { action: 'acquire', pools: ['file:' + file], timeoutSeconds: 5 });
+        assert.equal(lease.status, 'acquired');
+        order.push(label);
+        return () => resource(task, { action: 'release', leaseId: lease.leaseId });
+    };
+    const releaseA = await acquire(a, 'A');
+    const bReady = acquire(b, 'B'), cReady = acquire(c, 'C');
+    await skill('pstack-off');
+    const edit = (label) => f.tasks.withWriteLease(f.root.session, f.cwd, { file_path: file }, async () => {
+        order.push(label);
+    }, 'edit');
+    const first = edit('Lite 1'), second = edit('Lite 2');
+    assert.equal(f.tasks.liteWait('root')?.file, file);
+    await releaseA();
+    const releaseB = await bReady;
+    await Promise.all([first, second]);
+    assert.deepEqual(order, ['A', 'Lite 1', 'Lite 2', 'B']);
+    const third = edit('Lite 3');
+    assert.equal(f.tasks.liteWait('root')?.file, file);
+    assert.equal(f.tasks.writeDenial(f.agents.get(b.sessionId).session, f.cwd, { file_path: file }), undefined);
+    await releaseB();
+    const releaseC = await cReady;
+    await third;
+    assert.deepEqual(order, ['A', 'Lite 1', 'Lite 2', 'B', 'Lite 3', 'C']);
+    await releaseC();
 });
 test('Full Lite respects parent and user read-only restrictions and refuses prohibited escalation', async (t) => {
     for (const source of ['parent', 'user', 'escalation']) {

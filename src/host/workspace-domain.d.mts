@@ -348,9 +348,15 @@ export interface Workspace {
   goals?: Goal[]
   tasks: Task[]
 }
+export interface ForegroundWrite {
+  sessionId: string
+  writeScopes: string[]
+  since: number
+  waiting: boolean
+}
 export interface Tree {
-  // Native writes in progress in this directory.
-  foreground?: Set<string[]>
+  // Insertion order is FIFO for overlapping foreground requests. Never persisted.
+  foreground?: Set<ForegroundWrite>
   budget?: ReturnType<typeof import('./team-budget.mjs').createBudget>
   data: Workspace
   cwd: string

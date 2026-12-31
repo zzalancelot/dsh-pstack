@@ -636,6 +636,8 @@ var pstack = (() => {
           updates.pollAccepted = issued;
           HOST_MODE.value = data?.mode === "on" || data?.mode === "off" ? data.mode : "";
           HOST_MODE.lite = HOST_MODE.value === "off" && data.sessionMode === "lite";
+          const wait = data.liteWait;
+          HOST_MODE.liteWait = HOST_MODE.lite && isRecord(wait) && typeof wait.file === "string" && typeof wait.seconds === "number" && Number.isSafeInteger(wait.seconds) && wait.seconds >= 0 ? { file: wait.file, seconds: wait.seconds } : void 0;
           HOST_MODE.at = Date.now();
           HOST_MODE.session = session;
           HOST_MODE.execution = execution;
@@ -649,6 +651,7 @@ var pstack = (() => {
             session: props.sessionId,
             mode: snapshot.value,
             lite: snapshot.lite,
+            liteWait: snapshot.liteWait,
             execution,
             pollGeneration: issued,
             goalStatus,
@@ -674,6 +677,7 @@ var pstack = (() => {
     return {
       mode: hostMode,
       lite: hostMode === "off" && hostAnswer.lite,
+      liteWait: hostAnswer.session === props.sessionId ? hostAnswer.liteWait : void 0,
       execution: hostAnswer.session === props.sessionId ? hostAnswer.execution : null,
       hostPollGeneration: hostAnswer.session === props.sessionId ? hostAnswer.pollGeneration : 0,
       blockIssuedPolls: () => {
@@ -3461,6 +3465,7 @@ var pstack = (() => {
     const {
       mode: hostMode,
       lite,
+      liteWait,
       execution,
       goalStatus,
       taskMode,
@@ -3670,6 +3675,18 @@ var pstack = (() => {
       }, 5e3);
     };
     if (!active) {
+      if (lite && !typed && liteWait) return /* @__PURE__ */ React.createElement(
+        "span",
+        {
+          "data-pstack-lite": "",
+          role: "status",
+          title: `等待 ${liteWait.file} 释放写锁，随后自动写入。停止当前操作可取消等待。`,
+          style: { ...S.muted, display: "inline-flex", alignItems: "center", gap: 4, minWidth: 0, whiteSpace: "nowrap" }
+        },
+        /* @__PURE__ */ React.createElement("span", null, "Lite · 等待写锁"),
+        /* @__PURE__ */ React.createElement("span", { style: { maxWidth: "12em", overflow: "hidden", textOverflow: "ellipsis" } }, liteWait.file.split("/").pop()),
+        /* @__PURE__ */ React.createElement("span", { "aria-live": "off", style: { fontVariantNumeric: "tabular-nums" } }, liteWait.seconds, " 秒")
+      );
       return lite && !typed ? /* @__PURE__ */ React.createElement("span", { "data-pstack-lite": "", title: "已退出 pStack，按普通 DSH 会话运行", style: S.muted }, "Lite") : null;
     }
     const preview = working && avatarPreview?.session === props.sessionId ? /* @__PURE__ */ React.createElement(

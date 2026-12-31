@@ -49,7 +49,7 @@ export interface Work extends CloseoutWorkspace {
   }
   recordScopeRefusal?(exec:Execution):void
   writeDenial(session: Session, cwd: string, args: Arguments, name?:string): string | undefined
-  withWriteLease(session: Session, cwd: string, args: Arguments, next: (create?:boolean) => Promise<Result>, name?:string): Promise<Result>
+  withWriteLease(session: Session, cwd: string, args: Arguments, next: (create?:boolean) => Promise<Result>, name?:string, signal?:AbortSignal): Promise<Result>
   resourceDenial(session: Session, exec: Execution): string | undefined
   reviewContext(session: Session, evidence: import("./file-attribution.mjs").WritingEvidence[], taskId: string): Promise<ReviewContext | undefined>
   participants(id: string): {id: string; label: string}[]

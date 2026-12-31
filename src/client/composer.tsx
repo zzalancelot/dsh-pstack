@@ -41,6 +41,7 @@ export function ModeMark(props: ComposerProps) {
   const {
     mode: hostMode,
     lite,
+    liteWait,
     execution,
     goalStatus,
     taskMode,
@@ -268,6 +269,14 @@ export function ModeMark(props: ComposerProps) {
   }
   if (!active) {
     // Only a confirmed session transition can show Lite. Keep all active-mode controls off.
+    if (lite && !typed && liteWait) return (
+      <span data-pstack-lite="" role="status" title={`等待 ${liteWait.file} 释放写锁，随后自动写入。停止当前操作可取消等待。`}
+        style={{ ...S.muted, display: 'inline-flex', alignItems: 'center', gap: 4, minWidth: 0, whiteSpace: 'nowrap' }}>
+        <span>Lite · 等待写锁</span>
+        <span style={{ maxWidth: '12em', overflow: 'hidden', textOverflow: 'ellipsis' }}>{liteWait.file.split('/').pop()}</span>
+        <span aria-live="off" style={{ fontVariantNumeric: 'tabular-nums' }}>{liteWait.seconds} 秒</span>
+      </span>
+    )
     return lite && !typed ? (
       <span data-pstack-lite="" title="已退出 pStack，按普通 DSH 会话运行" style={S.muted}>Lite</span>
     ) : null

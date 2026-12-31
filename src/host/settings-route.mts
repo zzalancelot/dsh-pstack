@@ -331,7 +331,8 @@ export function registerConfigRoute(ctx: SettingsContext, settings: Settings, co
       }
       const goalStatus = taskMode && tasks?.full?.status?.(id)
       const mode = modeState.query(id, { taskMode, taskWorker, always: settings?.collaboration === 'always' && !taskWorker })
-      send(200, { ...mode, ...(goalStatus ? { goalStatus } : {}), execution, taskMode, taskWorker, taskModeAvailable: available, taskSwitchLocked, taskSwitchLockedReason })
+      const liteWait = mode.sessionMode === 'lite' ? tasks?.liteWait?.(id) : undefined
+      send(200, { ...mode, liteWait, ...(goalStatus ? { goalStatus } : {}), execution, taskMode, taskWorker, taskModeAvailable: available, taskSwitchLocked, taskSwitchLockedReason })
       return
     }
 

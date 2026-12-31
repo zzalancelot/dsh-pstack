@@ -15,6 +15,7 @@ export interface ComposerProps {
 interface HostState {
   session: string
   lite: boolean
+  liteWait?: { file: string; seconds: number } | undefined
   execution: { coordinator?: string; participants?: { id: string; label?: string; route?: string }[] } | null
   taskMode: boolean
   taskModeAvailable: boolean | undefined
@@ -243,6 +244,10 @@ export function useHostMode(props: ComposerProps, typed: string) {
           updates.pollAccepted = issued
           HOST_MODE.value = data?.mode === 'on' || data?.mode === 'off' ? data.mode : ''
           HOST_MODE.lite = HOST_MODE.value === 'off' && data.sessionMode === 'lite'
+          const wait = data.liteWait
+          HOST_MODE.liteWait = HOST_MODE.lite && isRecord(wait) && typeof wait.file === 'string' &&
+            typeof wait.seconds === 'number' && Number.isSafeInteger(wait.seconds) && wait.seconds >= 0
+            ? { file: wait.file, seconds: wait.seconds } : undefined
           HOST_MODE.at = Date.now()
           HOST_MODE.session = session
           HOST_MODE.execution = execution
@@ -259,6 +264,7 @@ export function useHostMode(props: ComposerProps, typed: string) {
             session: props.sessionId,
             mode: snapshot.value,
             lite: snapshot.lite,
+            liteWait: snapshot.liteWait,
             execution,
             pollGeneration: issued,
             goalStatus,
@@ -286,6 +292,7 @@ export function useHostMode(props: ComposerProps, typed: string) {
   return {
     mode: hostMode,
     lite: hostMode === 'off' && hostAnswer.lite,
+    liteWait: hostAnswer.session === props.sessionId ? hostAnswer.liteWait : undefined,
     execution: hostAnswer.session === props.sessionId ? hostAnswer.execution : null,
     hostPollGeneration: hostAnswer.session === props.sessionId ? hostAnswer.pollGeneration : 0,
     blockIssuedPolls: () => {

@@ -12,7 +12,7 @@ import { createWorkerAssignments } from './worker-assignment.mjs'
 import { registerSessionArchives } from './session-archives.mjs'
 import { activityRecorder, captureTransition } from "./parallel-work.mjs"
 import { goalDelivered, isAgent, taskEvents, LIVE, RUNNING, SAFE_ID, TERMINAL, occupied, unfinished, unpausedWork } from './workspace-state.mjs'
-import type { Agent, Session, SessionState, Task, Tree, Workspace } from './workspace-domain.mjs'
+import type { Agent, ForegroundWrite, Session, SessionState, Task, Tree, Workspace } from './workspace-domain.mjs'
 import type { Assignment, TaskExecution, TaskInput, WorkspaceContext, WorkspaceRuntime, WorkspaceSettings } from './workspace-services.mjs'
 import { errorMessage as message, isRecord } from '../shared/contracts.mjs'
 
@@ -37,6 +37,7 @@ import { readFile } from 'node:fs/promises'
 import { existsSync, readFileSync, renameSync, unlinkSync } from 'node:fs'
 import { join, dirname, isAbsolute, relative, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
 
 interface LoadOptions { quiet?: boolean }
 interface WriteArgs { file_path?: string, path?: string, content?:unknown, cwd?:unknown }
@@ -65,7 +66,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
   // A coordinator being restored can still own a durable lease. Keep failed
   // loads here so an acquisition retries recovery instead of assuming it is free.
   const restoring = new Map<string, string>()
-  const foreground = new Map<string, Set<string[]>>()
+  const foreground = new Map<string, Set<ForegroundWrite>>()
   function syncHold(tree: Tree) {
     if (tree.data.tasks.some(unfinished)) runtime.retain?.(tree.session, 'workspace-tasks')
     else runtime.release?.(tree.session, 'workspace-tasks')
@@ -222,7 +223,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
         task.error = 'Legacy queued worktree task requires an explicit shared-directory retry'
       }
     }
-    const writes = foreground.get(cwd) ?? new Set<string[]>()
+    const writes = foreground.get(cwd) ?? new Set<ForegroundWrite>()
     foreground.set(cwd, writes)
     const tree: Tree = { budget, data, path, cwd, session, foreground: writes, history: new Map(), archivedSessions: new Set() }
     for(const task of data.tasks)if(recoverPublication(tree,task))recoveredQueue=true
@@ -511,39 +512,84 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
         !safePath(cwd, path)) return []
     return [relative(cwd, resolve(cwd, path)).normalize('NFC')]
   }
+  function priorityEdit(session: Session, paths: string[], name?: string) {
+    return !!name && writers.has(name) && paths.length === 1 && runtime.isLite?.(session) === true
+  }
 
-  function foregroundDenial(cwd: string, writeScopes: string[]) {
+  function foregroundDenial(cwd: string, writeScopes: string[], self?: ForegroundWrite) {
+    // Ordered by registration. Later Lite calls on the same path cannot
+    // overtake an earlier call, even if their retry timers fire first.
+    for (const prior of foreground.get(cwd) ?? []) {
+      if (prior === self) break
+      if (scopedConflict({ writeScopes }, prior)) return '[PSTACK_WORKSPACE_BUSY] 前台正在写入该文件。'
+    }
     for (const tree of trees.values()) {
       if (tree.cwd !== cwd) continue
       for (const task of tree.data.tasks) {
         if (!unfinished(task) || !(task.goalId ? task.granted : LIVE.has(task.status))) continue
-        if (scopedConflict({ writeScopes }, task))
-          return '[PSTACK_WORKSPACE_BUSY] 后台任务 ' + task.id + ' 正在使用该工作区范围，请等它释放后再写入。'
+        // For preemptive files a running task can be a waiter. Only its
+        // published lease, not the request itself, makes it the owner.
+        if (!task.goalId && task.preemptiveFiles?.length && task.writeScopes.length) {
+          const held = task.writeScopes.filter(path => !task.preemptiveFiles?.includes(path) || resources.fileHeld(tree, path))
+          if (!held.length || !scopedConflict({ writeScopes }, { writeScopes: held })) continue
+        } else if (!scopedConflict({ writeScopes }, task)) continue
+        return '[PSTACK_WORKSPACE_BUSY] 后台任务 ' + task.id + ' 正在使用该工作区范围，请等它释放后再写入。'
       }
     }
     return undefined
   }
 
-  async function foregroundWrite<T>(cwd: string, args: WriteArgs, execute: () => Promise<T>, name?: string) {
+  async function foregroundWrite<T>(session: Session, cwd: string, args: WriteArgs, execute: () => Promise<T>, name?: string, caller?: AbortSignal) {
     for (const [id, directory] of restoring) {
       if (directory === cwd && !await load(id, { quiet: true })) throw Error('Resource coordinator unavailable')
     }
     const writes = foreground.get(cwd)
-    if (!writes || ![...trees.values()].some(t => t.cwd === cwd && t.data.enabled && t.data.tasks.some(unfinished))) return execute()
+    if (!writes || (!writes.size && ![...trees.values()].some(t => t.cwd === cwd && t.data.enabled && t.data.tasks.some(unfinished)))) return execute()
     const paths = foregroundScopes(cwd, args, name)
-    await withCwdLock(cwd, async () => {
-      const conflict = foregroundDenial(cwd, paths)
-      if (conflict) throw Error(conflict)
-      writes.add(paths)
-    })
-    try { return await execute() }
-    finally {
-      writes.delete(paths)
-      wakePeers(cwd)
+    const priority = priorityEdit(session, paths, name)
+    const signal = caller ? AbortSignal.any([shutdown.signal, caller]) : shutdown.signal
+    const entry: ForegroundWrite = { sessionId: session.id, writeScopes: paths, since: Date.now(), waiting: true }
+    try {
+      // Publish priority before yielding to a release or a new grant. Keep
+      // the same place through retries and the single native invocation.
+      if (priority) writes.add(entry)
+      while (entry.waiting) {
+        signal.throwIfAborted()
+        await withCwdLock(cwd, async () => {
+          signal.throwIfAborted()
+          if (priority && (!runtime.isLite?.(session) || cwdOf(session) !== cwd ||
+              foregroundScopes(cwd, args, name)[0] !== paths[0])) throw Error('Lite 会话或写入目标已变化，请重新确认文件。')
+          const conflict = foregroundDenial(cwd, paths, entry)
+          if (conflict) {
+            if (priority) return
+            throw Error(conflict)
+          }
+          entry.waiting = false
+          writes.add(entry)
+        })
+        // Yield the event loop and release the directory mutex between attempts.
+        if (entry.waiting) await delay(100, undefined, { signal })
+      }
+      signal.throwIfAborted()
+      return await execute()
+    } finally {
+      if (writes.delete(entry)) {
+        wakePeers(cwd)
+        // File-pool waiters are already running, so a graph wake alone
+        // may have no task transition to drive their next allocation.
+        for (const tree of trees.values()) if (tree.cwd === cwd && tree.waiters?.size && !shutdown.signal.aborted)
+          void locked(tree.session.id, () => resources.drain(tree)).catch(error => warn(message(error)))
+      }
     }
   }
-
   const service = {
+    liteWait(id: string) {
+      for (const writes of foreground.values()) for (const entry of writes) {
+        if (entry.waiting && entry.sessionId === id && entry.writeScopes[0])
+          return { file: entry.writeScopes[0], seconds: Math.max(0, Math.floor((Date.now() - entry.since) / 1000)) }
+      }
+      return undefined
+    },
     units,assignment, full, optimizeWorkers: optimizer.optimize, scanCapabilities: optimizer.pool.scan,
     async reviewContext(session: Session, writingEvidence: import("./file-attribution.mjs").WritingEvidence[], taskId: string) {
       const job = assignment(session)
@@ -598,9 +644,9 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
     },
     // Recheck at dispatch under the same lock as acquisition and release.
     // Never hold that lock across native I/O or a nested tool invocation.
-    async withWriteLease<T>(session: Session, cwd: string, args: WriteArgs, execute: (create?:boolean) => Promise<T>, name?:string) {
+    async withWriteLease<T>(session: Session, cwd: string, args: WriteArgs, execute: (create?:boolean) => Promise<T>, name?:string, signal?:AbortSignal) {
       const job = assignment(session)
-      if (!job) return foregroundWrite(cwd, args, execute, name)
+      if (!job) return foregroundWrite(session, cwd, args, execute, name, signal)
       if (!job.goalId && !job.preemptiveFiles?.length) return execute()
       const id = job.coordinatorSessionId
       let create=false
@@ -723,7 +769,13 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
     },
     writeDenial(session: Session, cwd: string, args: WriteArgs,name?:string) {
       const job = assignment(session)
-      if (!job) return foreground.has(cwd) ? foregroundDenial(cwd, foregroundScopes(cwd, args, name)) : undefined
+      if (!job) {
+        if (!foreground.has(cwd)) return
+        const paths = foregroundScopes(cwd, args, name)
+        // Only the asynchronous execution hook can wait. Guard checks
+        // must neither reserve a place nor reject a waitable Lite edit.
+        return priorityEdit(session, paths, name) ? undefined : foregroundDenial(cwd, paths)
+      }
       const path = args?.file_path ?? args?.path
       if (typeof path !== 'string') return '共享工作区请使用带文件路径的 write 或 edit。'
       const target = relative(job.cwd, resolve(cwd, path)).normalize('NFC')

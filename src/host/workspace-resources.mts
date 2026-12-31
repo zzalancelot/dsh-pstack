@@ -1,4 +1,5 @@
 import { leaseIndex } from './workspace-leases.mjs'
+import { foregroundConflict } from './workspace-scheduler.mjs'
 import type { Lock, Save, Tree, Task } from './workspace-domain.mjs'
 import { isRecord } from '../shared/contracts.mjs'
 
@@ -251,7 +252,8 @@ export function createResourceScheduler(save: Save, shutdown: AbortSignal, locke
       const history = requestHistory(task)
       const resources: Unit[] = [], blocked: string[] = []
       for (const { name, candidates } of request.pools) {
-        const id = candidates.find(id => !busy.has(id))
+        const file = task.preemptiveFiles?.find(path => filePool(path) === name)
+        const id = file && foregroundConflict(tree, { writeScopes: [file] }) ? undefined : candidates.find(id => !busy.has(id))
         if (id) resources.push({ name, id })
         else blocked.push(name)
       }
@@ -385,5 +387,9 @@ export function createResourceScheduler(save: Save, shutdown: AbortSignal, locke
     task[pending]?.finish(null, new Error('Resource task has stopped'))
     delete task.resourceLease
   }
-  return { request, drain, retire, publish, recover: leases.recover, exclusive: leases.exclusive }
+  // A release can still roll back until the atomic save commits.
+  function fileHeld(tree: Tree, path: string) {
+    return leases.directory(tree.cwd).get(tree.session.id)?.has(filePool(path)) === true
+  }
+  return { request, drain, retire, publish, fileHeld, recover: leases.recover, exclusive: leases.exclusive }
 }

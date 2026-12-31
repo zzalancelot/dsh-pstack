@@ -262,7 +262,7 @@ function loadClient({ gate = 'gated', host = {}, notes = new Map(), withEffect =
         ? { ok: true, group: JSON.parse(JSON.stringify(host.collaboration ?? null)) }
         : String(url).includes('/audit') ? { ok: true, audit: JSON.parse(JSON.stringify(host.audit ?? null)) }
         : String(url).includes('/mode')
-        ? { ok: true, mode: host.mode ?? '', sessionMode: host.sessionMode, known: host.mode !== undefined, execution: host.execution ?? null, taskMode: host.taskMode === true,
+        ? { ok: true, mode: host.mode ?? '', sessionMode: host.sessionMode, liteWait: host.liteWait, known: host.mode !== undefined, execution: host.execution ?? null, taskMode: host.taskMode === true,
           taskModeAvailable: host.taskModeAvailable !== false,
           taskSwitchLocked: host.taskSwitchLocked === true, taskSwitchLockedReason: host.taskSwitchLockedReason ?? '', asked: 'fixture', onRecord: [] }
         : String(url).includes('/models')
@@ -719,6 +719,17 @@ if (mark !== undefined) {
   if (lite?.type !== 'span' || lite.children.length !== 1 || lite.children[0] !== 'Lite' ||
       lite.props?.onClick || lite.props?.role || lite.props?.tabIndex != null)
     failures.push('confirmed Lite should render only a passive label')
+  host.liteWait = { file: 'src/job.ts', seconds: 3 }
+  instance.poll()
+  await instance.settle()
+  const waiting = render()
+  if (waiting?.props?.role !== 'status' || !waiting.props.title.includes('src/job.ts') ||
+      !JSON.stringify(waiting).includes('等待写锁') || !waiting.children.at(-1).children.includes(3))
+    failures.push('Lite lock wait should show progress and the target file')
+  delete host.liteWait
+  instance.poll()
+  await instance.settle()
+  if (render()?.children[0] !== 'Lite') failures.push('released Lite lock left a stale wait indicator')
   if (render('fixture', '/pstack')?.props?.['data-pstack-mode-mark'] !== '')
     failures.push('entry preview did not replace the Lite label')
   if (render('fixture', '/pstack-off') !== null) failures.push('exit preview exposed the Lite label')

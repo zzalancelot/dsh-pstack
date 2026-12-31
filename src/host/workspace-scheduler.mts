@@ -43,10 +43,12 @@ export function scopedConflict(a: Scope, b: Scope) {
   )
 }
 // A foreground shell reserves the whole workspace with an empty scope list.
-export function foregroundConflict(tree: Tree, task: Scope) {
-  return !!tree.foreground?.size && [...tree.foreground].some(writeScopes => scopedConflict(task, { writeScopes }))
+export function foregroundConflict(tree: Tree, task: Scope & { granted?: boolean }) {
+  // Queued Lite edits stop *new* grants. An owner already granted the
+  // file must still be able to start, finish its work and release it.
+  return !!tree.foreground?.size && [...tree.foreground].some(write =>
+    !(task.granted && write.waiting) && scopedConflict(task, write))
 }
-
 // A Full worker parked purely on scope contention (with all explicit
 // dependencies already satisfied) raises a writer barrier so younger
 // overlapping tasks cannot repeatedly cut ahead and starve it.

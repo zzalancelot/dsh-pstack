@@ -66,6 +66,10 @@ Authorization does not prove execution or adapter support for explicit model sel
 
 Leaving Full keeps its background runtime active. Concurrent tasks continue and existing file locks remain in effect. For example, while workers run tests, you can fix a typo in an unlocked README. Submit `/pstack` again to restore Standard or Full according to the session settings.
 
+Lite keeps context filtering and authorized host tools. When a file edit needs a lock, the composer shows the filename and elapsed wait. The current holder finishes first. If A holds the lock and B and C are waiting, the order becomes A → Lite → B → C. If B has already acquired the lock, Lite waits for B to release it. Lite edits to the same file run in arrival order.
+
+Stop the current operation to cancel the wait. Other files can still be edited independently. Bash commands and patches have no reliable single target, so they still check the entire workspace and report conflicts immediately.
+
 Sessions that never entered pStack or received only `/pstack-off` stay unlabeled. Automatic workflow injection and automatic exit after a single task do not trigger Lite.
 
 `/pstack-off` is a native command without arguments. It waits for the foreground agent to become idle and records the exit. With billion-context enabled, it saves a one-time rule for the current agent to run `acp_status`, compress eligible consumed ranges with `compress`, and confirm the result before answering the next request. No eligible range means skip; unavailable or failing tools mean report and continue with retained history. Native compaction is not stacked with ACP. The command starts no extra model turn and does not claim compression already happened. Without billion-context, it attempts one native compaction when history exceeds `exitCompactMinTokens` (8000 tokens by default); short histories skip compaction. Missing host services or failures are reported while exit still succeeds. Follow-up work uses the same agent. Exiting does not revoke the recorded model policy.

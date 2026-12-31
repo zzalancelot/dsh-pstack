@@ -624,7 +624,7 @@ export function registerSessionRuntime(ctx: RuntimeContext, settings: Settings, 
       const job = owner && service?.assignment(owner)
       const nativeShell = shellWriter(exec.name) && (!job || job.nativeLite)
       const dispatch = owner && (fileWriter(exec.name) || nativeShell) && service?.withWriteLease
-        ? () => service.withWriteLease(owner, cwdOf(exec.agent), exec.arguments, create=>create?createNative(exec,next):next(), owner===exec.agent.session?exec.name:undefined)
+        ? () => service.withWriteLease(owner, cwdOf(exec.agent), exec.arguments, create=>create?createNative(exec,next):next(), owner===exec.agent.session?exec.name:undefined, exec.signal)
         : next
       if (!state || !active({ session: owner }) || (owner !== exec.agent.session && !state.childRuns[exec.agent.session.id])) return dispatch()
       const key = owner.id, peers = mutators.get(key) ?? new Set(), marker = { overlaps: peers.size > 0 }

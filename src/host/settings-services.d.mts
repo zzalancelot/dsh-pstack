@@ -63,6 +63,7 @@ export interface Tasks {
   taskSwitchLock?(session: string): Promise<{ code?: string; locked: boolean; reason: string }>
   unavailableReason?(): string | null
   isWorker?(session: string): boolean
+  liteWait?(session: string): { file: string, seconds: number } | undefined
   scanCapabilities?(input: { category: unknown; mode: unknown; idle?: unknown }, agent?: ScopedAgent): Promise<unknown>
   optimizeWorkers?(settings: Settings): Promise<object>
 }
