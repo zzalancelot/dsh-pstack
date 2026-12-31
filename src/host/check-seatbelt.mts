@@ -9,7 +9,12 @@ interface CheckScope {
   inner: string
   scratch?: string
   reads?:string
-  loopback: boolean
+  loopback: false | number
+}
+// A user-specified HTTP read does not authorize binding or scanning ports.
+export function networkPolicy(port:false|number){
+  if(port!==false && (!Number.isInteger(port)||port<1||port>65535))throw Error('Invalid loopback port')
+  return '(deny network*)'+(port?'(allow network-outbound (remote ip "localhost:'+port+'"))':'')
 }
 const active = new AsyncLocalStorage<CheckScope>()
 const bindings = new WeakMap<SeatbeltProvider, { count: number, restore(): void }>()
@@ -28,8 +33,8 @@ export function composeSeatbelt(argv: string[], scope: CheckScope) {
   const exceptions = '(literal "/dev/null")' + (scope.scratch ? ' (subpath ' + JSON.stringify(scope.scratch) + ')' : '')
   // Never grant scratch access when the host is read-only.
   const writes = '(deny file-write* (require-not (require-any ' + exceptions + ')))'
-  const local = '(allow network-bind (local ip "localhost:*"))(allow network-inbound (local ip "localhost:*"))(allow network-outbound (remote ip "localhost:*"))'
-  return [binary, flag, profile + ' ' + writes + (scope.reads??'') + '(deny network*)' + (scope.loopback ? local : ''), separator, shell, option, scope.inner]
+  const local = networkPolicy(scope.loopback)
+  return [binary, flag, profile + ' ' + writes + (scope.reads??'') + local, separator, shell, option, scope.inner]
 }
 
 // Optional experiment boundary. Deny reads from sibling runs, the evaluator,

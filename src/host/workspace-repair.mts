@@ -1,3 +1,4 @@
+import {recoveryDecision} from './worker-recovery.mjs'
 import { createHash } from 'node:crypto'
 import type { Goal, GoalTask, Task } from './workspace-domain.mjs'
 import { workerPolicy } from './workspace-policy.mjs'
@@ -11,8 +12,9 @@ export function repairDecision(goal: Goal, group: GoalTask[], review: Task, owne
   const readOnly = workerPolicy(goal, owner).readOnly
   const block = (route: string, reason: string) => ({ block: { review: review.id, owner: owner.id, route, reason } })
   if (issue === 'state') return block('coordinator', issue)
-  if (issue === 'resource') return block('scheduler', issue)
-  if (issue === 'approval') return block('approval', issue)
+  const decision=recoveryDecision({waiting:issue==='resource',approval:issue==='approval',defect:true})
+  if (decision==='wait-reread') return block('scheduler','resource')
+  if (decision==='await-approval') return block('approval','approval')
   if (issue === 'evidence') return block('verifier', issue)
   if (readOnly && (goal.parallel || issue === 'implementation')) return block('coordinator', 'read-only-owner')
   if (!goal.parallel) return {}

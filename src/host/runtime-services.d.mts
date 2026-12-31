@@ -46,8 +46,8 @@ export interface Work extends CloseoutWorkspace {
     status(id: string): unknown
     reopen(session: Session, review: DeliveryReview, job: {taskId:string; reportVersion:number}): Promise<unknown>
   }
-  writeDenial(session: Session, cwd: string, args: Arguments): string | undefined
-  withWriteLease(session: Session, cwd: string, args: Arguments, next: () => Promise<Result>): Promise<Result>
+  writeDenial(session: Session, cwd: string, args: Arguments, name?:string): string | undefined
+  withWriteLease(session: Session, cwd: string, args: Arguments, next: (create?:boolean) => Promise<Result>, name?:string): Promise<Result>
   resourceDenial(session: Session, exec: Execution): string | undefined
   reviewContext(session: Session, evidence: import("./file-attribution.mjs").WritingEvidence[], taskId: string): Promise<ReviewContext | undefined>
   participants(id: string): {id: string; label: string}[]
@@ -103,6 +103,7 @@ export type RuntimeEvent = Event & LedgerEvent & {
   }
 }
 interface Events {
+  'fs/write-intent': [unknown,Execution,()=>Promise<{kind:string}|undefined>]
   'session/event': [Session, RuntimeEvent]
   'subagent/start': [Child]
   'subagent/end': [Child]
@@ -122,7 +123,7 @@ export type RuntimeContext = {
     interrupt(id: string, request: {kind:'user'}): Promise<unknown>
   } | undefined
   get(name: 'tools'): Environment
-  on<K extends keyof Events>(name: K, listener: (...args: Events[K]) => unknown): void
+  on<K extends keyof Events>(name: K, listener: (...args: Events[K]) => unknown, options?:{prepend:boolean}): void
 } & PreflightContext & HistoryContext
 
 export interface Updates {

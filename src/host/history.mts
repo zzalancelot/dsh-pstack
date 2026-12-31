@@ -1,6 +1,5 @@
 import type { CommandAgent, SessionContext, Session } from './session-services.mjs'
 import type { Tools } from './tool-surface.mjs'
-import { errorMessage } from '../shared/contracts.mjs'
 
 interface Call { type: 'tool-call'; name: string; arguments: string; id: string }
 interface HistoryMessage {
@@ -15,15 +14,12 @@ interface Row {
   sourceEventSeqs: number[]
   surfaceOp?: 'append' | {op: string; startSeq: number}
 }
-type Change = ['compaction/prune', { shadowedSeqs: number[]; shadowedTokenCount: number; shadowedRange: { start: number; end: number } }] |
-  ['user/message', object, { surfaceOp: {op: 'replace'; startSeq: number; endSeq: number}; sourceEventSeqs: number[] }]
 type HistorySession = Session & {
   surface: { nodes: number[] }
   inheritedEventCount: number
   readEvents(): Promise<Row[]>
   deriveEventMessage(event: Row): unknown
   isOwnSeq(seq: number): boolean
-  append(batch: Change[]): void
 }
 export type HistoryAgent = CommandAgent & { session: HistorySession }
 interface Execution { agent: HistoryAgent; signal: AbortSignal }
@@ -31,11 +27,8 @@ interface Query { id: number; offset?: number; find?: string }
 export type HistoryContext = {
   get(key: 'tools'): Tools<[Query, Execution], HistoryAgent> & { get?(name: string, agent: HistoryAgent): unknown }
 } & SessionContext
-// DSH keeps the immutable events. Replace only complete, old tool exchanges
-// on its model surface, using the native shadow-price + replacement protocol.
-import { randomUUID } from 'node:crypto'
+// Read-only compatibility for visible indexes left by earlier pStack versions.
 import { registerPublicTool } from './tool-surface.mjs'
-import { billionContextPresent } from './exit-mode.mjs'
 
 const tools = new Set(['read', 'read_file', 'grep', 'glob', 'ls', 'list_directory', 'search_files', 'bash', 'job_output'])
 const marker = 'pstack-history-v1'
@@ -68,94 +61,6 @@ function exchange(rows: Row[], start: number) {
     calls.delete(id)
   }
   return { end, turn, results }
-}
-
-function eligibleTurns(events: Row[], turn: number) {
-  const eligible = new Set<number>()
-  let current, managed, final, compacting = false
-  for (const { type, data, surfaceOp } of events) {
-    if (type === 'compaction/start') compacting = true
-    if (type === 'compaction/end') compacting = false
-    if (type === 'turn/start') {
-      current = data.turn
-      managed = final = false
-    }
-    if (type === 'user/message' && surfaceOp === 'append') {
-      if (data.source?.kind === 'pstack-audit') managed = true
-      if (data.source?.kind === 'skill-invocation' && data.source.name === 'pstack-off') managed = false
-    }
-    if (type === 'assistant/message') {
-      final = data.turn === current && !data.interrupted && data.message.content.some(p => p.type === 'text' && p.text.trim()) &&
-        !data.message.content.some(p => p.type === 'tool-call')
-    }
-    if (type === 'turn/end') {
-      if (managed && final && current === data.turn && current < turn - 1 && data.reason?.kind === 'completed') eligible.add(current)
-      current = undefined
-    }
-  }
-  return !compacting && current === turn ? eligible : new Set<number>()
-}
-
-export function historyPlan(events: Row[], nodes: number[], turn: number, price: (message: object) => number) {
-  const eligible = eligibleTurns(events, turn)
-  if (!eligible.size) return []
-  const rows: Row[] = []
-  for (const seq of nodes) {
-    const row = events[seq]
-    if (!row) return []
-    rows.push(row)
-  }
-  // Even an otherwise valid local pair is unsafe if a different step
-  // crosses the cut. Be conservative with incomplete or corrupt surfaces.
-  const pending = new Set()
-  for (const row of rows) {
-    if (row?.type === 'assistant/message') {
-      if (pending.size) return []
-      for (const part of row.data.message.content) {
-        if (part.type !== 'tool-call') continue
-        if (!part.id || pending.has(part.id)) return []
-        pending.add(part.id)
-      }
-    } else if (row?.type === 'tool/result' && !pending.delete(row.data.message.source?.callId)) return []
-  }
-  if (pending.size) return []
-  const inputs: Change[] = []
-  let saved = 0, total = 0
-  const costs = rows.map(row => {
-    const message = row.type === 'user/message' ? row.data : row.data.message
-    const cost = message.content.length ? price(message) : 0
-    total += cost
-    return cost
-  })
-  for (let start = 0; start < rows.length;) {
-    let end = start, group
-    const counts = new Map<string, number>()
-    while ((group = exchange(rows, end)) && eligible.has(group.turn) && rows[start]?.data.turn === group.turn) {
-      for (const { call } of group.results) counts.set(call.name, (counts.get(call.name) ?? 0) + 1)
-      end = group.end
-    }
-    if (end === start) { start++; continue }
-    const shadowedSeqs = nodes.slice(start, end)
-    const shadowedTokenCount = costs.slice(start, end).reduce((n, cost) => n + cost, 0)
-    const first = shadowedSeqs[0], last = shadowedSeqs.at(-1)
-    if (first === undefined || last === undefined) return []
-    const label = [...counts].map(([tool, n]) => tool + '×' + n).join(', ')
-    const index = {
-      id: randomUUID(), role: 'user', source: { kind: 'pstack-audit', form: 'notice', archive: marker, first,
-        summary: 'pstack 历史工具记录' },
-      content: [{ type: 'text', text: `Past turn ${rows[start]?.data.turn}: ${label}. Use pstack_recall(id=${first}) for details before relying on old results.` }],
-    }
-    const gain = shadowedTokenCount - price(index)
-    if (gain >= 512) {
-      inputs.push(['compaction/prune', { shadowedRange: { start: first, end: last }, shadowedSeqs, shadowedTokenCount }],
-        ['user/message', index, { surfaceOp: { op: 'replace', startSeq: first, endSeq: last }, sourceEventSeqs: shadowedSeqs }])
-      saved += gain
-    }
-    start = end
-  }
-  // Replacing a prefix can break a provider cache. Amortize that cost across
-  // turns instead of rewriting a rolling window on every model request.
-  return saved >= 32768 && saved >= total / 4 ? inputs : []
 }
 
 export async function recallHistory(session: HistorySession, { id, offset = 0, find }: Query) {
@@ -199,7 +104,7 @@ export function registerHistory(ctx: HistoryContext, allowed: (agent: HistoryAge
   const supported = (session: HistorySession) => !session.header?.parentSession && session.header?.origin !== 'subagent' &&
     session.inheritedEventCount === 0 && typeof session.readEvents === 'function' && typeof session.isOwnSeq === 'function'
   const visible = (agent: HistoryAgent) => supported(agent.session) && allowed(agent) &&
-    (typeof ctx.get('tokenMeter')?.estimateMessage === 'function' || agent.session.deriveMessages().some(isIndex))
+    agent.session.deriveMessages().some(isIndex)
   registerPublicTool(registry, {
     name: 'pstack_recall', description: 'Read past tool data only. Optional literal find filters calls. Page with nextOffset and same filter.',
     parameters: { type: 'object', additionalProperties: false, required: ['id'], properties: {
@@ -214,28 +119,4 @@ export function registerHistory(ctx: HistoryContext, allowed: (agent: HistoryAge
       return recallHistory(exec.agent.session, args)
     },
   }, visible)
-  return async ({ agent, signal, turn }: Execution & {turn: number}) => {
-    if (signal.aborted || !Number.isSafeInteger(turn) || turn < 3) return
-    try {
-      const session = agent.session
-      const meter = ctx.get('tokenMeter')
-      if (!visible(agent) || !meter?.estimateMessage || !session.surface?.nodes ||
-          !registry.get?.('pstack_recall', agent) || billionContextPresent(ctx, agent)) return
-      const events = await session.readEvents()
-      if (signal.aborted || events.length !== session.seq || !visible(agent)) return
-      const nodes = [...session.surface.nodes]
-      const batch = historyPlan(events, nodes, turn, message => meter.estimateMessage(message))
-      // Don't make an earlier version of projected content recoverable.
-      for (const [type, data] of batch) {
-        if (type !== 'compaction/prune') continue
-        for (const seq of data.shadowedSeqs) {
-          const event = events[seq]
-          if (!event || session.deriveEventMessage(event) !== event.data.message) return
-        }
-      }
-      if (batch.length) session.append(batch)
-    } catch (error) {
-      ctx.logger?.warn?.('pstack history skipped: ' + errorMessage(error))
-    }
-  }
 }

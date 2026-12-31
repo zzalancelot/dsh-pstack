@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { composeSeatbelt, withSeatbelt } from '../lib/check-seatbelt.mjs'
 
 const base = '(version 1) (allow default) (deny file-write*) (allow file-write* (literal "/dev/null"))'
-const scope = { command: 'wrapped', inner: 'node --test', loopback: false, scratch: '/private/tmp/check' }
+const scope = { command: 'wrapped', inner: 'node --test', loopback: false as const, scratch: '/private/tmp/check' }
 const request = (profile = base, command = scope.command) =>
   ['sandbox-exec', '-p', profile, '--', 'bash', '-c', command]
 
@@ -14,7 +14,10 @@ test('Seatbelt keeps host restrictions and only combines matching local checks',
   assert.ok(combined[2].startsWith(base))
   assert.match(combined[2].slice(base.length), /deny file-write.*require-not.*deny network/)
   assert.doesNotMatch(combined[2].slice(base.length), /allow /)
-  assert.match(composeSeatbelt(original, { ...scope, loopback: true })[2], /localhost/)
+  const granted = composeSeatbelt(original, { ...scope, loopback: 18443 })[2]
+  assert.match(granted, /localhost:18443/)
+  assert.doesNotMatch(granted, /network-bind|network-inbound|localhost:\*/)
+  assert.throws(()=>composeSeatbelt(original,{...scope,loopback:70000}),/Invalid loopback port/)
   for (const other of [request(base + ' (deny network*)'), request(base, 'other'), ['bash', '-c', scope.command],
     request('(version 1) (allow default)'), [...original, 'more']])
     assert.equal(composeSeatbelt(other, scope), other)

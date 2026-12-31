@@ -4057,7 +4057,10 @@ test('Full runtime checks bind evidence to host output and quote scripts inside 
     command = JSON.parse(request.calls[0].arguments).command
     return { results: [{ result: { value: { exitCode: 0, stdout: { text: output } } } }] }
   }
-  await assert.rejects(check.execute({ suite: 'node', script: 'pwd' }, exec), /do not accept/)
+  const correction=await check.execute({ suite: 'node', script: 'pwd' }, exec)
+  assert.equal(correction.code,'PSTACK_ARGUMENTS')
+  assert.match(correction.reason,/do not accept/)
+  assert.equal(command,'')
   const args = { suite: 'runtime', script: "printf '%s' ready" }
   const proof = await check.execute(args, exec)
   assert.equal(proof.passed, true)
@@ -4090,9 +4093,9 @@ test('Full checks reject missing manifests and reuse only requested current proo
   const f = await fullFixture(t)
   const task = await f.start('proof')
   const run = (suite: string) => f.definitions.get('pstack_check').definition.execute({ suite, reuse: true }, { agent: f.agents.get(task.sessionId) })
-  await assert.rejects(run('npm'), /PSTACK_NO_MANIFEST/)
+  assert.equal((await run('npm')).code,'PSTACK_NO_MANIFEST')
   await writeFile(join(f.cwd, 'package.json'), JSON.stringify({ scripts: { test: 'node --test' } }))
-  await assert.rejects(run('check'), /PSTACK_NO_SCRIPT/)
+  assert.equal((await run('check')).code,'PSTACK_NO_SCRIPT')
   await f.check(task)
   assert.equal((await run('node')).reused, true)
   const tree = JSON.parse(await readFile(join(f.cwd, '.pstack/workspace-tasks/root.json'), 'utf8'))
@@ -4126,7 +4129,7 @@ test('Full Linux fallback stops repeated empty discovery before another shell ca
     return { results: [{ result: { value: { exitCode: 0, stdout: { text: 'tests 0' } } } }] }
   }
   for (let i = 0; i < 2; i++) assert.equal((await f.check(a)).passed, false)
-  await assert.rejects(f.check(a), /PSTACK_EMPTY_SUITE/)
+  assert.equal((await f.check(a)).code,'PSTACK_EMPTY_SUITE')
   assert.equal(calls, 2)
 })
 
@@ -4135,7 +4138,8 @@ test('Full build runs in scratch with private Gradle state and no external netwo
   f.services.tools.execute = async (request: Fixture) => {
     const command = JSON.parse(request.calls[0].arguments).command
     assert.match(command, /GRADLE_USER_HOME=.*PSTACK_TASK_BUILD.*GRADLE_RO_DEP_CACHE/s)
-    assert.match(command, /--unshare-net|deny network.*localhost/)
+    assert.match(command, /--unshare-net|deny network/)
+    assert.doesNotMatch(command,/allow network/)
     return { results: [{ result: { value: { exitCode: 0, stdout: { text: 'built' } } } }] }
   }
   const result = await f.definitions.get('pstack_check').definition.execute({ suite: 'build', script: 'make' },
@@ -4649,7 +4653,7 @@ test('Full skill delivery rejects a stale assignment and a changed skill policy'
   await assert.rejects(pending, /Stale skill request/)
 })
 
-test('Full research inventory uses scoped read permissions, pages results and refuses stale evidence', async t => {
+test('Full research inventory uses native reads and refuses stale evidence', async t => {
   const f = await fullFixture(t)
   await mkdir(join(f.cwd, 'lib'))
   await writeFile(join(f.cwd, 'lib', 'a.test.js'), 'a')
@@ -4675,19 +4679,11 @@ test('Full research inventory uses scoped read permissions, pages results and re
   assert.equal(stats.tests, 1)
   assert.deepEqual(stats.extensions, { '.js': 1, '(none)': 1 })
   assert.equal(result.passed, true)
-  const file = '<path>package.json</path>\n<type>file</type>\n<content>\n1: ' + 'a'.repeat(5000) + '\n2: last\n</content>'
-  const render = (text: string) => f.ctx.hooks.get('tools/post-execute')({ agent, name: 'read' },
-    { content: [{ type: 'text', text }] }, async () => ({ kind: 'accept' }))
-  assert.equal((await render(file)).content[0].text, file)
-  assert.match((await render(file.replace('last', 'x'.repeat(8192)))).content[0].text, /"offset":4096/)
-  const large = 'a'.repeat(4096) + 'remaining'
-  const rendered = await f.ctx.hooks.get('tools/post-execute')({ agent, name: 'read' },
-    { content: [{ type: 'text', text: large }] }, async () => ({ kind: 'accept' }))
-  const message = rendered.content[0].text
-  assert.ok(!message.includes('remaining'))
-  const page = JSON.parse(message.match(/pstack_work (\{.+\})/)[1])
-  assert.match((await f.work(task, page)).text, /^remaining/)
-  await assert.rejects(f.work(task, { ...page, offset: -1 }), /unavailable/)
+  assert.equal(f.ctx.hooks.has('tools/post-execute'), false)
+  const definition = f.definitions.get('pstack_work').definition
+  assert.doesNotMatch(JSON.stringify(definition.parameters), /pageId|"page"/)
+  assert.doesNotMatch(definition.description, /pageId/)
+  await assert.rejects(f.work(task, {action:'page', pageId:'read-96',offset:0}), /Unknown worker action/)
   await writeFile(join(f.cwd, 'lib', 'README'), 'changed')
   await assert.rejects(f.work(task, { action: 'report', verdict: 'PASS', evidence: 'old' }), /Current passing/)
   await check()
@@ -4933,7 +4929,7 @@ test('Full evidence index replays only authorized original lines from the curren
   await assert.rejects(f.work(review, query), /changed/)
 })
 
-test('Full verification issues reopen read-only acceptance, preserve reports and bound revisions', async t => {
+test('Full verification issues reopen read-only acceptance, retain evidence without a report revision cap', async t => {
   const f = await fullFixture(t)
   const task = await f.start('work')
   await f.finish(task)
@@ -4945,21 +4941,20 @@ test('Full verification issues reopen read-only acceptance, preserve reports and
   await f.check(review)
   await submit('first')
   const first = current()
-  assert.equal((await reopen(first)).status, 'revision')
+  assert.equal((await reopen(first)).status, 'reopened')
   assert.equal(current().context.policy.readOnly, true)
   await f.check(review)
   await submit('second')
   await assert.rejects(reopen(first), /Stale/)
-  assert.equal((await reopen(current())).remaining, 0)
+  assert.equal((await reopen(current())).status, 'reopened')
   await submit('third')
-  assert.equal((await reopen(current())).status, 'BLOCKED')
-  f.stop(review)
-  await f.sync()
+  assert.equal((await reopen(current())).status, 'reopened')
+  assert.equal(current().context.policy.readOnly, true)
+  await submit('fourth')
   const final = (await f.view()).goals[0].tasks[1]
-  assert.equal(final.status, 'failed')
-  assert.match(final.error, /修订次数/)
-  assert.deepEqual(final.reportHistory.map((v: Fixture) => v.report.evidence), ['first','second'])
-  assert.equal(final.report.version, 3)
+  assert.deepEqual(final.reportHistory.map((v: Fixture) => v.report.evidence), ['first','second','third'])
+  assert.equal(final.report.version, 4)
+  assert.equal(final.stopReason, undefined)
 })
 
 test('Full enforces the per-stage model budget before another request and surfaces BLOCKED', async t => {
@@ -4977,7 +4972,7 @@ test('Full enforces the per-stage model budget before another request and surfac
   assert.match(done.error, /模型请求/)
 })
 
-test('Stage limits count original messages and stop repeated capability failures, with a shared L2 and L3 round limit', async () => {
+test('Stage limits count original messages and respect opt-in failure limits, with a shared L2 and L3 round limit', async () => {
   const { stageUsage, stopReason } = await import('../lib/stage-limits.mjs')
   const { stageLimits } = normalizeConfig({})
   const events: Fixture[] = [{ type: 'assistant/message', data: { usage: { inputTokens: 10, cacheReadTokens: 30, outputTokens: 10 } } }]
@@ -4990,7 +4985,8 @@ test('Stage limits count original messages and stop repeated capability failures
   events.push({ ...events.at(-1), surfaceOp: { op: 'replace' } })
   assert.equal(stopReason(stageUsage(events), {}, stageLimits), undefined)
   result('unavailable')
-  assert.match(stopReason(stageUsage(events), {}, stageLimits), /filesystem.read/)
+  assert.equal(stopReason(stageUsage(events), {}, stageLimits), undefined)
+  assert.match(stopReason(stageUsage(events), {}, { ...stageLimits, failures: 2 }), /filesystem.read/)
   result('granted')
   const usage = stageUsage(events)
   assert.equal(usage.tokens, 50)
@@ -5000,7 +4996,7 @@ test('Stage limits count original messages and stop repeated capability failures
   assert.match(stopReason(usage, {}, { ...stageLimits, toolCalls: 3 }), /工具调用/)
 })
 
-test('Stage limits allow discovery after parallel missing reads but stop a repeated step', async () => {
+test('Stage limits count parallel missing reads and let the next step recover by default', async () => {
   const { stageUsage, stopReason } = await import('../lib/stage-limits.mjs')
   const { stageLimits } = normalizeConfig({})
   const missing = (step: number, callId: string) => [
@@ -5014,7 +5010,8 @@ test('Stage limits allow discovery after parallel missing reads but stop a repea
   assert.equal(usage.failures.read, 1)
   assert.match(usage.recovery ?? '', /glob/)
   assert.equal(stopReason(usage, {}, stageLimits), undefined)
-  assert.match(stopReason(stageUsage([...events, ...missing(3, 'c')]), {}, stageLimits), /read/)
+  assert.equal(stopReason(stageUsage([...events, ...missing(3, 'c')]), {}, stageLimits), undefined)
+  assert.match(stopReason(stageUsage([...events, ...missing(3, 'c')]), {}, { ...stageLimits, failures: 2 }), /read/)
 })
 
 test('Named suite argument errors in one step allow a correction but count both calls', async () => {
@@ -5037,7 +5034,8 @@ test('Named suite argument errors in one step allow a correction but count both 
   assert.equal(usage.tools, 2)
   assert.equal(usage.failures['pstack_check/arguments'], 1)
   assert.equal(stopReason(usage, {}, stageLimits), undefined)
-  assert.match(stopReason(stageUsage([...events, ...invalid(3, 'node')]), {}, stageLimits), /pstack_check/)
+  assert.equal(stopReason(stageUsage([...events, ...invalid(3, 'node')]), {}, stageLimits), undefined)
+  assert.match(stopReason(stageUsage([...events, ...invalid(3, 'node')]), {}, { ...stageLimits, failures: 2 }), /pstack_check/)
 })
 
 test('Repeated reads get a progress reminder without consuming the failure budget', async () => {
@@ -5098,7 +5096,7 @@ async function stockReport(t: TestContext) {
 test('Full L1 lets a worker correct omitted stage IDs and delivers the calculation once', async t => {
   const { f, task, report, stages, submit, ended } = await stockReport(t)
   const receipt = await submit({ ...report, stages })
-  assert.equal(receipt.status, 'NEEDS_REPORT')
+  assert.equal(receipt.code, 'PSTACK_MISSING_STAGE_CHECK')
   assert.equal(receipt.accepted, false)
   assert.equal(ended(), 0)
   assert.equal((await f.view()).goals[0].tasks[0].report, undefined)
@@ -5120,7 +5118,7 @@ test('Full requests the exact current check ID before accepting a shortened refe
   const { f, task, report, stages, submit, ended } = await stockReport(t)
   const stage = stages[0]
   const receipt = await submit({ ...report, stages: [{ ...stage, checkId: stage.checkId.slice(0, 8) }] })
-  assert.equal(receipt.status, 'NEEDS_REPORT')
+  assert.equal(receipt.code, 'PSTACK_MISSING_STAGE_CHECK')
   assert.equal(receipt.accepted, false)
   assert.ok(receipt.reason.includes(stage.checkId))
   assert.equal(ended(), 0)
@@ -5154,14 +5152,10 @@ test('Full can follow up after a rejected report without approving it or inherit
   assert.equal(follow.tasks[0].checks, undefined)
 })
 
-for (const failure of ['unknown', 'stale', 'exhausted']) test('Full L1 rejects stage omissions with ' + failure + ' proof or budget', async t => {
+for (const failure of ['unknown', 'stale']) test('Full L1 rejects stage omissions with ' + failure + ' proof', async t => {
   const { f, report, stages, submit, ended } = await stockReport(t)
   if (failure === 'unknown') stages[2].checkId = 'unknown'
   if (failure === 'stale') await writeFile(join(f.cwd, 'items.json'), '[]')
-  if (failure === 'exhausted') {
-    Object.assign(f.settings.stageLimits, { revisions: 1 })
-    assert.equal((await submit({ ...report, stages })).status, 'NEEDS_REPORT')
-  }
   const receipt = await submit({ ...report, stages })
   assert.equal(receipt.verdict, 'BLOCKED')
   assert.equal(ended(), 1)
@@ -5183,13 +5177,11 @@ test('Full L1 repairs six rows against five criteria without repeating reads or 
     stages: coverage.slice(0,5).map(name => ({ name, evidence: name, verdict: 'PASS', checkId: check.id })) }
   const receipt = await submit(report)
   assert.equal(ended, 0)
-  assert.equal(receipt.status, 'NEEDS_MAPPING')
+  assert.equal(receipt.code, 'PSTACK_REPORT_FORMAT')
   const draft = await f.tasks.output(f.root, { taskId: task.id })
   assert.equal(draft.verified, false)
   assert.match(draft.text, /full result/)
-  const repair = { action: 'remap', draftId: receipt.draftId, coverage: { C1: [1,2,3,4,5], C2: [1], C3: [2,3,4], C4: [5], C5: [6] } }
-  await assert.rejects(submit({ ...repair, draftId: 'old' }), /editable draft/)
-  await submit(repair)
+  await submit({ ...report, coverage: { C1: 'all', C2: 'manifest', C3: ['top','lib','tests'], C4: 'pool', C5: 'constraints' } })
   assert.equal(ended, 1)
   f.stop(task); await f.sync()
   const goal = (await f.view()).goals[0]
@@ -5216,7 +5208,7 @@ test('Full coverage validates IDs, repeated tagged rows, evidence IDs and histor
   assert.equal(rejectedText({}, [event]), undefined)
 })
 
-test('Full L1 stops after the configured remap allowance and never promotes the rejected report', async t => {
+test('Full L1 ignores legacy revision limits and never promotes invalid submissions', async t => {
   const f = await fullFixture(t)
   Object.assign(f.settings.stageLimits, { revisions: 1 })
   const task = await f.start('inspect', { taskType: 'research', constraints: ['全程只读'], criteria: ['a','b'] })
@@ -5224,18 +5216,19 @@ test('Full L1 stops after the configured remap allowance and never promotes the 
   await f.check(task)
   let ended = false
   const submit = (args: Fixture) => f.definitions.get('pstack_work').definition.execute(args, { agent, concludeTurn() { ended = true } })
-  const first = await submit({ action: 'report', verdict: 'PASS', evidence: 'draft', coverage: { C1: 'one' } })
-  assert.equal(first.status, 'NEEDS_MAPPING')
-  assert.equal(ended, false)
-  const last = await submit({ action: 'remap', draftId: first.draftId, coverage: { C1: 'one' } })
-  assert.equal(last.verdict, 'BLOCKED')
-  assert.ok(ended)
-  f.stop(task); await f.sync()
+  for (let i = 0; i < 4; i++) {
+    const result = await submit({ action: 'report', verdict: 'PASS', evidence: 'draft', coverage: { C1: 'one' } })
+    assert.equal(result.code, 'PSTACK_REPORT_FORMAT')
+    assert.equal(result.accepted, false)
+    assert.equal(result.draftId, undefined)
+    assert.equal(ended, false)
+  }
   const goal = (await f.view()).goals[0]
-  assert.equal(goal.status, 'failed')
   assert.equal(goal.tasks[0].report, undefined)
-  assert.equal(goal.tasks[0].rejectedReports.length, 2)
+  assert.equal(goal.tasks[0].rejectedReports.length, 1)
   assert.equal((await f.tasks.output(f.root, { taskId: task.id })).verified, false)
+  assert.equal((await submit({ action: 'report', verdict: 'PASS', evidence: 'done', coverage: ['one','two'] })).accepted, true)
+  assert.ok(ended)
 })
 
 test('Full exposes only the requested coordinator operations, including execution checks', async t => {
@@ -5553,7 +5546,10 @@ test('Full supplies actionable recovery once and respects the configured tool fa
   agent.session.append('assistant/message', { message: { content: [] } })
   assert.equal((await step({ agent, turn: 1, step: 3 }, enter)).messages.length, 0)
   reject('2')
-  assert.equal((await step({ agent, turn: 1, step: 4 }, enter)).kind, 'reject')
+  assert.equal(f.settings.stageLimits.failures, 0)
+  assert.equal((await step({ agent, turn: 1, step: 4 }, enter)).kind, 'enter')
+  Object.assign(f.settings.stageLimits, { failures: 2 })
+  assert.equal((await step({ agent, turn: 1, step: 5 }, enter)).kind, 'reject')
   f.stop(task)
   await f.sync()
   assert.equal((await f.view()).goals[0].tasks[0].verdict, 'BLOCKED')
@@ -6451,7 +6447,7 @@ test('Full analyst can correct multi-row handoff for a single assignment without
   const agent = f.agents.get(task.sessionId)
   const report = (rows: object[]) => f.definitions.get('pstack_work').definition.execute({
     action: 'report', verdict: 'PASS', evidence: 'plan', plan: JSON.stringify(rows) }, { agent, concludeTurn() {} })
-  assert.equal((await report(analysisRows)).status, 'NEEDS_REPORT')
+  assert.equal((await report(analysisRows)).code, 'PSTACK_HANDOFF_FORMAT')
   assert.equal((await f.view()).goals[0].tasks.length, 1)
   assert.equal((await report(analysisRows.slice(0, 1))).accepted, true)
 })
@@ -6471,7 +6467,7 @@ test('Full requests missing report evidence before deciding PASS', async t => {
   const agent = f.agents.get(task.sessionId)
   const submit = (evidence?: string) => f.definitions.get('pstack_work').definition.execute({
     action: 'report', verdict: 'PASS', evidence, coverage: { C1: [check.id] } }, { agent, concludeTurn() {} })
-  assert.equal((await submit()).status, 'NEEDS_REPORT')
+  assert.equal((await submit()).code, 'PSTACK_INCOMPLETE_REPORT')
   assert.equal((await f.view()).goals[0].tasks[0].report, undefined)
   assert.equal((await submit('Boundaries passed')).accepted, true)
 })
@@ -6526,7 +6522,7 @@ test('Full development requires a fresh passing suite after changes and allows b
   const submit = () => f.definitions.get('pstack_work').definition.execute({
     action: 'report', verdict: 'PASS', evidence: 'tested' }, { agent, concludeTurn() {} })
   const failed = await submit()
-  assert.equal(failed.status, 'NEEDS_CHECK')
+  assert.equal(failed.code, 'PSTACK_CHECK_REQUIRED')
   assert.match(failed.reason, /node/)
   assert.equal((await f.view()).goals[0].tasks[0].report, undefined)
   await f.check(task)
@@ -8204,7 +8200,7 @@ test('Literal check input needs no shell scratch file and preserves the real exi
   assert.match(checkScript('custom', script + '\necho tail'), /<</)
 })
 
-test('An aborted child can resume once after paired reads only on an unchanged grant', async t => {
+test('An aborted child never resumes after paired reads even on an unchanged grant', async t => {
   for (const changed of [false, true]) {
     const f = await fullFixture(t)
     const worker = await f.start('Update data')
@@ -8220,12 +8216,7 @@ test('An aborted child can resume once after paired reads only on an unchanged g
       await f.sync()
     }
     await abort()
-    if (!changed) {
-      const resumed = await f.started(f.tasks.get(f.root, worker.id))
-      assert.equal(resumed.status, "running")
-      assert.equal(resumed.sessionId, worker.sessionId)
-      await abort()
-    }
+    assert.equal(f.calls.filter(([name,args])=>name==='prompt'&&args.sessionId===worker.sessionId).length,1)
     assert.equal((await f.tasks.get(f.root, worker.id)).status, 'failed')
   }
 })
@@ -8338,3 +8329,356 @@ test('installed DSH publishes a complete merged file under the current lease and
     await f.finish(worker)
     assert.equal((await f.tasks.get(f.root, worker.id)).status, 'completed')
   })
+
+// Run the registered checks through their actual sandbox command. The fake
+// DSH filesystem provider consumes the native intent at publication time.
+function native104(f:FullFixture) {
+  const hooks=new Map()
+  const runtime=registerSessionRuntime({...f.ctx,on:(key:string,fn:Hook)=>hooks.set(key,fn)},f.settings,
+    {isActive:(s:Fixture)=>s.active})
+  runtime.attachWorkspaceTasks(f.tasks)
+  let serial=0
+  f.services.tools.execute=async (request:Fixture)=>{
+    const {execFile}=await import('node:child_process')
+    const command=JSON.parse(request.calls[0].arguments).command
+    assert.match(command,/^\/usr\/bin\/(?:sandbox-exec|bwrap) /)
+    return new Promise(resolve=>execFile('/bin/bash',['-c',command],{cwd:f.cwd,timeout:15000,
+      env:{PATH:process.env.PATH,HOME:f.cwd}},(error,stdout,stderr)=>{
+        resolve({results:[{result:{isError:!!error,value:{exitCode:error?.code??0,stdout:{text:stdout},stderr:{text:stderr}}}}]})
+      }))
+  }
+  const check=(worker:WorkerTask,suite:string,script?:string)=>
+    f.definitions.get('pstack_check').definition.execute({suite,script},{agent:f.agents.get(worker.sessionId),
+      signal:new AbortController().signal,callId:'check-'+ ++serial})
+  const write=async(worker:WorkerTask,file_path:string,content:string,before?:()=>Promise<void>)=>{
+    const agent=f.agents.get(worker.sessionId)
+    const exec={agent,name:'write',callId:'create-'+ ++serial,arguments:{file_path,content}}
+    const decision=await hooks.get('tools/pre-execute')(exec,async()=>({kind:'allow'}))
+    if(decision.kind!=='allow')throw Error(decision.reason)
+    return hooks.get('tools/execute')(exec,async()=>{
+      const intent=await hooks.get('fs/write-intent')({},exec,async()=>undefined)
+      assert.equal(intent?.kind,'createIfAbsent')
+      await before?.()
+      await writeFile(join(f.cwd,file_path),content,{flag:'wx'})
+      return {isError:false}
+    })
+  }
+  return {write,check,hooks}
+}
+
+test('104 two turns reuse B, retry only A and publish C after concurrent checks without a worker plan',async t=>{
+  const f=await fullFixture(t)
+  const {write,check,hooks}=native104(f)
+  await writeFile(join(f.cwd,'cart.test.mjs'),"import test from 'node:test';import assert from 'node:assert/strict';test('items',()=>assert.equal([1].length,1))")
+  const batch=await dispatchBatch(f,[
+    {id:'a',prompt:'Fail validation',stopOnExit:1},
+    {id:'b',prompt:'Check cart',outputFile:'cart-proof.txt'},
+    {id:'c',prompt:'Publish',outputFile:'release.md',dependencies:['a','b']},
+  ])
+  const a=await f.started(batch.tasks[0]),b=await f.started(batch.tasks[1])
+  const current=()=>f.tasks.get(f.root,batch.tasks[2].id)
+  assert.equal((await check(a,'custom','exit 1')).stopped,true)
+  f.stop(a)
+  await write(b,'cart-proof.txt','passed')
+  await f.finish(b)
+  assert.equal((await f.tasks.get(f.root,a.id)).status,'failed')
+  assert.equal((await current()).sessionId,undefined)
+  await assert.rejects(readFile(join(f.cwd,'release.md')),/ENOENT/)
+  await f.control(batch.goalId,{action:'retry',taskId:a.id,prompt:'Validate fixed input'})
+  const a2=await f.started(f.tasks.get(f.root,'task-4'))
+  assert.equal(a2.retryOf,a.id)
+  await f.finish(a2)
+  const c=await f.started(current())
+  assert.equal((await f.tasks.get(f.root,b.id)).sessionId,b.sessionId)
+  assert.equal((await f.tasks.get(f.root,b.id)).status,'completed')
+  assert.equal((await f.view()).goals[0].tasks.length,4)
+  const agent=f.agents.get(c.sessionId)
+  const read={agent,name:'read',arguments:{file_path:'cart-proof.txt'}}
+  assert.equal((await hooks.get('tools/pre-execute')(read,async()=>({kind:'allow'}))).kind,'allow')
+  assert.equal(await readFile(join(f.cwd,'cart-proof.txt'),'utf8'),'passed')
+  await assert.rejects(write(c,'another.md','wrong'))
+  const checks=()=>Promise.all([check(c,'custom','node --version'),check(c,'node')])
+  for(const result of await checks())assert.equal(result.passed,true,result.output)
+  await write(c,'release.md','A2 and B verified')
+  await assert.rejects(write(c,'release.md','overwrite'))
+  assert.equal(await readFile(join(f.cwd,'release.md'),'utf8'),'A2 and B verified')
+  for(const result of await checks())assert.equal(result.passed,true,result.output)
+  await f.work(c,{action:'report',verdict:'PASS',evidence:'Both checks passed'})
+  f.stop(c);await f.sync()
+  assert.equal((await current()).status,'completed')
+})
+
+test('104 sandbox stops custom, runtime and named suite mutations before any project side effect',async t=>{
+  const f=await fullFixture(t),{check}=native104(f)
+  const a=await f.start('verify')
+  await writeFile(join(f.cwd,'probe.test.mjs'),"import fs from 'node:fs';fs.writeFileSync('escaped','bad')")
+  for(const [suite,script] of [['custom','echo bad > escaped'],['runtime','echo bad > escaped'],['node',undefined]] as const){
+    const result=await check(a,suite,script)
+    assert.equal(result.passed,false)
+    assert.match(result.output,/operation not permitted|read-only file system|EACCES/i)
+    await assert.rejects(readFile(join(f.cwd,'escaped')),/ENOENT/)
+  }
+})
+
+test('104 native creates compete for a lease and cannot follow aliases or replace late arrivals',async t=>{
+  const f=await fullFixture(t),{write}=native104(f)
+  const a=await f.start('First'),b=await f.start('Second')
+  const {symlink}=await import('node:fs/promises')
+  await mkdir(join(f.cwd,'real'))
+  await symlink('real',join(f.cwd,'alias'))
+  for(const file of ['../bad','alias/x','./x','real/../x','.pstack/x','/tmp/x'])await assert.rejects(write(a,file,'bad'))
+  const entered=deferred(),release=deferred()
+  const first=write(a,'same','first',async()=>{entered.resolve();await release.promise})
+  await entered.promise
+  try{await assert.rejects(write(b,'same','second'),/Parked/)}finally{release.resolve()}
+  await first
+  f.stop(b);await f.sync()
+  assert.equal((await f.tasks.get(f.root,b.id)).status,'parked')
+  await assert.rejects(write(a,'late','lose',()=>writeFile(join(f.cwd,'late'),'winner')),/EEXIST/)
+  assert.equal(await readFile(join(f.cwd,'late'),'utf8'),'winner')
+  assert.equal(await readFile(join(f.cwd,'same'),'utf8'),'first')
+})
+
+test('104 failures use trusted call batch, source and owner, not tool arguments or return order',async()=>{
+  const {stageUsage,stopReason}=await import('../lib/stage-limits.mjs')
+  const call=(id:string,step=7,taskId='a',sessionId='s',turn=1)=>({type:'tool/call',taskId,sessionId,
+    data:{name:'pstack_check',turn,step,callId:id,arguments:JSON.stringify({suite:id,step:id})}})
+  const result=(c:ReturnType<typeof call>,text='runner failed')=>({...c,type:'tool/result',
+    data:{message:{toolCallId:c.data.callId,isError:true,content:[{type:'text',text}]}}})
+  const a=call('custom'),b=call('node')
+  const old='Error: Register a plan before tests'
+  const prior=stageUsage([a,b,result(b,old),result(a,old)])
+  assert.equal(prior.corrections,1)
+  assert.equal(prior.tools,2)
+  assert.equal(stopReason(prior,{}, {failures:2}),undefined)
+  assert.ok(stopReason(prior,{}, {toolCalls:2}))
+  const batch=[a,b,result(b),result(a)]
+  assert.equal(stageUsage(batch).failures['pstack_check/execution'],1)
+  for(const next of [call('third',8),call('third',7,'b'),call('third',7,'a','other'),call('third',7,'a','s',2)])
+    assert.ok(stopReason(stageUsage([...batch,next,result(next)]),{},{failures:2}))
+  assert.equal(stageUsage([a,b,result(a),result(b,'other')]).failures['pstack_check/execution'],2)
+})
+
+test('104 no credit for UNKNOWN_TOOL, pre-existing peer file, or a lost atomic create',async t=>{
+  const f=await fullFixture(t)
+  const {write}=native104(f)
+  for(const mode of ['UNKNOWN_TOOL','peer','race']){
+    const task=await f.start(mode)
+    const session=f.agents.get(task.sessionId).session
+    const file=mode+'.md'
+    session.append('tool/call',{name:'write',callId:'lost',arguments:JSON.stringify({file_path:file})})
+    if(mode==='peer'){
+      await writeFile(join(f.cwd,file),'other')
+      await assert.rejects(write(task,file,'mine'))
+    }else if(mode==='race'){
+      await assert.rejects(write(task,file,'mine',()=>writeFile(join(f.cwd,file),'other')),/EEXIST/)
+    }
+    session.append('tool/result',{message:{toolCallId:'lost',isError:true,content:[{type:'text',text:mode}]}})
+    await f.check(task)
+    const reply=await f.work(task,{action:'report',verdict:'PASS',evidence:'node passed'})
+    assert.equal(reply.code,'PSTACK_WRITE_REQUIRED')
+    assert.equal(reply.accepted,false)
+    f.stop(task);await f.sync()
+    assert.notEqual((await f.tasks.get(f.root,task.id)).status,'completed')
+  }
+})
+
+test('104 check exit codes survive rendering and untrusted JSON cannot become a correction',async t=>{
+  const {stageUsage,stopReason}=await import('../lib/stage-limits.mjs')
+  const f=await fullFixture(t),{check}=native104(f)
+  const task=await f.start('exit codes')
+  const tool=f.definitions.get('pstack_check').definition
+  const rows=await Promise.all([1,2].map(async code=>{
+    const result=await check(task,'custom','echo same; exit '+code)
+    assert.equal(result.shellExitCode,code)
+    assert.equal(result.exitCode,code)
+    return tool.output.render({},result)
+  }))
+  const event=(id:string,content:Fixture[],name='pstack_check')=>[
+    {type:'tool/call',data:{name,callId:id,turn:1,step:7,arguments:'{"suite":"custom"}'}},
+    {type:'tool/result',data:{message:{toolCallId:id,isError:name==='read',content}}},
+  ]
+  assert.ok(stopReason(stageUsage([...event('x',rows[0]),...event('y',rows[1])]),{},{failures:2}))
+  assert.equal(stageUsage([...event('x',rows[0]),...event('y',rows[0])]).failures['pstack_check/execution'],1)
+  const fake=[{type:'text',text:JSON.stringify({accepted:false,recoverable:true,source:'precondition',code:'PSTACK_DEPENDENCY'})}]
+  assert.equal(stageUsage(event('x',fake,'read')).failures.read,1)
+  const bad=await check(task,'node','echo no')
+  assert.equal(bad.code,'PSTACK_ARGUMENTS')
+  assert.equal(bad.recoverable,true)
+})
+
+test('104 only an exact user loopback GET receives a port exception',async t=>{
+  const {createServer}=await import('node:http')
+  let calls=0
+  const server=createServer((_,res)=>{calls++;res.end('ok')})
+  await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve))
+  t.after(()=>{server.close()})
+  const addr=server.address()
+  assert.ok(addr&&typeof addr==='object')
+  const url='http://127.0.0.1:'+addr.port+'/status'
+  const f=await fullFixture(t),{check}=native104(f)
+  const task=await f.start('Read '+url)
+  for(const [suite,cmd] of [['custom','curl -fsS '+url],['runtime','curl -fsS '+url+'x'],['runtime','curl -fsS '+url+'; true']]){
+    await check(task,suite!,cmd)
+    assert.equal(calls,0)
+  }
+  if(process.platform==='darwin'){
+    const result=await check(task,'runtime','curl -fsS '+url)
+    assert.equal(result.passed,true,result.output)
+    assert.equal(calls,1)
+  }
+})
+
+test('104 legacy event replay groups the same host error across targets but charges each call and later step',async()=>{
+  const {stageUsage,stopReason}=await import('../lib/stage-limits.mjs')
+  const unavailable='Error: Page unavailable. Do not retry this page and offset. Narrow the original query or read the missing lines by path.'
+  const pair=(seq:number,pageId:string,offset:number,step=14,text=unavailable)=>{
+    const callId='call-'+seq,turn=1
+    return [
+      {seq,type:'tool/call',data:{turn,step,callId,name:'pstack_work',arguments:JSON.stringify({action:'page',offset,pageId})}},
+      {seq:seq+1,type:'tool/result',data:{turn,step,message:{role:'tool',source:{kind:'tool',callId},toolCallId:callId,
+        content:[{type:'text',text}],isError:true,id:'result-'+seq}}}
+    ]
+  }
+  const a=pair(137,'read-96',2480),b=pair(139,'read-76',2112)
+  const batch=[...a,...b]
+  const usage=stageUsage(batch)
+  assert.deepEqual(usage.failures,{'pstack_work/page':1})
+  assert.ok(usage.recovery)
+  assert.doesNotMatch(usage.recovery, /pageId|offset|\[end\]/)
+  assert.equal(stopReason(usage,{},{failures:2}),undefined)
+  assert.ok(stopReason(usage,{},{toolCalls:2}))
+  assert.deepEqual(stageUsage([a[0],b[0],b[1],a[1]]).failures,usage.failures)
+  for(const other of [pair(141,'read-76',2112,15),pair(141,'tool-9',0,14,'Error: Request the original capability and authorization before replay.')])
+    assert.ok(stopReason(stageUsage([...batch,...other]),{},{failures:2}))
+})
+
+test('568 check timeout resolves project, suite, explicit user and host limits without trusting tool arguments',async t=>{
+  const f=await fullFixture(t)
+  const w=await f.start('Check')
+  const config=join(f.cwd,'pstack.checks.json')
+  const limits:number[]=[]
+  const execute=f.services.tools.execute
+  f.services.tools.execute=(req:Fixture)=>{
+    limits.push(JSON.parse(req.calls[0].arguments).timeoutMs)
+    return execute(req)
+  }
+  assert.equal((await f.check(w)).timeoutMs,120000)
+  await writeFile(config,JSON.stringify({defaultMs:180000}))
+  assert.equal((await f.check(w)).timeoutMs,180000)
+  await writeFile(config,JSON.stringify({defaultMs:180000,suites:{node:200000}}))
+  assert.equal((await f.check(w)).timeoutMs,200000)
+  f.services.shell={resolve:()=>({timeoutMs:9000})}
+  assert.equal((await f.check(w)).timeoutMs,9000)
+  assert.deepEqual(limits,[120000,180000,200000,9000])
+  const {checkTimeout}=await import('../lib/check-timeout.mjs')
+  for(const request of ['pstack_check timeoutMs=4000','测试限时4秒','pstack_check timeout 4 seconds'])
+    assert.equal(await checkTimeout(f.cwd,'node',['node'],request,f.services.shell),4000)
+  for(const data of ['{','null','{"defaultMs":0}','{"suites":{"node":1.2}}','{"suites":{"oops":1}}','{"timeout":2}','{"defaultMs":"120"}']){
+    await writeFile(config,data)
+    await assert.rejects(f.check(w),/invalid.config/i)
+  }
+  assert.equal(limits.length,4)
+  await assert.rejects(f.work(w,{action:'report',verdict:'PASS',evidence:'old'}),/evidence/)
+  const checks=(await f.view()).goals[0].tasks[0].checks
+  assert.equal(checks[3].timeoutMs,9000)
+  assert.equal(checks.at(-1).outcome,'invalid-config')
+})
+
+test('568 check cancellation, timeout, unavailable environment, missing terminal and failed tests stay distinct',async t=>{
+  const f=await fullFixture(t),w=await f.start('Check')
+  await writeFile(join(f.cwd,'pstack.checks.json'),'{"defaultMs":60}')
+  const start=async (kind:string)=>{
+    const ctrl=new AbortController()
+    f.services.tools.execute=async({signal}:Fixture)=>{
+      if(kind==='timeout')await new Promise<void>(resolve=>signal.addEventListener('abort',()=>resolve(),{once:true}))
+      if(kind==='cancelled')ctrl.abort()
+      if(kind==='unavailable')throw Error('Sandbox unavailable')
+      if(kind==='incomplete')return {results:[]}
+      return {results:[{result:{value:{exitCode:kind==='failed'?1:0,stdout:{text:'one'}}}}]}
+    }
+    return f.definitions.get('pstack_check').definition.execute({suite:'node'},{agent:f.agents.get(w.sessionId),signal:ctrl.signal,callId:kind})
+  }
+  for(const kind of ['timeout','cancelled','unavailable','incomplete','failed']){
+    if(kind==='failed')assert.equal((await start(kind)).passed,false)
+    else await assert.rejects(start(kind),new RegExp('PSTACK_CHECK_'+kind,'i'))
+    const record=(await f.view()).goals[0].tasks[0].checks.at(-1)
+    assert.equal(record.outcome,kind)
+    assert.equal(record.timeoutMs,60)
+    assert.equal(record.passed,false)
+    assert.equal(record.terminal,kind==='failed')
+  }
+})
+
+test('568 truncated worker with unresolved mutation cannot replay or stop its peer',async t=>{
+  const f=await fullFixture(t)
+  const batch=await dispatchBatch(f,[{id:'a',prompt:'Write A'},{id:'b',prompt:'Write B'}])
+  const a=await f.started(batch.tasks[0]),b=await f.started(batch.tasks[1])
+  await f.plan(a,'a.txt')
+  await f.plan(b,'b.txt')
+  const session=f.agents.get(a.sessionId).session
+  session.append('tool/call',{name:'edit',callId:'uncertain',step:1,turn:1})
+  session.append('turn/end',{reason:{kind:'max-tokens'}})
+  f.states.get(a.sessionId).running=false
+  await f.sync()
+  await f.sync()
+  const failed=await f.tasks.get(f.root,a.id)
+  assert.equal(failed.status,'failed')
+  assert.match(failed.error,/VERIFY_EFFECTS/)
+  assert.equal(f.calls.filter(([name,p])=>name==='prompt'&&p.sessionId===a.sessionId).length,1)
+  assert.equal((await f.tasks.get(f.root,b.id)).status,'running')
+  await f.finish(b)
+  assert.equal((await f.tasks.get(f.root,b.id)).status,'completed')
+})
+
+test('568 host event replay is idempotent within assignment and keeps real budget charges',async()=>{
+  const {stageUsage,effectiveLimits}=await import('../lib/stage-limits.mjs')
+  assert.equal(effectiveLimits({executionTokens:900},{executionTokens:100}).executionTokens,100)
+  assert.equal(effectiveLimits({executionTokens:100},{executionTokens:900}).executionTokens,100)
+  const {recoveryDecision}=await import('../lib/worker-recovery.mjs')
+  const batch=[{seq:4,type:'assistant/message',data:{usage:{totalTokens:55}}},
+    {seq:5,type:'tool/call',data:{callId:'x',name:'read',step:1,turn:1}},
+    {seq:6,type:'tool/result',data:{message:{toolCallId:'x',isError:true,content:[]}}}]
+  assert.deepEqual(stageUsage([...batch,...batch]),stageUsage(batch))
+  assert.equal(stageUsage([...batch,...batch.map(e=>({...e,taskId:'sibling'}))]).tokens,110)
+  const resume={authorized:true,truncated:true}
+  assert.equal(recoveryDecision(resume),'continue-once')
+  for(const stop of [{stopped:true},{exhausted:true},{continued:true},{authorized:false}])
+    assert.equal(recoveryDecision({...resume,...stop}),'stop')
+  assert.equal(recoveryDecision({...resume,approval:true}),'await-approval')
+  assert.equal(recoveryDecision({...resume,waiting:true}),'wait-reread')
+  assert.equal(recoveryDecision({...resume,defect:true}),'return-owner')
+  assert.equal(recoveryDecision({...resume,invalid:true}),'correct-arguments')
+})
+
+test('568 a promoted shell is stopped by owner before scratch cleanup and cannot supply evidence',async t=>{
+  const f=await fullFixture(t),w=await f.start('Run node')
+  const agent=f.agents.get(w.sessionId)
+  agent.id='host-owner'
+  const ops:string[]=[]
+  f.services.jobs={
+    kill:(jobId:string,owner:string)=>ops.push('kill '+jobId+' '+owner),
+    wait:async(jobId:string,_ms:number,owner:string)=>{ops.push('wait '+jobId+' '+owner);return {status:'stopped'}}
+  }
+  f.services.tools.execute=async()=>({results:[{result:{value:{kind:'promoted',jobId:'j1',exitCode:0}}}]})
+  await assert.rejects(f.check(w),/PSTACK_CHECK_TIMEOUT/)
+  assert.deepEqual(ops,['kill j1 host-owner','wait j1 host-owner'])
+  assert.equal((await f.view()).goals[0].tasks[0].checks[0].passed,false)
+})
+
+test('568 truncation cannot queue beyond token budget even with a quiet grant',async t=>{
+  const f=await fullFixture(t)
+  Object.assign(f.settings.stageLimits,{executionTokens:120})
+  const w=await f.start('Check data')
+  await f.plan(w,'data')
+  const session=f.agents.get(w.sessionId).session
+  session.append('turn/start',{})
+  session.append('tool/call',{name:'read',callId:'r'})
+  session.append('tool/result',{message:{toolCallId:'r',content:[]}})
+  session.append('assistant/message',{message:{content:[]},usage:{totalTokens:120}})
+  session.append('turn/end',{reason:{kind:'max-tokens'}})
+  f.states.get(w.sessionId).running=false
+  await f.sync()
+  assert.equal((await f.tasks.get(f.root,w.id)).status,'failed')
+  assert.equal(f.calls.filter(([name,p])=>name==='prompt'&&p.sessionId===w.sessionId).length,1)
+})

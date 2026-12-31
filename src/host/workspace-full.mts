@@ -1,3 +1,4 @@
+import { creationIssue,freshTarget } from './creation.mjs'
 import {pinMap} from './verification-map.mjs'
 import { planOptions } from './team-speculation.mjs'
 import { taskCwd } from './team-workspace.mjs'
@@ -31,7 +32,7 @@ import { errorMessage, isRecord } from '../shared/contracts.mjs'
 
 import { numbered, normalizeCoverage, stageSources } from './report-coverage.mjs'
 import { missingCitations, readDirectory, citationIndex, evidenceIndex, replayEvidence } from './workspace-evidence.mjs'
-import { inventoryQuery, pageText, workerPage } from './worker-results.mjs'
+import { inventoryQuery } from './worker-results.mjs'
 import { selectable, readers, writers, observations, leasedTool } from './capability-pool.mjs'
 import { purgeRequested } from './worker-optimizer.mjs'
 import { nativeApprovals } from './workspace-approvals.mjs'
@@ -68,6 +69,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
   const { resetPhase, phaseAllows, inspectOnce, observeIntake: observePhase, intakeMode, phaseOf, requestFor, isPreview, isCommand } =
     createCoordinatorPhases({ ctx, settings, pool, runtime, assignment, visible, signal, trees, wake })
   const notifications = new Set<string>()
+  const intakeContinuation=new WeakMap<Session,string>()
   const interruptedSummary = new WeakMap<Session, string>()
   function observeIntake(session: Session, event: SessionEvent) {
     if (requestBoundary(event)) interruptedSummary.delete(session)
@@ -89,9 +91,11 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
             (e.type === 'assistant/message' && e.data.message?.content?.some(
               part => part.type === 'tool-call' || (part.type === 'text' && part.text?.trim()))))) {
         const text = content.map(part => part.text).join('\n')
-        if (text.trim() && visible({ session })) {
+        if (text.trim() && visible({ session }) && intakeContinuation.get(session)!==requestId) {
+          intakeContinuation.set(session,requestId)
           void stateOf(session.id).then(state => {
-            if (signal.aborted || state.queue?.length || state.pendingInput?.length ||
+            if (signal.aborted || state.running || state.queue?.length || state.pendingInput?.length ||
+                session.snapshotEvents().findLast(e=>e.type==='turn/end')?.data.reason?.kind!=='max-tokens' ||
                 session.snapshotEvents().findLast(requestBoundary)?.data?.source?.rpcId !== rpc) return
             return controller().prompt({ sessionId: session.id, requestId, mode: 'queue', content: [{type: 'text', text}] }, signal)
           }).catch(error => warn(error.message))
@@ -312,13 +316,14 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
         if (name === 'pstack_delegate' && isInternal(exec.agent)) return
       }
     }
-    if (writers.has(name) && task.granted && task.role !== 'acceptance' && safePath(job.cwd, exec.arguments?.path ?? exec.arguments?.file_path)) return
+    if (own && freshTarget(task,job.cwd,exec.arguments??{},name)) return
+    if (writers.has(name) && task.granted && task.writeScopes.length && task.role !== 'acceptance' && safePath(job.cwd, exec.arguments?.path ?? exec.arguments?.file_path)) return
     if (own && task.granted && task.role !== 'acceptance' && leasedTool(name) &&
         task.resourcePools?.some(pool => pool.guardTools?.includes(name))) return
     if (name === 'ask_user_question') return 'Use pstack_work action question with question and choices for parent DSH approval, then stop.'
     if (name === 'skill' && own) return 'Request skills from the parent via pstack_work action skills with capability.'
     if (name === 'bash') return '[PSTACK_SHELL_POLICY] Full worker policy: use pstack_check for isolated execution. Registration and leases cannot enable raw bash.'
-    if (writers.has(name)) return task.granted ? '[PSTACK_WRITE_DENIED] Unsafe write path or read-only acceptance' : '[PSTACK_SCOPE_REQUIRED] Register relative writeScopes before editing'
+    if (writers.has(name)) return task.granted && task.writeScopes.length ? '[PSTACK_WRITE_DENIED] Unsafe write path or read-only acceptance' : '[PSTACK_SCOPE_REQUIRED] Register relative writeScopes before editing'
     if (delegate.has(name)) return '[PSTACK_DELEGATION_DENIED] Delegation requires an approved Standard worker'
     return '[PSTACK_TOOL_UNAVAILABLE] Full worker policy: tool unavailable for this assignment'
   }
@@ -333,12 +338,6 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
       if (task.sessionId !== session.id || !RUNNING.has(task.status) || task.paused || task.park ||
           task.report?.verdict !== 'PASS' || task.report.version !== expected.reportVersion ||
           assignment(session)?.taskId !== task.id) throw new Error('Stale acceptance report')
-      const limit = settings.stageLimits?.revisions ?? 2
-      if ((task.reportHistory?.length ?? 0) >= limit) {
-        task.stopReason = '验收报告修订次数已达上限 ' + limit
-        await save(tree)
-        return { status: 'BLOCKED', reason: task.stopReason }
-      }
       const before = clone(task)
       try {
         const history = task.reportHistory ??= []
@@ -348,7 +347,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
         task.phase = 'acceptance'
         await updateWorker(tree, task)
         await save(tree)
-        return { status: 'revision', remaining: limit - history.length,
+        return { status: 'reopened',
           instruction: 'Read-only review reopened. Recheck findings with evidence or read. Correct and resubmit coverage, verify again and close out. For a product defect report ISSUES with owner taskId. If blocked report BLOCKED without stages.' }
       } catch (error) {
         Object.keys(task).forEach(k => Reflect.deleteProperty(task, k))
@@ -495,10 +494,6 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
       pool.noteUse(exec.agent, 'read')
       return data
     }
-    if (args.action === 'page') {
-      const task = active(await open(id))
-      return workerPage(pool, exec.agent, task, args)
-    }
     // Tool visibility is not an approval. Misdirected file requests must
     // still go through the same policy, grants and write-scope checks.
     if (args.action === 'permission' && (args.capability === 'filesystem.read' || args.capability === 'filesystem.write'))
@@ -565,20 +560,6 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
     return locked(id, async () => {
       const tree = await open(id), task = active(tree), goal = lookup(tree, task.goalId)
       if (task.resourceLease) throw new Error('Release leases first')
-      const priorDraft = task.rejectedReports?.at(-1)
-      const supplement = args.action === 'supplement'
-      if (supplement) {
-        const saved = task.pendingReport
-        if (!saved || saved.state !== 'needs-evidence' || saved.id !== args.draftId || task.report || task.stopReason)
-          throw new Error('No active evidence request')
-        args = { ...saved.raw, action: 'report' }
-      }
-      const remapping = args.action === 'remap'
-      if (remapping) {
-        if (!priorDraft?.editable || task.report || task.stopReason || priorDraft.id !== args.draftId)
-          throw new Error('No editable draft for this task')
-        args = { ...priorDraft.raw, coverage: args.coverage, action: 'report' }
-      }
       if (task.phase === 'reported' && !(task.role === 'acceptance' && args.action === 'report' && task.report?.verdict === 'PASS')) throw new Error('Already reported')
       if ((task.delivery === 'hold' || task.holdSlot) && args.action === 'report' && args.verdict === 'PASS')
         args = { ...args, action: 'checkpoint', hold: task.delivery === 'hold' }
@@ -587,6 +568,8 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
       if (task.delivery === 'fail' && args.action === 'report' && args.verdict === 'PASS')
         return { accepted: false, reason: 'Missing requested nonzero check. Run the actual command without swallowing the exit code, or report BLOCKED.' }
       if (args.action === 'checkpoint' || (args.action === 'report' && args.verdict === 'PASS')) {
+        const issue=await creationIssue(job.cwd,task,exec.agent.session)
+        if(issue)return {accepted:false,recoverable:true,source:'precondition',code:'PSTACK_WRITE_REQUIRED',reason:issue}
         const stale = await changedInput(tree, task)
         if (stale) return { accepted: false, reason: stale }
       }
@@ -602,11 +585,10 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
       }
       const before = clone(task), previous = clone(goal)
       let draft: Task['pendingReport']
-      const originalRows = remapping ? priorDraft?.sourceRows ?? priorDraft?.raw.coverage : supplement ? task.pendingReport?.sourceRows : undefined
       if (args.action === 'report') {
         const raw = clone(args)
         task.evidenceIndex = evidenceIndex(exec.agent.session, task)
-        draft = { id: randomUUID(), at: Date.now(), raw, state: 'pending', sourceRows: originalRows }
+        draft = { id: randomUUID(), at: Date.now(), raw, state: 'pending' }
         task.pendingReport = draft
         await save(tree)
       }
@@ -622,6 +604,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
           task.checkpoint = { at: Date.now(), evidence: args.evidence.trim(), hold: task.delivery === 'hold' || args.hold === true }
         } else if (args.action === 'register') {
           await withCwdLock(tree.cwd, () => registerPlan(tree, task, { ...args, plan: args.plan ?? '' }, scopes, peerTasks(tree)))
+          if(task.createOnly)task.createOnly=task.createOnly.filter(file=>!args.writeScopes?.includes(file))
           if(goal.teamId && task.memberId && (args.key==='tests-first'||args.key==='implementation-first')) {
             const decisions=goal.decisions??=[]
             const prior=decisions.findLast(d=>d.kind==='localOrder'&&d.scope===task.id&&!d.invalidatedAt)
@@ -698,8 +681,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
           const { evidence, verdict } = args
           const required = args.verdict === 'PARTIAL' || (args.verdict === 'ISSUES' && reportOnly(task)) ||
             (args.verdict === 'PASS' && (args.stages || task.role === 'acceptance'))
-          const needsCoverage = goal.acceptanceLevel === 'L1' && args.verdict === 'PASS' && exec.concludeTurn &&
-            (settings.stageLimits?.revisions ?? 2) > 0
+          const needsCoverage = goal.acceptanceLevel === 'L1' && args.verdict === 'PASS' && exec.concludeTurn
           if (required || needsCoverage || (args.coverage && (!Array.isArray(args.coverage) || args.coverage.length))) {
             const index = task.evidenceIndex ?? []
             // References in a blocker may identify the reviewed work. Only
@@ -707,7 +689,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
             const references = blockedReview ? index.concat(current(tree, goal)
               .filter(t => t.role !== 'acceptance' && t.status === 'completed')
               .flatMap(t => t.evidenceIndex ?? [])) : index
-            const rows = normalizeCoverage(task.criteria, args.coverage, references, originalRows)
+            const rows = normalizeCoverage(task.criteria, args.coverage, references)
             args = { ...args, coverage: rows }
           }
           // Some hosts do not enforce minItems and repeat the check ID
@@ -716,18 +698,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
             evidenceIds: s.evidenceIds.filter(id => id !== s.checkId) })), task.evidenceIndex ?? [])
           const coverage = Array.isArray(args.coverage) ? args.coverage : undefined
           task.citations = citationIndex(task.evidenceIndex ?? [], [...(coverage ?? []), evidence])
-          const missing = missingCitations(task.citations)
-          if (goal.acceptanceLevel === 'L1' && args.verdict === 'PASS' && missing.length && !task.supplementRequested &&
-              !task.report && !task.finalAttempt && exec.concludeTurn && (settings.stageLimits?.revisions ?? 2) > 0) {
-            task.supplementRequested = true
-            if (!draft) throw new Error('Missing draft')
-            draft.state = 'needs-evidence'
-            await save(tree)
-            return { accepted: false, status: 'NEEDS_EVIDENCE', draftId: draft.id, gaps: missing.slice(0, 12),
-              instruction: 'Read only missing lines within scope, then pstack_work action=supplement with draftId. If unavailable, submit BLOCKED with gaps.' }
-          }
           if (task.report) {
-            if ((task.reportHistory?.length ?? 0) >= (settings.stageLimits?.revisions ?? 2)) throw new Error('Revision limit reached')
             ;(task.reportHistory ??= []).push({ report: task.report, reason: 'superseded', at: Date.now() })
           }
           task.report = { version: (task.reportHistory?.length ?? 0) + 1, verdict, stages, evidence, coverage, ...(args.issueType ? { issueType: args.issueType } : {}), taskId: args.taskId, at: Date.now() }
@@ -751,16 +722,11 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
         const captured = task.evidenceIndex
         for (const key of Object.keys(task)) Reflect.deleteProperty(task, key)
         Object.assign(task, before)
-        const limit = settings.stageLimits?.revisions ?? 2
-        const canRevise = !before.finalAttempt && !before.report && (task.rejectedReports?.length ?? 0) < limit
-        const canRemap = canRevise && goal.acceptanceLevel === 'L1'
         if (draft) {
           task.evidenceIndex = captured
           const format = isRecord(error) && error.code === 'PSTACK_REPORT_FORMAT'
-          const attempts = task.rejectedReports ??= []
-          const editable = format && canRemap
-          attempts.push({ ...draft, state: 'rejected', editable, kind: format ? 'format' : 'validation', reason: errorMessage(error).slice(0, 400) })
-          if (attempts.length > limit + 1) attempts.splice(0, attempts.length - limit - 1)
+          // Keep the latest rejected submission for diagnostics only.
+          task.rejectedReports = [{ ...draft, state: 'rejected', kind: format ? 'format' : 'validation', reason: errorMessage(error).slice(0, 400) }]
         }
         Object.assign(goal, previous)
         await updateWorker(tree, task)
@@ -769,23 +735,11 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
           delete task.progress
           task.reportError = errorMessage(error).slice(0, 400)
           await save(tree)
-          if (draft && canRevise && exec.concludeTurn && args.verdict === 'PASS' && isRecord(error)) {
-            if (task.role === 'analyst' && goal.analysis && error.code === 'PSTACK_HANDOFF_FORMAT') {
-              const count = goal.analysis.mode === 'single' ? 'exactly one object combining all implementation and testing steps' : '1-8 objects'
-              return { accepted: false, status: 'NEEDS_REPORT', reason: task.reportError,
-                instruction: 'Resubmit report with plan as a JSON array string containing ' + count + '. No wrapper. Each object has id,title,prompt,criteria,dependencies. Preserve all criteria.' }
-            }
-            if (error.code === 'PSTACK_CHECK_REQUIRED' && (task.taskType === 'development' || task.parallelId))
-              return { accepted: false, status: 'NEEDS_CHECK', reason: task.reportError,
-                instruction: 'Resolve the failed or stale suites with fresh tests of the final code. Use read-only assertions, never repeat a mutation. Resubmit the report only on success. Report BLOCKED if unavailable.' }
-            if (error.code === 'PSTACK_MISSING_STAGE_CHECK' || error.code === 'PSTACK_INCOMPLETE_REPORT' ||
-                (!canRemap && error.code === 'PSTACK_REPORT_FORMAT'))
-              return { accepted: false, status: 'NEEDS_REPORT', reason: task.reportError, criteria: numbered(task.criteria),
-                instruction: 'Resubmit pstack_work action=report with verdict and the complete answer in evidence (a string), and coverage for every C ID. Omit optional stages for a single result. For distinct stages cite a valid checkId for each. Never invent IDs or repeat checks.' }
-          }
-          if (draft && task.rejectedReports?.at(-1)?.editable && exec.concludeTurn) {
-            return { accepted: false, status: 'NEEDS_MAPPING', reason: task.reportError, draftId: draft.id,
-              criteria: numbered(task.criteria), instruction: 'Use remap with draftId and coverage only. Map every C ID to one or more 1-based previous row numbers or replacement text. Do not repeat checks.' }
+          if (draft && !before.finalAttempt && exec.concludeTurn && args.verdict === 'PASS' && isRecord(error)) {
+            const invalid = ['PSTACK_HANDOFF_FORMAT', 'PSTACK_MISSING_STAGE_CHECK', 'PSTACK_INCOMPLETE_REPORT', 'PSTACK_REPORT_FORMAT']
+            if (invalid.includes(String(error.code)) ||
+                (error.code === 'PSTACK_CHECK_REQUIRED' && (task.taskType === 'development' || task.parallelId)))
+              return { accepted: false, code: error.code, reason: task.reportError }
           }
           // DSH drops concludesTurn on thrown tool errors. Return a negative
           // receipt so a rejected PASS cannot spawn a second free-form PASS.
@@ -1419,20 +1373,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
     }
     return undefined
   }
-  function readResult(exec: TaskExecution, result: {content?: Part[], isError?: boolean}, nativeTask?: Pick<Task, 'eventStart' | 'eventEnd' | 'sessionId'> & {native?: boolean}) {
-    const job = nativeTask ? undefined : workerFor(exec.agent.session)
-    const task = nativeTask ?? job?.task
-    if (!task || result?.isError || !Array.isArray(result?.content)) return result
-    // Keep bounded, line-numbered L1 reads intact. Longer or unstructured
-    // results retain the existing 4096-character continuation protocol.
-    const part = result.content[0]
-    if (job?.goal?.acceptanceLevel === 'L1' && exec.name === 'read' && result.content.length === 1 &&
-        part?.type === 'text' && part.text && part.text.length <= 8192 &&
-        part.text.includes('<type>file</type>') && part.text.endsWith('</content>')) return result
-    return { ...result, content: result.content.map(p => p.type === 'text' && typeof p.text === 'string'
-      ? { ...p, text: pageText(task, p.text) } : p) }
-  }
-  return { preview: isPreview, reopen, resetPhase, phaseAllows, inspectOnce, summaryTaskId, observeIntake, readResult, dispatch, advance, notice, denial, control, centerControl, center, status, promptContext, filterSkills: skills.filter }
+  return { preview: isPreview, reopen, resetPhase, phaseAllows, inspectOnce, summaryTaskId, observeIntake, dispatch, advance, notice, denial, control, centerControl, center, status, promptContext, filterSkills: skills.filter }
 }
 function markCancelled(goal: Goal) {
   stage(goal, 'cancelled')

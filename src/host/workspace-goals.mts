@@ -430,7 +430,7 @@ function unmetDependencies(tree: Tree, task: Task) {
   return (task.dependencies ?? []).map(id => dependency(tree, id))
     .filter(target => target.status !== 'completed').map(target => target.id)
 }
-function blockedBy(tree: Tree, task: Task, cwdPeers: Task[] = []) {
+function blockedBy(tree: Tree, task: Task, cwdPeers: Task[] = [], addition?:string) {
   const blocked = unmetDependencies(tree, task)
   for (const peer of [...tree.data.tasks, ...cwdPeers]) {
     if (peer === task || !unfinished(peer)) continue
@@ -440,7 +440,8 @@ function blockedBy(tree: Tree, task: Task, cwdPeers: Task[] = []) {
     const barrier = task.role !== 'acceptance' && hasScopeBarrier(peer) && precedes(peer, task)
     if (!active && !barrier) continue
     if (task.space && peer.space && task.space.id!==peer.space.id) continue
-    if (scopedConflict(task, peer)) blocked.push(peer.id)
+    // An extension does not release and reacquire files already held.
+    if (scopedConflict(addition?{goalId:task.goalId!,writeScopes:[addition]}:task, peer)) blocked.push(peer.id)
   }
   task.waitCause = unmetDependencies(tree,task).length ? 'dependency' : blocked.length ? 'file' : undefined
   return [...new Set(blocked)]
@@ -457,10 +458,10 @@ function reserveAcceptance(tree: Tree, task: GoalTask, cwdPeers: Task[]) {
   task.status = task.granted ? 'queued' : 'parked'
 }
 
-export async function grant(tree: Tree, task: Task, cwdPeers: Task[] = []) {
+export async function grant(tree: Tree, task: Task, cwdPeers: Task[] = [], addition?:string) {
   const deps = unmetDependencies(tree, task)
-  task.blockers = blockedBy(tree, task, cwdPeers)
-  if (tree.budget && task.writeScopes.length && !task.granted) {
+  task.blockers = blockedBy(tree, task, cwdPeers,addition)
+  if (tree.budget && task.writeScopes.length && !task.granted && !addition) {
     const writers = [...tree.data.tasks,...cwdPeers].filter(t => t !== task && t.granted && unfinished(t) && t.writeScopes.length)
     if (writers.length >= tree.budget.limits.writers) {
       task.waitCause ??= 'resource'
@@ -489,16 +490,18 @@ export async function grant(tree: Tree, task: Task, cwdPeers: Task[] = []) {
   return true
 }
 
-export async function registerPlan(tree: Tree, task: Task, args: Plan, scopes: (paths: string[]) => string[], cwdPeers: Task[] = []) {
+export async function registerPlan(tree: Tree, task: Task, args: Plan, scopes: (paths: string[]) => string[], cwdPeers: Task[] = [], create?:string) {
   if (task.role === 'acceptance') throw new Error('Acceptance is read-only')
   if (args.writeScopes?.length && workerPolicy(lookup(tree, task.goalId), task).readOnly) throw new Error('Read-only assignment')
+  const extending=create && task.granted && task.writeScopes.length ? create : undefined
+  const prior=extending?{...task}:undefined
   const plan = required(args.plan)
   const dependencies = list([...(task.plannedDependencies ?? []), ...(args.dependencies ?? task.dependencies ?? [])])
   validateDependencies(tree, task, dependencies)
   const pools = resourcePools(args.resourcePools ?? task.resourcePools)
   const businessGoal=lookup(tree,task.goalId)
   const auto:string[]=[]
-  if(businessGoal.deliveryPolicy?.version===2&&task.mode==='standard'&&task.space&&task.role==='worker'&&
+  if(!create&&businessGoal.deliveryPolicy?.version===2&&task.mode==='standard'&&task.space&&task.role==='worker'&&
      !task.approvalId&&!task.parentReadOnly&&task.revision===businessGoal.revision&&args.writeScopes?.length){
     for(const c of businessGoal.business?.items??[]){
       if(!c.self||c.carried||c.author!==task.id||c.task!==task.id)continue
@@ -543,7 +546,18 @@ export async function registerPlan(tree: Tree, task: Task, args: Plan, scopes: (
     requestDecision(lookup(tree, task.goalId), task, { action: 'conflict', question: conflict })
     return
   }
-  if (!await grant(tree, task, cwdPeers)) task.park = 'resources'
+  if (!await grant(tree, task, cwdPeers,extending)) {
+    if(prior){
+      Object.assign(task,prior)
+      clearScopeWait(task)
+      delete task.waitCause
+      throw Error('[PSTACK_CREATE_CONFLICT] Release held paths before waiting for another destination.')
+    }
+    task.park = 'resources'
+  }else if(prior?.baseline && task.baseline){
+    const added=task.baseline.files.filter(([file])=>file===create)
+    task.baseline={...prior.baseline,files:[...prior.baseline.files,...added]}
+  }
 }
 
 // A restart can occur between recording the analyst report and scheduling.

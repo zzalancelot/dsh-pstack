@@ -3,7 +3,7 @@
 // estimates. Never load the session for writing, run tools, or invoke a model.
 import { createInterface } from 'node:readline';
 import { hostModule } from '../lib/host-module.mjs';
-import { historyPlan } from '../lib/history.mjs';
+import { historyPlan } from './legacy-history.mjs';
 const meterModule = hostModule('@deepseek-ai/dsh-token-meter');
 const cordis = hostModule('@deepseek-ai/cordis');
 if (!meterModule || !cordis)

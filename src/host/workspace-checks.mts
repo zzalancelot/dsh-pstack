@@ -1,4 +1,5 @@
-import { trialReads, withSeatbelt, type SeatbeltProvider } from './check-seatbelt.mjs'
+import {checkTimeout,CheckInterrupted,type CheckOutcome,type ShellLimits} from './check-timeout.mjs'
+import { networkPolicy, trialReads, withSeatbelt, type SeatbeltProvider } from './check-seatbelt.mjs'
 import { isRecord } from '../shared/contracts.mjs'
 import type { Agent, Stage, Task } from './workspace-domain.mjs'
 interface Execution {
@@ -8,7 +9,17 @@ interface Execution {
   name: string
   arguments?: { command?: unknown }
 }
+export interface CheckJobs {
+  kill(id:string,owner:string,reason:string):unknown
+  wait(id:string,ms:number,owner:string):Promise<{status:string}>
+}
 interface Terminal {
+  jobId?:string
+  stopped?:unknown
+  kind?:string
+  timeoutMs?:number
+  signal?:string|null
+  sandbox?:{denied?:boolean}
   exitCode?: number
   stdout?: {text?: string}
   stderr?: {text?: string}
@@ -249,22 +260,38 @@ export function checkNotice(value: unknown) {
   return receipt
 }
 
-export async function runCheck(tools: Registry, exec: Execution, cwd: string, task: Task, suite: string, script?: string, provider?: SeatbeltProvider, pinnedFile?:string) {
+// Only an exact URL supplied by the user, using a fixed GET command. No
+// curl config, proxy, redirects, shell expansions or arbitrary script.
+export function localRead(request:string,suite:string,script?:string){
+  if(suite!=='runtime'||!script)return
+  const match=/^curl -fsS (['"]?)(https?:\/\/(?:127\.0\.0\.1|localhost):([1-9]\d{0,4})(?:\/[A-Za-z0-9._~%/?=&-]*)?)\1$/.exec(script)
+  if(!match||!match[2]||Number(match[3])>65535)return
+  const urls=request.match(/https?:\/\/(?:127\.0\.0\.1|localhost):[1-9]\d{0,4}(?:\/[A-Za-z0-9._~%/?=&-]*)?(?=$|[\s'")，。])/g)
+  if(!urls?.includes(match[2]))return
+  return {port:Number(match[3]),command:'/usr/bin/curl -q --noproxy '+quote('*')+' -fsS -- '+quote(match[2])}
+}
+export async function runCheck(tools: Registry, exec: Execution, cwd: string, task: Task, suite: string, script?: string, provider?: SeatbeltProvider, pinnedFile?:string,request='',shell?:ShellLimits,root=cwd,jobs?:CheckJobs) {
+  const timeoutMs=await checkTimeout(root,suite,suiteNames,request,shell)
+  const cancelled=()=>new CheckInterrupted('cancelled','Check cancelled.',timeoutMs)
+  if(exec.signal?.aborted)throw cancelled()
   if(pinnedFile!==undefined&&(suite!=='node'||!/^([a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_.-]+\.(?:test|case)\.[cm]?js$/.test(pinnedFile)))throw Error('Unsafe check file')
   const source = pinnedFile?'node --test --test-reporter=tap ./'+pinnedFile:checkScript(suite, script)
-  const body = suite === 'build' ? buildCommand(source) : source
-  const loopback = suite === 'runtime' || suite === 'build'
+  const http=localRead(request,suite,script)
+  const body = http?.command ?? (suite === 'build' ? buildCommand(source) : source)
+  // A shell is not a device or port lease. Even a named suite may execute
+  // arbitrary project code. Dedicated resource tools enforce unit identity.
+  const loopback = http?.port??false
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'pstack-check-')))
   try {
     let sandbox
     const reads=trialReads(cwd)
     if (process.platform === 'darwin' && existsSync('/usr/bin/sandbox-exec')) {
-      const local = '(allow network-bind (local ip "localhost:*"))(allow network-inbound (local ip "localhost:*"))(allow network-outbound (remote ip "localhost:*"))'
-      const profile = '(version 1)(allow default)(deny network*)' + (loopback ? local : '') + '(deny file-write*)(allow file-write* (literal "/dev/null") (subpath ' + JSON.stringify(dir) + '))'
+      const profile = '(version 1)(allow default)(deny iokit-open)(deny signal (target others))' + networkPolicy(loopback) + '(deny file-write*)(allow file-write* (literal "/dev/null") (subpath ' + JSON.stringify(dir) + '))'
       sandbox = '/usr/bin/sandbox-exec -p ' + quote(profile+reads)
-    } else if (process.platform === 'linux') {
-      sandbox = '/usr/bin/bwrap --die-with-parent --unshare-net --ro-bind / / --dev /dev --proc /proc --bind ' + quote(dir) + ' ' + quote(dir)
-    } else throw new Error('No supported read-only test sandbox. Report BLOCKED.')
+    } else if (process.platform === 'linux' && existsSync('/usr/bin/bwrap')) {
+      if(loopback)throw new CheckInterrupted('unavailable','No supported port-scoped loopback sandbox. Report BLOCKED.',timeoutMs)
+      sandbox = '/usr/bin/bwrap --die-with-parent --unshare-pid --unshare-ipc --unshare-net --ro-bind / / --dev /dev --proc /proc --bind ' + quote(dir) + ' ' + quote(dir)
+    } else throw new CheckInterrupted('unavailable','No supported read-only test sandbox. Report BLOCKED.',timeoutMs)
     const scratch = ['TMPDIR', 'npm_config_cache', 'GOCACHE', 'CARGO_TARGET_DIR', 'PSTACK_TASK_TMP'].map(key => key + '=' + quote(dir))
     for (const name of ['build', 'logs', 'artifacts', 'evidence']) {
       const path = join(dir, name)
@@ -276,14 +303,46 @@ export async function runCheck(tools: Registry, exec: Execution, cwd: string, ta
     const command = sandbox + ' ' + inner
     const before = await projectFingerprint(cwd, task.auditLog, task.writeScopes)
     const started = Date.now()
-    const batch = await withSeatbelt(provider, { command, inner, scratch: dir, loopback, reads }, () => calls.run({ agent: exec.agent, command }, () => tools.execute({ agent: exec.agent, signal: exec.signal,
-      calls: [{ type: 'tool-call', name: 'bash', id: exec.callId + '-test', arguments: JSON.stringify({
-        command, description: 'Run isolated project ' + suite + ' tests', timeoutMs: 120000,
-      }) }] })))
-    const result = batch.results[0]?.result
-    const value = result?.value
-    if (!result || !value || typeof value.exitCode !== 'number' || !Number.isInteger(value.exitCode)) throw new Error(result?.error?.message || 'No terminal test result. Report BLOCKED.')
-    const after = await projectFingerprint(cwd, task.auditLog, task.writeScopes)
+    // Arm cancellation before DSH can promote an expired foreground job.
+    // Await the native stop/settlement before removing scratch or restoring policy.
+    const clock=new AbortController()
+    const signal=exec.signal?AbortSignal.any([exec.signal,clock.signal]):clock.signal
+    const timer=setTimeout(()=>clock.abort(),timeoutMs)
+    const expired=()=>new CheckInterrupted('timeout','Check timed out.',timeoutMs)
+    let batch
+    try {
+      if(signal.aborted)throw cancelled()
+      batch=await withSeatbelt(provider,{command,inner,scratch:dir,loopback,reads},()=>calls.run({agent:exec.agent,command},()=>tools.execute({
+        agent:exec.agent,signal,calls:[{type:'tool-call',name:'bash',id:exec.callId+'-test',
+          arguments:JSON.stringify({command,description:'Run isolated project '+suite+' tests',timeoutMs})}]
+      })))
+    } catch(error) {
+      if(exec.signal?.aborted)throw cancelled()
+      if(clock.signal.aborted)throw expired()
+      throw new CheckInterrupted('unavailable',error instanceof Error?error.message:'Shell unavailable',timeoutMs)
+    } finally {clearTimeout(timer)}
+    const result=batch.results[0]?.result
+    const value=result?.value
+    if(value?.kind==='promoted'||value?.kind==='background'){
+      const owner='id' in exec.agent?exec.agent.id:undefined
+      if(!jobs||!value.jobId||typeof owner!=='string'||!owner)
+        throw new CheckInterrupted('incomplete','Cannot confirm background job termination. Verify before retry.',timeoutMs)
+      jobs.kill(value.jobId,owner,'pstack_check deadline')
+      const view=await jobs.wait(value.jobId,5000,owner)
+      if(['running','stopping'].includes(view.status))
+        throw new CheckInterrupted('incomplete','Host stop unconfirmed. Verify before retry.',timeoutMs)
+      if(exec.signal?.aborted)throw cancelled()
+      throw expired()
+    }
+    if(exec.signal?.aborted)throw cancelled()
+    if(clock.signal.aborted||value?.timedOut||Date.now()-started>=timeoutMs)throw expired()
+    if(value?.aborted||value?.stopped)throw cancelled()
+    if(value?.sandbox?.denied||result?.error&&!value)
+      throw new CheckInterrupted('unavailable',result?.error?.message||'Sandbox unavailable',timeoutMs)
+    if(!result||!value||value.signal||value.kind&&value.kind!=='foreground'||typeof value.exitCode!=='number'||!Number.isInteger(value.exitCode))
+      throw new CheckInterrupted('incomplete','No terminal test result. Report BLOCKED.',timeoutMs)
+    const after=await projectFingerprint(cwd,task.auditLog,task.writeScopes)
+    if(exec.signal?.aborted)throw cancelled()
     const full = [value.stdout?.text, value.stderr?.text].filter(Boolean).join('\n')
     // A logging tail can exit successfully after a failed inner command.
     // Inspect the full stream, before truncation. Keep both exit codes.
@@ -306,9 +365,10 @@ export async function runCheck(tools: Registry, exec: Execution, cwd: string, ta
       const name=line.match(/^(?:not )?ok \d+ - (.+)$/)?.[1]?.trim()
       return name&&!name.endsWith(pinnedFile)
     })
-    return { suite, terminal: namedCase && !value.aborted && !value.timedOut && before === after &&
-      (!result.isError || value.exitCode !== 0), at: Date.now(), durationMs: Date.now() - started, commandHash: digest(body),
-      outputHash: digest(full), output, failures, exitCode, shellExitCode: value.exitCode, fingerprint: before,
-      passed: (!script || !!full.trim()) && before === after && !result.isError && exitCode === 0 && !value.timedOut && !value.aborted && !(empty && !cargoPassed) }
+    const terminal=namedCase && before===after && (!result.isError||value.exitCode!==0)
+    const passed=terminal && (!script||!!full.trim()) && !result.isError && exitCode===0 && !(empty&&!cargoPassed)
+    const outcome:CheckOutcome=!terminal?'incomplete':passed?'passed':'failed'
+    return {suite,terminal,timeoutMs,outcome,at:Date.now(),durationMs:Date.now()-started,commandHash:digest(body),
+      outputHash:digest(full),output,failures,exitCode,shellExitCode:value.exitCode,fingerprint:before,passed}
   } finally { await rm(dir, { recursive: true, force: true }) }
 }

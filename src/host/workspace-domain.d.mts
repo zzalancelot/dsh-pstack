@@ -20,11 +20,13 @@ export interface Stage {
 interface Draft {
   id: string
   at: number
-  state: 'pending' | 'needs-evidence' | 'rejected'
-  sourceRows: WorkerInput['coverage']
+  state: 'pending' | 'rejected'
   raw: WorkerInput
 }
 export interface Check {
+  timeoutMs?: number
+  outcome?: import('./check-timeout.mjs').CheckOutcome
+  durationMs?: number
   exitCode?: number
   shellExitCode?: number
   at?: number
@@ -117,6 +119,8 @@ export interface Task extends ResourceAssignment {
   status: TaskStatus
   title: string
   prompt: string
+  createOnly?: string[]
+  createdFiles?: {file:string,version:string}[]
   writeScopes: string[]
   updatedAt?: number
   createdAt?: number
@@ -193,8 +197,7 @@ export interface Task extends ResourceAssignment {
   writingEvidence?: {route:string, path:string}[]
   reportHistory?: {report: Report, at: number, reason: string | undefined, reviewId?: string, verdict?: string, findings?: unknown[] | undefined}[]
   pendingReport?: Draft
-  rejectedReports?: (Draft & {reason: string, kind: 'format' | 'validation', editable: boolean})[]
-  supplementRequested?: boolean
+  rejectedReports?: (Draft & {reason: string, kind: 'format' | 'validation'})[]
   remoteDiscovery?: {status: string, hostIds?: string[], workspaceIds?: string[]}
   finalAttempt?: {reason:string, at:number}
   capabilities?: Capabilities | undefined

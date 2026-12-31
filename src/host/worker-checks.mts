@@ -1,3 +1,4 @@
+import {CheckInterrupted,checkTimeout} from './check-timeout.mjs'
 import { bytes,digest,gitProvider } from './team-workspace.mjs'
 import { dataRequest,baseVersion,regress, type BusinessEvidence } from './team-business.mjs'
 import { randomUUID } from 'node:crypto'
@@ -7,13 +8,17 @@ import { errorMessage } from '../shared/contracts.mjs'
 import { projectFingerprint } from './project-checks.mjs'
 import { discoverArtifacts } from './worker-discovery.mjs'
 import { inventory } from './worker-results.mjs'
-import { checkStatus, artifactScript, checkScript, probeSandbox, projectScripts, runCheck } from './workspace-checks.mjs'
+import { checkStatus, artifactScript, checkScript, probeSandbox, projectScripts, suiteNames, runCheck } from './workspace-checks.mjs'
 import type { Check, GoalTask, Task, Tree } from './workspace-domain.mjs'
-import { registerPlan } from './workspace-goals.mjs'
+import { grant, dependency, changedInput } from './workspace-goals.mjs'
 import { allowsInventory, lookup, reportOnly } from './workspace-policy.mjs'
 import type { Assignment, FullOptions, TaskExecution, WorkerInput } from './workspace-services.mjs'
 import { RUNNING } from './workspace-state.mjs'
 
+// Do not classify downstream shell output or provider exceptions as protocol.
+export class CheckRejection extends Error {
+  constructor(readonly code:string,reason:string){super(reason)}
+}
 type CheckOptions = Pick<FullOptions, 'ctx' | 'tools' | 'pool' | 'assignment' | 'locked' | 'save' | 'wake' | 'scopes' | 'updateWorker'> & {
   withCwdLock: NonNullable<FullOptions['withCwdLock']>
   open(id: string): Promise<Tree>
@@ -21,7 +26,7 @@ type CheckOptions = Pick<FullOptions, 'ctx' | 'tools' | 'pool' | 'assignment' | 
 }
 
 // One discovery cache per Full service. Never share in-flight requests across plugin instances.
-export function createWorkerChecks({ ctx, tools, pool, assignment, locked, save, wake, scopes, updateWorker,
+export function createWorkerChecks({ ctx, tools, pool, assignment, locked, save, wake, updateWorker,
   withCwdLock, open, peerTasks }: CheckOptions) {
   const discoveries = new Map<string, ReturnType<typeof discoverArtifacts>>()
   function shellGate(task: Task, job: Assignment) {
@@ -70,7 +75,13 @@ export function createWorkerChecks({ ctx, tools, pool, assignment, locked, save,
         return { discoveryOnly: true, counts: JSON.parse(listing.output),
           next: 'Use glob/read for files. This listing is not test evidence. Use pstack_check for actual tests or runtime HTTP checks.' }
       }
-    } else if(suite!=='prepare')checkScript(suite, args.script)
+    } else if(suite!=='prepare'){
+      try{checkScript(suite,args.script)}
+      catch(error){
+        if(errorMessage(error).startsWith('[PSTACK_DEPLOY_DENIED]'))throw error
+        throw new CheckRejection('PSTACK_ARGUMENTS',errorMessage(error))
+      }
+    }
     const tree = await open(id)
     if (!listing) {
       const candidate = active(tree)
@@ -86,6 +97,11 @@ export function createWorkerChecks({ ctx, tools, pool, assignment, locked, save,
       }
     }
     const owner=active(tree),contract=lookup(tree,owner.goalId)
+    // Every nested proof uses the same project root, original user request,
+    // sandbox and host limits as the top-level suite.
+    const execute=(worker:Task,name:string,script?:string,file?:string,callId?:string)=>
+      runCheck(tools(),callId?{...exec,callId,agent:exec.agent,signal:exec.signal}:exec,job.cwd,worker,name,script,
+        ctx.get('sandbox'),file,contract.original,ctx.get('shell'),tree.cwd,ctx.get('jobs'))
     if(suite==='prepare'){
       const examples=contract.business?.items.filter(c=>c.self&&!c.carried&&c.author===owner.id&&c.task===owner.id)??[]
       const space=owner.space
@@ -110,7 +126,7 @@ export function createWorkerChecks({ ctx, tools, pool, assignment, locked, save,
       for(const file of files){
         if(active(tree)!==owner||shellGate(owner,job))throw Error('Stale authority')
         const check=randomUUID()
-        const r=await runCheck(tools(),{...exec,callId:check,agent:exec.agent,signal:exec.signal},job.cwd,owner,'node',undefined,ctx.get('sandbox'),file.file)
+        const r=await execute(owner,'node',undefined,file.file,check)
         if(!r.terminal||r.exitCode!==1||!r.outputHash||!/^# fail [1-9]\d*$/m.test(r.output)||
           !['skipped','cancelled','todo'].every(k=>r.output.includes('# '+k+' 0')))throw Error('Expected failing named case. Confirm already satisfied behavior with Human.')
         captured.push({...file,outputHash:r.outputHash,check})
@@ -126,9 +142,9 @@ export function createWorkerChecks({ ctx, tools, pool, assignment, locked, save,
     }
     // Recheck the prerequisite on every attempt so a new manifest unblocks immediately.
     if (['npm','check','integration','e2e'].includes(suite) && !existsSync(resolve(job.cwd, 'package.json')))
-      throw new Error('[PSTACK_NO_MANIFEST] No package.json. Use inspect or the project build script.')
+      throw new CheckRejection('PSTACK_NO_MANIFEST','[PSTACK_NO_MANIFEST] No package.json. Use inspect or the project build script.')
     if (suite === 'check' && !(await projectScripts(job.cwd)).check)
-      throw new Error('[PSTACK_NO_SCRIPT] No npm check script. Use node for node --test, npm for npm test or custom for assertions.')
+      throw new CheckRejection('PSTACK_NO_SCRIPT','[PSTACK_NO_SCRIPT] No npm check script. Use node for node --test, npm for npm test or custom for assertions.')
     // Invalidate a previous pass before starting the same suite. Timeouts,
     // missing terminal results and host restarts must never restore old proof.
     const attempt = { id: randomUUID(), suite, at: Date.now(), passed: false, output: 'No terminal result' }
@@ -137,10 +153,17 @@ export function createWorkerChecks({ ctx, tools, pool, assignment, locked, save,
       if (t.report) throw new Error('Already reported')
       if (listing && !allowsInventory(t))
         throw new Error('Inventory only supports read-only research without required shell checks')
+      if (t.dependencies?.some(key=>dependency(tree,key).status!=='completed')||
+          (!t.granted&&await changedInput(tree,t,true)))
+        throw new CheckRejection('PSTACK_DEPENDENCY','[PSTACK_DEPENDENCY] Wait for verified prerequisites and refresh changed inputs.')
       if (!t.granted && t.role !== 'acceptance') {
-        if (t.plan || t.replan || t.approvalId || t.writeScopes?.length || t.dependencies?.length)
-          throw new Error('Register a plan before tests')
-        await withCwdLock(tree.cwd, () => registerPlan(tree, t, { plan: 'Read-only verification' }, scopes, peerTasks(tree)))
+        // Verification has no resource footprint. Never acquire a dormant
+        // declaration as a side effect of running a test.
+        if (t.replan || t.approvalId || t.writeScopes.length || t.resourcePools?.length)
+          throw new CheckRejection('PSTACK_RESOURCE_REQUIRED','[PSTACK_RESOURCE_REQUIRED] Wait for approval or register the required resources.')
+        // Pinned upstream versions may have populated readFiles already.
+        if(t.readFiles?.length)t.plan??='Stable inputs'
+        await withCwdLock(tree.cwd, () => grant(tree,t,peerTasks(tree)))
         await updateWorker(tree, t)
         if (!t.granted) {
           await save(tree)
@@ -154,8 +177,9 @@ export function createWorkerChecks({ ctx, tools, pool, assignment, locked, save,
       if (args.suite === 'node' && last.length === 2 && last.every(c => !c.passed && /\b(?:tests 0|0 tests)\b/i.test(c.output)) &&
           last.every(c => c.fingerprint === last[0]?.fingerprint) &&
           last[0]?.fingerprint === await projectFingerprint(job.cwd, t.auditLog, t.writeScopes))
-        throw new Error('[PSTACK_EMPTY_SUITE] Repeated empty node suite. Inspect project tests or change plan.')
-      if (!listing && args.reuse && !t.writeScopes?.length && t.role !== 'acceptance' && !args.script && last.at(-1)?.passed &&
+        throw new CheckRejection('PSTACK_EMPTY_SUITE','[PSTACK_EMPTY_SUITE] Repeated empty node suite. Inspect project tests or change plan.')
+      if (!listing && args.reuse && !exec.signal?.aborted && !t.writeScopes?.length && t.role !== 'acceptance' && !args.script && last.at(-1)?.passed &&
+          last.at(-1)?.timeoutMs===await checkTimeout(tree.cwd,suite,suiteNames,contract.original,ctx.get('shell')).catch(()=>-1) &&
           last.at(-1)?.fingerprint === await projectFingerprint(job.cwd, t.auditLog, t.writeScopes))
         return { cached: JSON.parse(JSON.stringify(last.at(-1))) as Check }
       if(t.role==='acceptance'&&suite==='node')delete t.businessProof
@@ -184,13 +208,12 @@ export function createWorkerChecks({ ctx, tools, pool, assignment, locked, save,
         t.remoteDiscovery = remote
         await save(tree)
       })
-      const record = listing ? await inventory(job.cwd, task, exec.signal) : await runCheck(tools(), exec, job.cwd, task, suite, args.script, ctx.get('sandbox'))
+      const record = listing ? await inventory(job.cwd, task, exec.signal) : await execute(task,suite,args.script)
       result = { ...record, id: attempt.id }
       const goal=lookup(tree,task.goalId)
       const trusted=suite==='node'&&result.passed&&result.terminal&&dataRequest(tree,goal,task)
       if(trusted&&task.businessBase===baseVersion(tree.cwd)&&active(tree)===task&&!shellGate(task,job)){
-        const r=await runCheck(tools(),{...exec,callId:randomUUID(),agent:exec.agent,signal:exec.signal},
-          job.cwd,task,'node',undefined,ctx.get('sandbox'),trusted.file!)
+        const r=await execute(task,'node',undefined,trusted.file!,randomUUID())
         if(r.terminal&&r.passed&&r.fingerprint&&r.outputHash&&r.commandHash&&r.fingerprint===result.fingerprint&&
           /^# pass [1-9]\d*$/m.test(r.output)&&['fail','skipped','cancelled','todo'].every(k=>r.output.includes('# '+k+' 0')))
           dataProof={version:r.fingerprint,check:attempt.id,root:task.businessBase,hash:trusted.hash!,output:r.outputHash}
@@ -207,8 +230,7 @@ export function createWorkerChecks({ ctx, tools, pool, assignment, locked, save,
             !task.writeScopes.includes(file)||active(tree)!==task||task.paused||shellGate(task,job))throw Error('Missing authorized owner case')
           const hash=digest(body)
           if(!baseline&&!task.selfTests?.some(x=>x.hash===hash&&x.file===file))throw Error('Missing or changed baseline example. Run suite=prepare before implementation')
-          const r=await runCheck(tools(),{...exec,callId:randomUUID(),agent:exec.agent,signal:exec.signal},
-            job.cwd,task,'node',undefined,ctx.get('sandbox'),file)
+          const r=await execute(task,'node',undefined,file,randomUUID())
           if(!r.terminal||r.fingerprint!==result.fingerprint||!r.outputHash||
             !/^# tests [1-9]\d*$/m.test(r.output)||!['skipped','cancelled','todo'].every(k=>r.output.includes('# '+k+' 0'))||
             (baseline?r.exitCode!==1||!/^# fail [1-9]\d*$/m.test(r.output):!r.passed||r.exitCode!==0))
@@ -226,8 +248,7 @@ export function createWorkerChecks({ ctx, tools, pool, assignment, locked, save,
         const body=bytes(job.cwd,file)
         if(!body||!body.toString().includes('node:test')||!body.toString().includes('node:assert'))throw Error('Expected Node test assertions')
         if(active(tree)!==task||shellGate(task,job))throw Error('Stale test assignment')
-        const attemptResult=await runCheck(tools(),{...exec,callId:randomUUID(),agent:exec.agent,signal:exec.signal},
-          job.cwd,task,'node',undefined,ctx.get('sandbox'),file)
+        const attemptResult=await execute(task,'node',undefined,file,randomUUID())
         if(!attemptResult.terminal||attemptResult.exitCode!==1||!/^# fail [1-9]\d*$/m.test(attemptResult.output)||
            !attemptResult.outputHash||!result.fingerprint||attemptResult.fingerprint!==result.fingerprint)
           throw Error('Expected a failing named baseline case. Ask Human if the requirement is already satisfied.')
@@ -237,7 +258,7 @@ export function createWorkerChecks({ ctx, tools, pool, assignment, locked, save,
         proof=await regress(tree,goal,task,attempt.id,async file=>{
           exec.signal.throwIfAborted()
           if(active(tree)!==task||shellGate(task,job)||task.paused||task.approvalId)throw Error('Stale business execution')
-          return {...await runCheck(tools(),{...exec,callId:randomUUID(),agent:exec.agent,signal:exec.signal},job.cwd,task,'node',undefined,ctx.get('sandbox'),file),id:attempt.id}
+          return {...await execute(task,'node',undefined,file,randomUUID()),id:attempt.id}
         })
         // An empty auto-discovery suite alone is never a pass. A complete,
         // explicit manifest can supply its cases on a green, stable run.
@@ -252,14 +273,23 @@ export function createWorkerChecks({ ctx, tools, pool, assignment, locked, save,
       if (!record) throw new Error('Task plan changed during test')
       if (!listing && (result?.terminal || /no sandbox backend|sandbox.*unavailable|no supported read-only test sandbox/i.test(errorMessage(failure))))
         t.capabilities = { ...t.capabilities, isolatedShell: !!result?.terminal, sandboxProbedAt: Date.now() }
-      if(dataProof)t.dataProof=dataProof
-      if(selfTests&&!t.selfTests)t.selfTests=selfTests
-      if(localProof)t.localProof=localProof
-      if(red)t.redTest=red
-      if(proof&&t.checks?.findLast(c=>c.suite==='node')===record)t.businessProof=proof
+      if(exec.signal?.aborted)failure=new CheckInterrupted('cancelled','Check cancelled.',failure instanceof CheckInterrupted?failure.timeoutMs:result?.timeoutMs)
+      if(failure){
+        result=undefined
+        record.terminal=false
+        record.outcome=failure instanceof CheckInterrupted?failure.outcome:'incomplete'
+        if(failure instanceof CheckInterrupted&&failure.timeoutMs)record.timeoutMs=failure.timeoutMs
+      } else {
+        if(dataProof)t.dataProof=dataProof
+        if(selfTests&&!t.selfTests)t.selfTests=selfTests
+        if(localProof)t.localProof=localProof
+        if(red)t.redTest=red
+        if(proof&&t.checks?.findLast(c=>c.suite==='node')===record)t.businessProof=proof
+      }
       if (failure) record.output = errorMessage(failure).slice(0, 600)
       else if (result) {
         const { listing: transient, ...evidence } = result
+        if(evidence.passed&&evidence.terminal)result.outcome=evidence.outcome='passed'
         Object.assign(record, evidence)
       }
       if (t.stopOnExit && result?.terminal && result.shellExitCode === t.stopOnExit && !result.passed &&

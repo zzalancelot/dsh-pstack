@@ -154,7 +154,10 @@ export function createCapabilityPool(ctx: CapabilityContext, dir: string, signal
     if (core.has(name)) return true
     if (standard.has(name)) return state.job.mode === 'standard'
     const group = authorizedGroup(name)
-    if (!group || mode(group) === 'disabled' || !(mode(group) === 'automatic' || state.needs.has(group))) return false
+    const createSurface = name==='write' && !state.job.native && view?.task?.taskType==='development' &&
+      (!view.task.writeScopes?.length || view.task.writeScopes.every(file=>view.task?.createOnly?.includes(file))) &&
+      (state.job.directWorker || view.task.intakeStart!=null)
+    if (!group || mode(group) === 'disabled' || !(createSurface || mode(group) === 'automatic' || state.needs.has(group))) return false
     const task = view?.task
     if (!task || task.id !== state.id) return false
     // Direct development already registers a plan. L2 tracks numbered criteria.
@@ -163,6 +166,8 @@ export function createCapabilityPool(ctx: CapabilityContext, dir: string, signal
     if (group === 'filesystem.read') return true
     if (task.status === 'starting') return false
     if (group === 'remote.read') return true
+    if (name==='write' && !task.writeScopes?.length && !view?.readOnly && task.role==='worker' && !task.park && !task.paused &&
+        !task.parentReadOnly && !task.approvalId && !task.replan && task.routing!=='pending') return true
     if (!task.granted || task.role === 'acceptance' || task.park || task.paused) return false
     if (writers.has(name)) return !view?.readOnly && (state.job.native || !!task.writeScopes?.length)
     const pools = task.resourcePools?.filter(p => p.guardTools?.includes(name))

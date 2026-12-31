@@ -120,8 +120,7 @@ export function collaborationSettings({ draft, setDraft }: Editable) {
       { style: { gridColumn: '1 / -1' } },
       <summary style={{ cursor: 'pointer' }}>Full 阶段预算与止损</summary>,
       <p style={S.muted}>
-        执行 Token 含缓存。验收按模型回复计轮，同一回复中的并行工具只算一轮。0 表示不限，修订次数为 0
-        表示不允许修订。
+        执行 Token 含缓存。验收按模型回复计轮，同一回复中的并行工具只算一轮。0 表示不限。
       </p>,
       ...(
         [
@@ -130,7 +129,6 @@ export function collaborationSettings({ draft, setDraft }: Editable) {
           ['modelCalls', '执行阶段模型请求次数', 10000],
           ['toolCalls', '工具调用次数', 100000],
           ['failures', '同一工具或能力连续失败次数', 100],
-          ['revisions', '验收报告修订次数', 10],
         ] as const
       ).map(([key, label, max]) => (
         <label key={key} style={{ display: 'flex', justifyContent: 'space-between', margin: '6px 0' }}>

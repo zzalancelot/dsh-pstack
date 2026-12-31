@@ -13,6 +13,9 @@ export interface TaskExecution {
 }
 
 export interface WorkerRequest {
+  attemptId?:string
+  step?:number
+  retryPolicy?:unknown
   agent: Agent
   signal: AbortSignal
   turn: number
@@ -24,7 +27,7 @@ interface HostEvents {
   'workspace/session-archived': [{sessionId: string}]
   'subagent/start': [{id: string}]
   'agent/request-finish': [
-    {agent: Agent, signal: AbortSignal, turn: number, step: number, reason:
+    {agent: Agent, signal: AbortSignal, turn: number, step: number, attemptId?:string, retryPolicy?:unknown, reason:
       {kind: 'stop' | 'tool-calls' | 'max-tokens'} |
       {kind: 'error' | 'aborted', failure: {code: string, message?: string}}},
     () => Promise<unknown>,
@@ -36,12 +39,13 @@ interface HostEvents {
   'session/disposed': [Session]
   'agent/pre-step': [{agent: Agent, modelSelection?: import('../shared/models.mjs').NativeRoute, step: number, turn: number}, () => Promise<Decision>]
   'agent/created': [{agent: Agent}]
-  'tools/post-execute': [TaskExecution, {content?: Part[], isError?: boolean}, () => Promise<{kind: string, content?: Part[]}>]
   'ready': []
   'tools/change': []
 }
 
 export interface WorkspaceServices {
+  shell?: import('./check-timeout.mjs').ShellLimits
+  jobs?: import('./workspace-checks.mjs').CheckJobs
   sandbox?: import('./check-seatbelt.mjs').SeatbeltProvider
   sessionController: Controller
   workspaceRegistry?: {
@@ -88,6 +92,7 @@ interface WorkspaceHost {
   logger?: {warn?(message: string): void}
 }
 export interface WorkspaceRuntime {
+  trace?: import('./native-trace.mjs').NativeTrace
   enabled: boolean
   transport?(session: Session, childId: string, dispatch: import("./delegation.mjs").DelegateDispatch | undefined, alternate?: string): void
   standard?(agent: Agent): boolean
@@ -240,8 +245,6 @@ export interface WorkerInput {
   offset?: number
   line?: number
   evidenceId?: string
-  draftId?: string
-  pageId?: string
   capability?: string
   suite?: string | undefined
   packagePath?: string | undefined

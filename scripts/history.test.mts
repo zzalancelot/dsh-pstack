@@ -2,7 +2,8 @@ import type { Fixture } from './fixtures.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { pathToFileURL } from 'node:url'
-import { historyPlan, recallHistory, registerHistory } from '#plugin/history.mjs'
+import { historyPlan } from './legacy-history.mjs'
+import { recallHistory, registerHistory } from '#plugin/history.mjs'
 
 const large = '输出👏 data '.repeat(18000)
 function fixture() {
@@ -29,7 +30,7 @@ function fixture() {
   add('turn/start', { turn: 3 })
   return events
 }
-const plan = (events: Fixture[]) => historyPlan(events, events.filter((e) => e.surfaceOp).map((e) => e.seq), 3, (m: Fixture) => JSON.stringify(m.content).length / 4) as ReturnType<typeof import("../src/host/history.mjs").historyPlan>
+const plan = (events: Fixture[]) => historyPlan(events as Parameters<typeof historyPlan>[0], events.filter((e) => e.surfaceOp).map((e) => e.seq), 3, (m: Fixture) => JSON.stringify(m.content).length / 4) as ReturnType<typeof historyPlan>
 
 test('archive preserves turn boundaries and refuses failures, prose, mixed media and malformed pairs', () => {
   const inputs = plan(fixture())
@@ -79,7 +80,7 @@ test('recovery is paged, restricted to visible own markers and excludes reasonin
   await assert.rejects(recallHistory(session, { id: 3 }))
 })
 
-test('installed DSH atomically replaces old exchanges, replays, meters and recovers them', { skip: !process.env.DSH_HOST_MODULE_ROOT }, async () => {
+test('installed DSH leaves new history intact and exposes recall only for legacy indexes', { skip: !process.env.DSH_HOST_MODULE_ROOT }, async () => {
   const host = (name: string) => import(pathToFileURL(process.env.DSH_HOST_MODULE_ROOT + '/' + name + '/lib/index.js').href)
   const { Context } = await host('cordis')
   const { SessionStore } = await host('dsh-session-store')
@@ -106,19 +107,18 @@ test('installed DSH atomically replaces old exchanges, replays, meters and recov
     if ([5, 6, 10].includes(e.seq)) session.append('step/end', { turn, step })
   }
   const agent = { session, id: session.id, ctx }
-  const run = registerHistory(ctx, () => true)
-  const payload = { agent, signal: new AbortController().signal, turn: 3 }
+  const signal = new AbortController().signal
   const before = meter.measure(session).surfaceTokens
-  await run({ ...payload, turn: 2 })
+  const events = await session.readEvents()
+  assert.equal(registerHistory(ctx, () => true), undefined)
+  assert.ok(!registry.get('pstack_recall', agent))
   assert.equal(session.seq, 19)
-  await run({ ...payload, signal: AbortSignal.abort() })
-  await run({ ...payload, agent: { ...agent, ctx: { get: (key: string) => key === 'biliBasicCompactionPolicy' ? { owner: 'billion-context' } : undefined } } })
-  assert.equal(session.seq, 19)
-  await run(payload)
-  assert.equal(session.seq, 21)
+  assert.deepEqual(await session.readEvents(),events)
+  // Simulate a previous installation. Only this fixture writes an index.
+  session.append(historyPlan(events, session.surface.nodes, 3, m => meter.estimateMessage(m)))
+  assert.ok(registry.get('pstack_recall', agent))
   const after = meter.measure(session).surfaceTokens
   assert.ok(after * 100 < before, [before, after].join(' -> '))
-  await run(payload)
   assert.equal(session.seq, 21)
   const messages = session.deriveMessages()
   assert.deepEqual(messages.map((m: Fixture) => m.content[0].text).filter((s: Fixture) => !s.includes('pstack_recall')),
@@ -126,7 +126,7 @@ test('installed DSH atomically replaces old exchanges, replays, meters and recov
   const replay = prepare('replay', structuredClone(await session.readEvents()))
   assert.deepEqual(replay.deriveMessages(), messages)
   assert.equal(meter.measure(replay).surfaceTokens, after)
-  const batch = await registry.execute({ agent, signal: payload.signal, calls: [
+  const batch = await registry.execute({ agent, signal, calls: [
     { type: 'tool-call', id: 'recall', name: 'pstack_recall', arguments: '{"id":4}' },
   ] })
   assert.equal(batch.results[0].result.isError, false)

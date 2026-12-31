@@ -2,7 +2,7 @@
 // estimates. Never load the session for writing, run tools, or invoke a model.
 import { createInterface } from 'node:readline'
 import { hostModule } from '../lib/host-module.mjs'
-import { historyPlan } from '../lib/history.mjs'
+import { historyPlan } from './legacy-history.mjs'
 
 const meterModule = hostModule('@deepseek-ai/dsh-token-meter')
 const cordis = hostModule('@deepseek-ai/cordis')
@@ -15,7 +15,7 @@ const price = (message: object): number =>
 
 // Price each original snapshot independently. Rewriting a recorded timeline
 // would invalidate subsequent native pruning and compaction references.
-type Plan = typeof import('../src/host/history.mjs').historyPlan
+type Plan = typeof historyPlan
 const events: Parameters<Plan>[0] = [], nodes: number[] = []
 let turns = 0, eligible = 0, before = 0, after = 0, start
 try {

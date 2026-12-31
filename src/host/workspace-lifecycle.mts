@@ -1,8 +1,10 @@
+import {recoveryDecision,unresolvedEffects} from './worker-recovery.mjs'
+import {creationIssue} from './creation.mjs'
 import { baseVersion } from './team-business.mjs'
 import { provision, taskCwd, checkResume } from './team-workspace.mjs'
 import { interrupted, recoveryChecks } from './worker-delivery.mjs'
 import { discussing } from './requirements.mjs'
-import { stageUsage, stopReason, beforeFirstEdit } from './stage-limits.mjs'
+import { effectiveLimits, stageUsage, stopReason, beforeFirstEdit } from './stage-limits.mjs'
 import { attachWorkerSession } from './session-links.mjs'
 import type { WorkspaceServices } from './workspace-services.mjs'
 import { customSuites, hasReportEvidence, suiteNames, validatePartial } from './workspace-checks.mjs'
@@ -454,7 +456,9 @@ export function createTaskLifecycle({ stageLimits, controller, workspaceRegistry
         const child = sessions()?.get?.(task.sessionId) ?? (await bounded(() => controller().resolveAgent(childId(task))))?.agent?.session
         if (abortRequested(tree)) return
         confirmedFailure = true
-        if (task.goalId) task.stageUsage = stageUsage(taskEvents(child, task))
+        const history=taskEvents(child,task)
+        const usage=stageUsage(history)
+        if (task.goalId) task.stageUsage = usage
         if (task.stopReason) {
           task.verdict = 'BLOCKED'
           throw new Error(task.stopReason)
@@ -465,12 +469,28 @@ export function createTaskLifecycle({ stageLimits, controller, workspaceRegistry
           if (!admitted) throw new Error('Interrupted task startup; prompt admission was not confirmed')
           task.status = 'running'
         }
+        const last=history.findLast(e=>e.type==='turn/end')?.data.reason?.kind
+        const truncated=last==='max-tokens'
+        const pinned=tree.data.goals?.find(goal=>goal.id===task.goalId && goal.revision===task.revision)?.business?.delivery?.limits
+        const nextAction=recoveryDecision({
+          stopped:last==='aborted'||abortRequested(tree)||!!task.pauseRequested||!!task.paused||!!task.checkpoint,
+          exhausted:!!stopReason(usage,task,effectiveLimits(stageLimits,pinned)),
+          unresolved:writing(task)||unresolvedEffects(history),
+          approval:!!task.approvalId,waiting:!!task.park,defect:task.report?.verdict==='ISSUES',
+          truncated:truncated||last==='completed',
+          authorized:!!child && !!task.goalId && !task.resourceLease && !task.resourcePools?.length && !task.finalAttempt &&
+            !task.pendingReport && !task.report && !task.stopOnExit && !task.replan,
+          continued:!!task.deliveryRecovery||!!task.interruptedWork||!!task.resumedBeforeWrite
+        })
+        const canContinue=nextAction==='continue-once'
+        if(task.goalId && !task.report && !task.park && !task.checkpoint && nextAction==='verify-effects' && (truncated||last==='error'||last==='completed'))
+          throw Error('[PSTACK_VERIFY_EFFECTS] Verify the current state and write receipts before any further operation. Do not replay.')
         if (task.routing === 'pending' && task.goalId && child) {
           const goal = lookup(tree, task.goalId)
           const result = naturalDelivery(child, goal, task)
           if ('correction' in result) {
             // Only retry pre-execution work, never replay a write or approval.
-            if ((task.intakeRetries ?? 0) >= 2) throw new Error('Worker delivery rejected: ' + result.correction)
+            if (!canContinue || (task.intakeRetries ?? 0) >= 2) throw new Error('Worker delivery rejected: ' + result.correction)
             task.intakeRetries = (task.intakeRetries ?? 0) + 1
             task.intakeCorrection = result.correction
             record(goal, 'worker-correction', result.correction)
@@ -528,10 +548,9 @@ export function createTaskLifecycle({ stageLimits, controller, workspaceRegistry
           delete task.progress
           throw new Error('Delivery rejected: ' + task.reportError)
         }
-        if (child && task.goalId && !task.report && !task.deliveryRecovery && task.checks?.length &&
+        if (canContinue && child && task.goalId && !task.report && !task.deliveryRecovery && task.checks?.length &&
             (task.role === 'acceptance' || (task.parallelId && task.parentReadOnly)) &&
-            !writing(task) && !stopReason(stageUsage(taskEvents(child, task)), task, stageLimits ?? {}) &&
-            interrupted(taskEvents(child, task))) {
+            interrupted(history)) {
           const recovery = recoveryChecks(task, await projectFingerprint(taskCwd(tree,task), task.auditLog, task.writeScopes))
           if (recovery && !abortRequested(tree)) {
             task.deliveryRecovery = recovery
@@ -544,7 +563,7 @@ export function createTaskLifecycle({ stageLimits, controller, workspaceRegistry
         }
         // Preserve the grant and the same child. A truncated implementation
         // needs a fresh check and normal delivery, never an inferred PASS.
-        if (child && task.goalId && task.role === 'worker' && task.parallelId &&
+        if (canContinue && child && task.goalId && task.role === 'worker' && task.parallelId &&
             (task.granted || (task.parentReadOnly && task.phase === 'design' && !task.plan &&
               !task.writeScopes.length && !task.blockers?.length && !task.routing)) &&
             !task.interruptedWork && !task.deliveryRecovery && !task.report && !task.pendingReport &&
@@ -556,7 +575,7 @@ export function createTaskLifecycle({ stageLimits, controller, workspaceRegistry
           const checked = task.checks?.at(-1)
           if ((end === 'max-tokens' || (end === 'completed' && task.delivery === 'complete' && checked?.passed &&
               checked.fingerprint && checked.fingerprint === await projectFingerprint(taskCwd(tree,task), task.auditLog, task.writeScopes))) &&
-              !abortRequested(tree) && !stopReason(stageUsage(events), task, stageLimits ?? {})) {
+              !abortRequested(tree)) {
             task.interruptedWork = true
             record(lookup(tree, task.goalId), 'resume-interrupted-work', task.id)
             delete task.promptRequestId
@@ -567,20 +586,14 @@ export function createTaskLifecycle({ stageLimits, controller, workspaceRegistry
         }
         // A direct worker can also end normally after preparation with no report. Resume only a quiet,
         // development task whose event history rules out prior edits.
-        if (task.goalId && task.role === 'worker' && task.mode === 'lite' && task.taskType === 'development' &&
+        if (canContinue && task.goalId && task.role === 'worker' && task.mode === 'lite' && task.taskType === 'development' &&
             ((task.phase === 'implementation' && task.granted && task.writeScopes.length) ||
              (task.phase === 'design' && !task.granted && !task.plan && !task.routing)) && !task.resumedBeforeWrite &&
             !task.report && !task.finalAttempt && !task.resourcePools?.length && !task.approvalId && !task.pauseRequested && child) {
           const events = taskEvents(child, task)
           const end = events.findLast(e => e.type === 'turn/end')?.data.reason?.kind
-          // An aborted child is not a successful delivery. Resume only from
-          // paired preparation calls with an unchanged, still-owned grant.
-          const quietAbort = end === 'aborted' && task.granted && task.baseline && !task.pendingReport &&
-            !task.interruptedWork && !task.deliveryRecovery && !task.resourceLease && !task.stopOnExit && !resourceIssue(task) &&
-            task.baseline.fingerprint === await projectFingerprint(taskCwd(tree,task), task.auditLog, task.writeScopes)
-          if ((quietAbort || end === 'max-tokens' || (task.delivery && end === 'completed')) &&
-              !abortRequested(tree) && beforeFirstEdit(events, suite => suiteNames.includes(suite) && !customSuites.includes(suite)) &&
-              !stopReason(stageUsage(events), task, stageLimits ?? {})) {
+          if ((end === 'max-tokens' || (task.delivery && end === 'completed')) &&
+              !abortRequested(tree) && beforeFirstEdit(events, suite => suiteNames.includes(suite) && !customSuites.includes(suite))) {
             task.resumedBeforeWrite = true
             record(lookup(tree, task.goalId), 'resume-before-write', task.id)
             delete task.promptRequestId
@@ -618,6 +631,8 @@ export function createTaskLifecycle({ stageLimits, controller, workspaceRegistry
           if (!reportOnly(task)) throw new Error('Invalid partial delivery')
           validatePartial(task, task.report?.stages, await projectFingerprint(taskCwd(tree,task), task.auditLog, task.writeScopes))
         } else if (task.goalId && task.verdict !== 'ISSUES' && task.routing !== 'answered' && !discussing(task)) {
+          const unconfirmed=await creationIssue(taskCwd(tree,task),task,child)
+          if(unconfirmed)throw Error(unconfirmed)
           if (task.role === 'acceptance' && task.report?.verdict !== 'PASS') throw new Error('Missing integration report')
           const hash = await projectFingerprint(taskCwd(tree,task), task.auditLog, task.writeScopes)
           const checks = [...new Map(task.checks?.map(c => [c.suite, c])).values()]

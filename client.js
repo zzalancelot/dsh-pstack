@@ -45,8 +45,7 @@ var pstack = (() => {
     acceptanceRounds: 20,
     modelCalls: 64,
     toolCalls: 160,
-    failures: 2,
-    revisions: 2
+    failures: 0
   });
 
   // src/client/host.ts
@@ -1981,14 +1980,13 @@ var pstack = (() => {
         "details",
         { style: { gridColumn: "1 / -1" } },
         /* @__PURE__ */ React.createElement("summary", { style: { cursor: "pointer" } }, "Full 阶段预算与止损"),
-        /* @__PURE__ */ React.createElement("p", { style: S.muted }, "执行 Token 含缓存。验收按模型回复计轮，同一回复中的并行工具只算一轮。0 表示不限，修订次数为 0 表示不允许修订。"),
+        /* @__PURE__ */ React.createElement("p", { style: S.muted }, "执行 Token 含缓存。验收按模型回复计轮，同一回复中的并行工具只算一轮。0 表示不限。"),
         ...[
           ["executionTokens", "执行 Token", 1e9],
           ["acceptanceRounds", "L2 / L3 验收轮数上限", 1e3],
           ["modelCalls", "执行阶段模型请求次数", 1e4],
           ["toolCalls", "工具调用次数", 1e5],
-          ["failures", "同一工具或能力连续失败次数", 100],
-          ["revisions", "验收报告修订次数", 10]
+          ["failures", "同一工具或能力连续失败次数", 100]
         ].map(([key, label, max]) => /* @__PURE__ */ React.createElement("label", { key, style: { display: "flex", justifyContent: "space-between", margin: "6px 0" } }, label, /* @__PURE__ */ React.createElement(
           "input",
           {

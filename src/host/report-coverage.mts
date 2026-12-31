@@ -13,7 +13,7 @@ function invalid(reason: string): never {
   throw Object.assign(new Error('Invalid coverage: ' + reason), { code: 'PSTACK_REPORT_FORMAT' })
 }
 
-export function normalizeCoverage(criteria: string[], coverage: unknown, index: Evidence[], original?: unknown) {
+export function normalizeCoverage(criteria: string[], coverage: unknown, index: Evidence[]) {
   const ids = Object.keys(numbered(criteria))
   if (Array.isArray(coverage)) {
     const tags = coverage.map((text: unknown) => typeof text === 'string' && /^\s*(C[1-9]\d*)\s*[:：]\s*(.*)$/su.exec(text))
@@ -35,22 +35,15 @@ export function normalizeCoverage(criteria: string[], coverage: unknown, index: 
   const unknown = Object.keys(coverage).filter(id => !ids.includes(id))
   if (unknown.length) invalid('unknown IDs ' + unknown.join(', ').slice(0, 160))
   const known = new Set(index.map(row => row.id))
-  const used = new Set<number>()
-  const result = ids.map(id => {
+  return ids.map(id => {
     const values: unknown[] = Array.isArray(coverage[id]) ? coverage[id] : [coverage[id]]
     if (!values.length) invalid('empty ' + id)
     return values.map(value => {
-      if (typeof value === 'number' && Number.isSafeInteger(value) && Array.isArray(original) && value > 0 && value <= original.length) {
-        used.add(value)
-        value = original[value - 1]
-      }
       if (typeof value !== 'string' || !value.trim()) invalid('missing evidence for ' + id)
       for (const match of value.matchAll(/\bev-\d+\b/g)) if (!known.has(match[0])) invalid('unknown evidence ' + match[0])
       return value.trim()
     }).join('\n')
   })
-  if (used.size && Array.isArray(original) && used.size !== original.length) invalid('map every previous row or provide replacement text')
-  return result
 }
 
 export function stageSources<T extends Stage>(stages: T[] | undefined, index: Evidence[]) {

@@ -1,0 +1,42 @@
+import type { SessionEvent } from './workspace-domain.mjs'
+
+// Decisions are scoped to one assignment. They describe who acts next,
+// never an instruction for the host to replay a tool.
+export function recoveryDecision(state:{
+  stopped?:boolean, exhausted?:boolean, unresolved?:boolean, approval?:boolean,
+  waiting?:boolean, defect?:boolean, invalid?:boolean, native?:boolean,
+  truncated?:boolean, authorized?:boolean, continued?:boolean
+}) {
+  if(state.stopped||state.exhausted)return 'stop'
+  if(state.unresolved)return 'verify-effects'
+  if(state.approval)return 'await-approval'
+  if(state.waiting)return 'wait-reread'
+  if(state.defect)return 'return-owner'
+  if(state.invalid)return 'correct-arguments'
+  if(state.native)return 'native'
+  if(state.truncated&&state.authorized&&!state.continued)return 'continue-once'
+  return 'stop'
+}
+
+const observations=new Set(['read','glob','grep','pstack_check','pstack_route','pstack_worker'])
+const mutators=new Set(['write','edit','apply_patch','bash','delete','rename'])
+export function unresolvedEffects(events:SessionEvent[]){
+  const pending=new Map<string,string>()
+  const completed=new Set<string>()
+  for(const {type,data,surfaceOp} of events){
+    if(surfaceOp?.op==='replace')continue
+    if(type==='tool/call'){
+      if(observations.has(data.name??''))continue
+      if(!data.callId)return true
+      if(!completed.has(data.callId))pending.set(data.callId,data.name??'')
+    }
+    if(type!=='tool/result')continue
+    const message=data.message
+    const id=message?.toolCallId??message?.source?.callId
+    if(!id||!pending.has(id))continue
+    if(mutators.has(pending.get(id)!)&&(message?.isError!==false||message.content?.some(p=>p.isError)))return true
+    pending.delete(id)
+    completed.add(id)
+  }
+  return pending.size!==0
+}

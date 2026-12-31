@@ -65,9 +65,9 @@ test('requests never elevate privileges and are refreshed on grants, leases and 
     assert.equal(ask('mcp__github__issue').status, 'unavailable');
     assert.equal(ask('bash').status, 'unavailable');
     assert.deepEqual(ask('filesystem.read').tools, ['read']);
-    assert.equal(ask('filesystem.write').status, 'pending');
+    assert.deepEqual(ask('filesystem.write').tools, ['write']);
     assert.equal(ask('browser').status, 'pending');
-    assert.deepEqual(step(), [...core, 'read']);
+    assert.deepEqual(step(), [...core, 'read', 'write']);
     task.granted = true;
     task.writeScopes.push('src');
     task.resourceLease = { resources: [{ name: 'browser' }] };
@@ -203,26 +203,34 @@ test('native Bash expires independently of file reads and never admits Bash into
     event('step/end', { turn: 7, step: 1 });
     assert.ok(names().includes('bash'));
 });
-test('successful page reads refresh the selection without granting new tools', async (t) => {
-    const { pool, agent, task, names, event, definitions } = await setup(t);
-    const { workerPage, pageText } = await import('../lib/worker-results.mjs');
+test('read capability refreshes on use and can be reacquired after expiration', async (t) => {
+    const { pool, agent, names, event, definitions } = await setup(t);
     definitions.push({ name: 'glob' });
     const policy = inventory(await pool.scan()).idle;
     await pool.scan({ idle: { enabled: true, steps: { ...policy.steps, 'filesystem.read': 1 } } });
-    const pageId = required(pageText(task, 'x'.repeat(9000)).match(/"pageId":"([^"]+)"/))[1];
-    const next = () => workerPage(pool, agent, task, { pageId, offset: 4096 });
-    assert.throws(next, /filesystem.read/);
     assert.equal(pool.request(agent, 'filesystem.read').status, 'granted');
     pool.capture(agent.session);
     pool.entered(agent.session);
-    assert.ok(next().text.startsWith('xxx'));
-    assert.ok(workerPage(pool, agent, task, { pageId }).text.startsWith('xxx'));
-    assert.throws(() => workerPage(pool, agent, task, { pageId, offset: -1 }), /Page unavailable/);
+    pool.noteUse(agent, 'read');
     event('step/end');
     assert.ok(names().includes('read'));
     pool.entered(agent.session);
     event('step/end');
     assert.ok(!names().includes('read'));
     pool.entered(agent.session);
-    assert.throws(next, /filesystem.read/);
+    assert.equal(pool.request(agent, 'filesystem.read').status, 'granted');
+    pool.capture(agent.session);
+    assert.ok(names().includes('read'));
+});
+test('104 direct development keeps write available for a second fresh path and respects pause', async (t) => {
+    const { pool, task, agent, event, names } = await setup(t);
+    Object.assign(task, { taskType: 'development', intakeStart: 0, status: 'running' });
+    pool.start(agent.session);
+    assert.ok(names().includes('write'));
+    Object.assign(task, { granted: true, writeScopes: ['one'], createOnly: ['one'] });
+    event('step/end');
+    assert.ok(names().includes('write'));
+    task.paused = true;
+    event('step/end');
+    assert.ok(!names().includes('write'));
 });

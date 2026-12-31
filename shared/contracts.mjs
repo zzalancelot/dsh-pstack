@@ -27,8 +27,7 @@ const stageDefaults = Object.freeze({
   acceptanceRounds: 20,
   modelCalls: 64,
   toolCalls: 160,
-  failures: 2,
-  revisions: 2
+  failures: 0
 });
 export {
   API_BASE,

@@ -1,3 +1,4 @@
+import { createNative,installCreationGuard } from './creation.mjs'
 import { createCloseout, type DeliveryIssue, type DeliveryReview } from './closeout.mjs'
 import { preflightSession, workspaceOf, type Preflight, type Candidate, type Observations } from './preflight.mjs'
 export { preflightSession } from './preflight.mjs'
@@ -11,6 +12,7 @@ import type { registerModeTracking } from './mode-state.mjs'
 import { errorMessage, isRecord } from '../shared/contracts.mjs'
 type Entry = ReturnType<typeof registerModeTracking>
 type Authorization = Entry & Partial<Extract<Entry, {isActive: unknown}>>
+import { createNativeTrace, type NativeTrace } from './native-trace.mjs'
 import { createRunLedger } from './run-ledger.mjs'
 import { registerHistory } from './history.mjs'
 import { preflightNotice, workerPreflightNotice, reviewNotice, closeoutNotice, retainedNotice, retainedEntry } from './model-context.mjs'
@@ -60,6 +62,12 @@ export function registerSessionRuntime(ctx: RuntimeContext, settings: Settings, 
     return (sync ? projectFingerprintSync : projectFingerprint)(workspaceOf(ctx, session), config.decisionLog, config.modulePaths)
   }
   const ledger = createRunLedger()
+  let trace: NativeTrace
+  if (enabled && process.env.PSTACK_TRACE_DIR) {
+    try { trace = createNativeTrace(process.env.PSTACK_TRACE_DIR, settings) }
+    catch { /* Diagnostics must never block plugin startup. */ }
+    if (!trace) ctx.logger?.warn?.('pStack Trace unavailable. Use an absolute PSTACK_TRACE_DIR.')
+  }
   const states = new Map<string, State>()
   const observedSpawns = new Map<string, Observations>()
   const preflights = new WeakMap<State, { revision: string; pending: Promise<Preflight> }>()
@@ -118,7 +126,9 @@ export function registerSessionRuntime(ctx: RuntimeContext, settings: Settings, 
     fold(session, {type: EVENT, data: { kind, taskId, fingerprint: fingerprint ?? null }})
   }
   const record = (session: Session, ...[kind, data]: { [K in keyof Updates]: [K, Updates[K]] }[keyof Updates]) => {
-    fold(session, { type: EVENT, data: { kind, taskId: stateOf(session).taskId, ...data } as AuditEvent })
+    const event = { kind, taskId: stateOf(session).taskId, ...data } as AuditEvent
+    fold(session, { type: EVENT, data: event })
+    trace?.audit(session, event)
     if (kind === 'verification' || kind === 'closeout') ledger.outcome(session, kind, data.value)
   }
   const issue = (session: Session, kind: string, message: string, route = '', details: Partial<DeliveryIssue> = {}) => {
@@ -133,6 +143,7 @@ export function registerSessionRuntime(ctx: RuntimeContext, settings: Settings, 
     const tracker = createFileAttribution(cwdOf({ session: owner }), settings.decisionLog,
       actor => state.messageRoutes[actor], proof => {
         if (states.get(owner.id) !== state) return
+        trace?.fileChange(state.taskId, proof)
         state.codeChanged = true
         state.writingRoutes[proof.route] = (state.writingRoutes[proof.route] ?? 0) + 1
         state.writingEvidence.push(proof); state.writingEvidence = state.writingEvidence.slice(-256)
@@ -241,7 +252,7 @@ export function registerSessionRuntime(ctx: RuntimeContext, settings: Settings, 
   const codingDenial = (exec: Execution) => {
     if (!exec.agent || !fileWriter(exec.name)) return
     const root = ownerOf(exec.agent.session)
-    const boundary = root && workspaceTasks?.writeDenial(root, cwdOf(exec.agent), exec.arguments)
+    const boundary = root && workspaceTasks?.writeDenial(root, cwdOf(exec.agent), exec.arguments, root===exec.agent.session?exec.name:undefined)
     if (boundary) return { reason: boundary }
     if (exec.agent.session.header?.origin === 'subagent' || !active(exec.agent)) return
     const state = stateOf(exec.agent.session), role = state.codingBinding ?? 'feature-refactoring'
@@ -278,12 +289,13 @@ export function registerSessionRuntime(ctx: RuntimeContext, settings: Settings, 
     })()
   }
   if (enabled) {
-    const archive = registerHistory(ctx, agent => standard(agent) && !workspaceTasks?.assignment(agent.session))
+    registerHistory(ctx, agent => standard(agent) && !workspaceTasks?.assignment(agent.session))
     const removeCodingGuard = tools.guard?.(codingDenial)
     ctx.effect?.(() => async () => {
       if (typeof removeCodingGuard === 'function') await removeCodingGuard()
       shutdown.abort(); await Promise.allSettled(reviews)
       await ledger.shutdown()
+      if ((await trace?.close())?.includes('storage-error')) ctx.logger?.warn?.('pStack Trace write failed')
     })
     // DSH may expand a direct slash command after pre-step. Wait for the
     // committed instruction in the same step, never opt in on raw user text.
@@ -291,6 +303,7 @@ export function registerSessionRuntime(ctx: RuntimeContext, settings: Settings, 
     const summaryOf = (session: Session, rpcId?: string) =>
       rpcId ? workspaceTasks?.full?.summaryTaskId?.(session.id, rpcId) : undefined
     ctx.on('session/event', (session, event) => {
+      trace?.host(session, event)
       if (event.type === 'step/end' || event.type === 'turn/end') pendingEntry.delete(session)
       if (event.type === 'user/message' && session.header?.origin !== 'subagent' &&
           session.isOwnSeq?.(event.seq) !== false && (typeof event.surfaceOp !== 'object' || event.surfaceOp?.op !== 'replace')) {
@@ -363,6 +376,7 @@ export function registerSessionRuntime(ctx: RuntimeContext, settings: Settings, 
       }
     })
     ctx.on('subagent/start', info => {
+      trace?.child('start', info)
       ledger.child(info, sessions)
       const parent = sessions.get(info.parentSessionId)
       const owner = parent && ownerOf(parent)
@@ -384,6 +398,7 @@ export function registerSessionRuntime(ctx: RuntimeContext, settings: Settings, 
       }
     })
     ctx.on('subagent/end', info => {
+      trace?.child('end', info)
       ledger.end(info)
       const parent = sessions.get(info.parentSessionId)
       const owner = parent && ownerOf(parent)
@@ -413,7 +428,6 @@ export function registerSessionRuntime(ctx: RuntimeContext, settings: Settings, 
       const session = payload.agent.session
       if (exiting || (!entering && !active(payload.agent) && !workspaceTasks?.full?.preview?.(session))) return decision
       if (!entering && !sources.some(source => source?.kind === 'user')) return decision
-      await archive(payload)
       const intake = workspaceTasks?.full?.notice(payload.agent, decision.messages)
       let fingerprint = null
       try { if (!intake || workspaceTasks?.assignment(session)) fingerprint = await fingerprintOf(session) } catch { /* closeout reports missing coverage */ }
@@ -443,6 +457,7 @@ export function registerSessionRuntime(ctx: RuntimeContext, settings: Settings, 
       if (reason) return { reason, info: { code: reason.match(/^\[(PSTACK_[A-Z_]+)\]/)?.[1] ?? 'PSTACK_WORKSPACE_POLICY' } }
       return undefined
     }
+    installCreationGuard(ctx)
     const removeFullGuard = tools.guard?.(fullDenial)
     ctx.effect?.(() => () => { if (typeof removeFullGuard === 'function') removeFullGuard() })
     ctx.on('tools/pre-execute', async (exec, next) => {
@@ -497,7 +512,7 @@ export function registerSessionRuntime(ctx: RuntimeContext, settings: Settings, 
       const owner = ownerOf(exec.agent.session), state = owner && states.get(owner.id)
       const service = workspaceTasks
       const dispatch = owner && fileWriter(exec.name) && service?.withWriteLease
-        ? () => service.withWriteLease(owner, cwdOf(exec.agent), exec.arguments, next)
+        ? () => service.withWriteLease(owner, cwdOf(exec.agent), exec.arguments, create=>create?createNative(exec,next):next(), owner===exec.agent.session?exec.name:undefined)
         : next
       if (!state || !active({ session: owner }) || (owner !== exec.agent.session && !state.childRuns[exec.agent.session.id])) return dispatch()
       const key = owner.id, peers = mutators.get(key) ?? new Set(), marker = { overlaps: peers.size > 0 }
@@ -540,6 +555,7 @@ export function registerSessionRuntime(ctx: RuntimeContext, settings: Settings, 
     })
     ctx.on('tools/result', (exec, result) => {
       if (!exec.agent) return
+      if (result.isError) trace?.toolFailure(exec.agent.session.id, exec.callId, exec.name, result.error?.info?.code)
       const owner = ownerOf(exec.agent.session)
       if (!owner || !active({ session: owner }) || !states.has(owner.id)) return
       if (owner !== exec.agent.session && !stateOf(owner).childRuns[exec.agent.session.id]) return
@@ -650,7 +666,7 @@ export function registerSessionRuntime(ctx: RuntimeContext, settings: Settings, 
       return job ? receipt : { ...receipt, coordinator: true }
     })
   }
-  return { enabled, inspect, prepare, closeout, canList, standard, isActive: (session: Session) => active({ session }),
+  return { enabled, trace, inspect, prepare, closeout, canList, standard, isActive: (session: Session) => active({ session }),
     retain: (session: Session, id: string) => entryAuthorization?.retain?.(session, id),
     release: (session: Session, id: string) => entryAuthorization?.release?.(session, id),
     assignment: (session: Session) => workspaceTasks?.assignment(session),

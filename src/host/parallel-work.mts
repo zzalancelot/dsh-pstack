@@ -65,13 +65,13 @@ export function captureTransition(task: Task) {
 // Measure productive steps on the host clock. A queued request, bare
 // step/start or cancelled model stream is never evidence of parallel work.
 // Keep declared project-relative names only. A scope grant is not a write.
-function writeTarget(task: Task, event: SessionEvent, cwd?: string) {
+function writeTarget( event: SessionEvent, cwd?: string) {
   if (!cwd || !['edit', 'write'].includes(event.data.name ?? '')) return
   try {
     const args: unknown = JSON.parse(event.data.arguments ?? '')
     if (!isRecord(args) || typeof args.file_path !== 'string') return
     const file = relative(cwd, resolve(cwd, args.file_path))
-    if (file && !file.startsWith('..') && task.writeScopes.includes(file)) return file
+    if (file && !file.startsWith('..')) return file
     return undefined
   } catch { return }
 }
@@ -91,7 +91,7 @@ export function activityRecorder() {
     if (event.type === 'turn/end') { starts.delete(task); calls.delete(task) }
     if (event.type === 'tool/call' && event.data.name && event.data.callId) {
       const names = calls.get(task) ?? new Map<string, { name: string, file: string | undefined }>()
-      names.set(event.data.callId, { name: event.data.name, file: writeTarget(task, event, cwd) })
+      names.set(event.data.callId, { name: event.data.name, file: writeTarget(event, cwd) })
       calls.set(task, names)
     }
     if (event.type !== 'tool/result') return
@@ -102,7 +102,7 @@ export function activityRecorder() {
     calls.get(task)?.delete(id)
     if (start === undefined || event.data.message?.isError || !tool || !['read','edit','write','glob','grep','pstack_check'].includes(tool)) return
     const activity = task.activity ??= []
-    activity.push({ start, end: Date.now(), tool, callId: id, ...(call?.file ? { file: call.file } : {}) })
+    activity.push({ start, end: Date.now(), tool, callId: id, ...(call?.file && task.writeScopes.includes(call.file) ? { file: call.file } : {}) })
   }
 }
 

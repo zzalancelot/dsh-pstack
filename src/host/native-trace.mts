@@ -44,8 +44,8 @@ function workspace(data: Workspace) {
         ({requestId,leaseId,requestedAt,since,state,waitMs,heldMs,releasedAt})),
       stopOnExit:t.stopOnExit, reuseTaskId:t.reuseTaskId, repairOf:t.repairOf, retryOf:t.retryOf, verificationId:t.verificationId, verdict:t.verdict,
       outputVersion:t.outputVersion, evidenceIndex:t.evidenceIndex,
-      checks:t.checks?.map(({id,suite,passed,at,exitCode,shellExitCode,terminal,commandHash,durationMs,outputHash,fingerprint}) =>
-        ({id,suite,passed,at,exitCode,shellExitCode,terminal,commandHash,durationMs,outputHash,fingerprint}))
+      checks:t.checks?.map(({id,suite,passed,at,exitCode,shellExitCode,terminal,commandHash,durationMs,timeoutMs,outcome,outputHash,fingerprint}) =>
+        ({id,suite,passed,at,exitCode,shellExitCode,terminal,commandHash,durationMs,timeoutMs,outcome,outputHash,fingerprint}))
     }))
   }
 }

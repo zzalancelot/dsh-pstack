@@ -44,6 +44,10 @@ export interface TaskView {
     exploring?: boolean
     intakeStart?: number
     taskType?: string
+    parentReadOnly?: boolean
+    approvalId?: string
+    replan?: string
+    routing?: string
     resumedBeforeWrite?: boolean
     granted?: boolean
     role?: string
@@ -51,6 +55,7 @@ export interface TaskView {
     park?: string
     paused?: boolean
     writeScopes?: string[]
+    createOnly?: string[]
     resourcePools?: { name: string; guardTools?: string[] }[] | undefined
     resourceLease?: { resources: { name: string }[] }
   }

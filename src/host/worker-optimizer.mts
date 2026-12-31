@@ -35,7 +35,7 @@ import { resolveCli } from './detect-models.mjs'
 import { routeEfforts } from './model-catalog.mjs'
 import { runReviewer } from './verification.mjs'
 import { reviewEnvironment } from './review-sandbox.mjs'
-import { pruneReads, type HistoryTask } from './worker-history.mjs'
+import { retireToolHints, type HistoryTask } from './worker-history.mjs'
 import { workerProtocol } from './workspace-goals.mjs'
 
 // A model selects omissions, never executable code, permissions, or new system
@@ -57,20 +57,23 @@ const optional = {
   'app:web-surface': '面向 Web 界面的展示方式',
   'harness:source': '宿主源码导航',
 }
+// v1 profiles can contain entries now covered by defaults or live grants.
+// Keep reading them, but never ask the strong model to decide these again.
+const manual = { 'app:web-surface':optional['app:web-surface'], 'harness:source':optional['harness:source'] }
 const schema = { type: 'object', additionalProperties: false, required: ['omit'], properties: {
-  omit: { type: 'array', items: { type: 'string', enum: Object.keys(optional) } },
+  omit: { type: 'array', items: { type: 'string', enum: Object.keys(manual) } },
 } }
 const instructions = [
   '你是 pstack 子会话启动提示词优化 Agent。只做抽取式压缩，不调用工具、不读文件、不委派。',
   '从下列可选提示段选择要移除的名称。删除冗余、无关或互相矛盾的指令。工作流冲突一律以 pstack 为准，保留宿主权限和安全要求。',
-  '新需求可直接回答，只有需要工具、证据或澄清时才调用 pstack_route。之后仅按授权执行。父会话负责任务调度、用户审批和最终展示。浏览器指引只允许在没有浏览器权限时移除。',
+  '新需求可直接回答，只有需要工具、证据或澄清时才调用 pstack_route。之后仅按授权执行。父会话负责任务调度、用户审批和最终展示。可返回空数组。默认过滤和权限已由宿主决定。',
   '工作协议：' + JSON.stringify([
     workerProtocol({ routing: 'pending' }, {}),
     ...(['lite', 'standard'] as const).flatMap(mode => (['development', 'research'] as const).map(taskType =>
       workerProtocol({ role: 'worker', mode, taskType }, {}))),
     workerProtocol({ role: 'acceptance' }, {}),
   ]),
-  '候选段：' + JSON.stringify(optional),
+  '候选段：' + JSON.stringify(manual),
 ].join('\n')
 
 async function optimizationPrompt(ctx: WorkspaceContext, signal: AbortSignal) {
@@ -84,7 +87,7 @@ async function optimizationPrompt(ctx: WorkspaceContext, signal: AbortSignal) {
   }
   const assembly = await ctx.get('systemPrompt')?.assemble?.({ signal })
   for (const { name, text, complete, retire } of assembly?.sections ?? []) {
-    if (!Object.hasOwn(optional, name) || complete || retire || !text?.trim()) continue
+    if (!Object.hasOwn(manual, name) || complete || retire || !text?.trim()) continue
     inventory.push({ name, chars: text.length, topics: Object.entries(topics).filter(([,pattern]) => pattern.test(text)).map(([key]) => key) })
   }
   return [instructions, '本机无会话样本（子会话可能另有候选段）：' + JSON.stringify(inventory),
@@ -92,10 +95,10 @@ async function optimizationPrompt(ctx: WorkspaceContext, signal: AbortSignal) {
 }
 
 function validate(value: unknown): string[] {
-  if (!isRecord(value) || !Array.isArray(value.omit) || !value.omit.length || Object.keys(value).length !== 1 ||
+  if (!isRecord(value) || !Array.isArray(value.omit) || Object.keys(value).length !== 1 ||
       value.omit.some(name => typeof name !== 'string' || !Object.hasOwn(optional, name)))
     throw new Error('强池返回的优化方案无效')
-  return [...new Set<string>([...value.omit, 'dsh-purge', 'dsh-purge:capabilities'])]
+  return [...new Set<string>(value.omit)].filter(name=>Object.hasOwn(manual,name))
 }
 
 async function cliPlan(cli: {id: string, path?: string}, usage: CliModelUsage, signal: AbortSignal, prompt: string, specSchema: object): Promise<unknown> {
@@ -205,9 +208,9 @@ export function coordinatorOptIn(session: Session) {
   return false
 }
 
-const defaults = ['computer-use:dsh-cua', 'deployment:persona-prefix', 'tool:goal', 'tool:schedule',
+const defaults = new Set(['computer-use:dsh-cua', 'deployment:persona-prefix', 'tool:goal', 'tool:schedule',
   'tool:workflow', 'tool:jobs', 'tool:web_search', 'tool:web_fetch', 'tool:subagent', 'tool:bash',
-  'tool:apply_patch', 'ui:deliverable-file-references']
+  'tool:apply_patch', 'ui:deliverable-file-references'])
 const purgeSection = (name: string) => name === 'dsh-purge' || name?.startsWith('dsh-purge:')
 
 // Use the same per-step declarations DSH uses for the model request. A tool
@@ -215,9 +218,11 @@ const purgeSection = (name: string) => name === 'dsh-purge' || name?.startsWith(
 const fileHints = new Map([
   ['tool:glob', 'glob for paths'], ['tool:grep', 'grep for content'], ['tool:read', 'read for files'],
 ])
-function filterWorker(result: Assembly, worker: Worker, first: boolean, declarations?: Tool[]) {
+type PromptReason = {name:string, action:'omit'|'compact'|'keep', reason:string}
+function filterPrompt(result: Assembly, worker: Worker|undefined, first: boolean, declarations: Tool[]|undefined,
+  full: boolean, purge: boolean, reasons: PromptReason[]) {
   const tools = new Set(declarations?.map(t => t.name))
-  const { task, goal, readOnly } = worker.current() ?? {}
+  const { task, goal, readOnly } = worker?.current() ?? {}
   // Never infer capabilities from another worker's evidence or reports.
   const objective = [task?.title, task?.role === 'worker' ? task.prompt : goal?.objective,
     ...(task?.criteria ?? [])].join(' ')
@@ -230,26 +235,49 @@ function filterWorker(result: Assembly, worker: Worker, first: boolean, declarat
     const pools = task.resourcePools?.filter(pool => pool.guardTools?.includes(name))
     return pools?.length && pools.every(pool => task.resourceLease?.resources.some(r => r.name === pool.name))
   })
-  const keep = (name: string) => {
-    if (purgeSection(name)) return worker.allowPurge
-    if (name === 'harness:source') return !first && dsh
-    if (name === 'app:web-surface') return !first && web
-    if (name === 'subagent:identity') return false
-    if (first && (name.startsWith('tool:') || name === 'context:file-reference')) return false
-    if (name === 'tool:bridge-browser') return browser
-    if (name === 'tool:write' || name === 'tool:edit') return writable && tools.has(name.slice(5))
-    if (name.startsWith('tool:') && worker.known(name.slice(5)) && !tools.has(name.slice(5))) return false
-    return !worker.omit.has(name)
+  const decision = ({name,complete,retire}:Section):[boolean,string] => {
+    if (complete || retire) return [true,'host-lifecycle']
+    if (purgeSection(name)) return [purge,purge?'user-opt-in':'no-opt-in']
+    const tool = name.startsWith('tool:') ? name.slice(5) : undefined
+    const declared = name==='tool:bridge-browser' ? [...tools].some(t=>t.startsWith('browser_')) :
+      name==='computer-use:dsh-cua' ? tools.has('cua_run_code') : !!tool && tools.has(tool)
+    const generic = fileHints.has(name) || defaults.has(name) || Object.hasOwn(optional,name)
+      || name==='tool:write' || name==='tool:edit'
+    if (!worker) {
+      if (full && (name==='context:file-reference'||name==='harness:source'||name==='computer-use:dsh-cua'||(tool&&generic)))
+        return [false,'coordinator-only']
+      if (declarations && ((tool && generic) || name==='computer-use:dsh-cua')) return [declared,'step-tools']
+      return [true,'parent-context']
+    }
+    if (name==='subagent:identity') return [false,'worker-role']
+    if ((name==='harness:source'||name==='app:web-surface') && (first || !(name==='harness:source'?dsh:web)))
+      return [false,'task-relevance']
+    if (first && (tool || name==='context:file-reference')) return [false,'tool-free-start']
+    if (name==='tool:bridge-browser') return [!!browser,'resource-lease']
+    if (name==='tool:write'||name==='tool:edit') {
+      const create = name==='tool:write' && task?.role==='worker' && !task.writeScopes?.length && !task.park && !task.paused
+      return [!!(declared && !readOnly && (worker.native || writable || create)),'write-surface']
+    }
+    if (declared) return [true,'declared-tool']
+    if (tool && (worker.known(tool)||fileHints.has(name))) return [false,'inactive-tool']
+    if (defaults.has(name)) return [false,'worker-default']
+    if (worker.omit.has(name)) return [false,'manual-profile']
+    return [true,'preserved']
+  }
+  const keep = (section:Section, compact=false) => {
+    const [allowed,reason]=decision(section)
+    const merge=allowed && compact && !section.complete && !section.retire
+    reasons.push({name:section.name,action:merge?'compact':allowed?'keep':'omit',reason:merge?'file-hints':reason})
+    return allowed
   }
   const sections = []
   const hints = []
   let anchor: Section | undefined
   for (const section of result.sections) {
     const { name } = section
-    if (section.complete || section.retire) sections.push(section)
-    else if (!keep(name)) continue
-    else if (fileHints.has(name) || name === 'context:file-reference') {
-      if (name !== 'context:file-reference' && !tools.has(name.slice(5))) continue
+    const compact = !!worker && (fileHints.has(name) || name === 'context:file-reference')
+    if (!keep(section,compact)) continue
+    if (compact && !section.complete && !section.retire) {
       if (!anchor) {
         anchor = { ...section }
         sections.push(anchor)
@@ -260,11 +288,11 @@ function filterWorker(result: Assembly, worker: Worker, first: boolean, declarat
   if (anchor) anchor.text = ['Resolve relative @paths from workspace root.',
     hints.length && 'Use ' + hints.join(', ') + '.', 'Read before claiming inspection.'].filter(Boolean).join(' ')
   const filtered = { ...result, sections }
-  if (result.contexts) filtered.contexts = result.contexts.filter(c => keep(c.name))
+  if (result.contexts) filtered.contexts = result.contexts.filter(c => keep(c))
   return filtered
 }
 
-export function createWorkerOptimizer(ctx: WorkspaceContext, signal: AbortSignal, home = process.env.DSH_HOME || join(homedir(), '.dsh'), coordinator: (session: Session) => boolean | 'full' = () => false) {
+export function createWorkerOptimizer(ctx: WorkspaceContext, signal: AbortSignal, home = process.env.DSH_HOME || join(homedir(), '.dsh'), coordinator: (session: Session) => boolean | 'full' = () => false, trace?: import('./native-trace.mjs').NativeTrace) {
   const path = join(home, 'pstack', 'worker-optimization.json')
   let profile: Profile | undefined
   let running: Promise<{route: string, cliModel?: CliModelUsage, count: number, classified: number}> | undefined
@@ -304,6 +332,7 @@ export function createWorkerOptimizer(ctx: WorkspaceContext, signal: AbortSignal
   // Capture one profile per worker, even if another optimization finishes
   // halfway through a turn. Never change an unrelated agent's tool registry.
   const workers = new WeakMap<Session, Worker>()
+  const explanations = new WeakMap<Session, PromptReason[]>()
   const pending = new Map<Session, () => void>()
   const identities = new Map<Session, () => void>()
   function dispose(session: Session) {
@@ -311,6 +340,7 @@ export function createWorkerOptimizer(ctx: WorkspaceContext, signal: AbortSignal
     identities.get(session)?.()
     identities.delete(session)
     workers.delete(session)
+    explanations.delete(session)
   }
   function release(session: Session) {
     const dispose = pending.get(session)
@@ -333,7 +363,8 @@ export function createWorkerOptimizer(ctx: WorkspaceContext, signal: AbortSignal
   function prepare(agent: Agent, selected?: {omit: string[]}, allowPurge = false, current: Worker['current'] = () => undefined, job?: Job) {
     afterMount()
     const session = agent.session
-    const omit = new Set([...defaults, ...(selected ? validate({ omit: selected.omit }) : [])])
+    const omit = new Set(selected ? validate({ omit: selected.omit }) : [])
+    explanations.delete(session)
     workers.set(session, { agent, routing: job?.routing, clarifying: job?.clarifying, native: job?.native, omit, allowPurge, current, known: name => !!pool.known(session, name) })
     if (job) pool.bind(agent, job, current)
     // DSH refreshes required contexts after pre-step. Use its scoped provider
@@ -344,7 +375,7 @@ export function createWorkerOptimizer(ctx: WorkspaceContext, signal: AbortSignal
       if (Number.isFinite(order)) identities.set(session, prompt.context({
         name: 'subagent:identity', order, required: true, interpolate: false,
         text: () => workers.get(session)?.routing ? 'Independent worker. Answer directly or request a workflow.' :
-          workers.get(session)?.clarifying ? 'Requirements analyst. Use pstack_clarify only.' : job?.native ? 'pstack delegate. Return evidence in the final reply.' : 'pstack worker. Report via pstack_work.',
+          workers.get(session)?.clarifying ? 'Requirements analyst. Use pstack_clarify only.' : workers.get(session)?.native ? 'pstack delegate. Return evidence in the final reply.' : 'pstack worker. Report via pstack_work.',
       }))
     }
     // A direct assignment already has a workflow. Its first tool view
@@ -364,42 +395,25 @@ export function createWorkerOptimizer(ctx: WorkspaceContext, signal: AbortSignal
     const session = context?.session
     if (!session || signal.aborted) return result
     const worker = workers.get(session)
-    if (worker) {
-      const first = pending.has(session)
-      const declarations = context.toolStep?.declarations
-      pool.verify(worker.agent, declarations, first)
-      const filtered = filterWorker(result, worker, first, declarations)
-      pool.observe(filtered, first)
-      return filtered
-    }
-    const mode = coordinator(session)
-    if (!mode) return result
-    const purge = coordinatorOptIn(session)
-    const scoped = Array.isArray(context.toolStep?.declarations)
-    const tools = new Set(context.toolStep?.declarations?.map(t => t.name))
-    const allows = (name: string) => {
-      if (purgeSection(name)) return purge
-      // Full has no engineering tools. Keep host policy, unknown sections,
-      // explicitly requested purge context and user-facing delivery guidance.
-      if (mode === 'full' && (name === 'context:file-reference' || name === 'harness:source' ||
-          name === 'computer-use:dsh-cua' || (name.startsWith('tool:') &&
-          (name in optional || fileHints.has(name) || ['tool:write','tool:edit','tool:apply_patch','tool:bash'].includes(name))))) return false
-      if (!scoped) return true
-      if (name === 'computer-use:dsh-cua') return tools.has('cua_run_code')
-      if (name === 'tool:bridge-browser') return [...tools].some(t => t.startsWith('browser_'))
-      if (fileHints.has(name) || ['tool:write','tool:edit','tool:apply_patch','tool:bash'].includes(name)) return tools.has(name.slice(5))
-      return true
-    }
-    const keep = (s: Section) => s.complete || s.retire || allows(s.name)
-    const filtered = { ...result, sections: result.sections.filter(keep) }
-    if (result.contexts) filtered.contexts = result.contexts.filter(keep)
+    const mode = worker ? false : coordinator(session)
+    if (!worker && !mode) { explanations.delete(session); return result }
+    const first = !!worker && pending.has(session)
+    const declarations = context.toolStep?.declarations
+    if (worker) pool.verify(worker.agent, declarations, first)
+    const reasons:PromptReason[]=[]
+    const filtered=filterPrompt(result,worker,first,declarations,mode==='full',
+      worker?.allowPurge ?? coordinatorOptIn(session),reasons)
+    explanations.set(session,reasons)
+    trace?.context(session.id,result,filtered,declarations,reasons)
+    if(worker) pool.observe(filtered,first)
     return filtered
   }
   async function preStep(payload: {agent: Agent, signal?: AbortSignal, turn: number, step: number},
     next: () => Promise<Decision>, task?: HistoryTask) {
     const { agent } = payload
     const session = agent.session
-    pruneReads(ctx, session, task, payload.turn, payload.step, pool.takeExpired(session))
+    const expired = pool.takeExpired(session)
+    if (task) retireToolHints(ctx, session, expired)
     const clean = async () => {
       const decision = await next()
       if (decision.kind !== 'enter') return decision
@@ -431,7 +445,7 @@ export function createWorkerOptimizer(ctx: WorkspaceContext, signal: AbortSignal
       summary: '子会话启动' }, content: [{ type: 'text', text }] })
     if (!fallback && !agent.inject) throw new Error('Worker injection unavailable')
     if (workers.get(session)?.native) {
-      const execute = 'Execute now. pstack_worker actions: capabilities (filesystem.read, filesystem.write or shell within preset), skills, page. Request idle tools again if needed. Return final evidence to parent.'
+      const execute = 'Execute now. pstack_worker actions: capabilities (filesystem.read, filesystem.write or shell within preset), skills. Request idle tools again if needed. Return final evidence to parent.'
       if (!fallback) agent.inject?.(note(execute))
       return { ...decision, messages: [...decision.messages, note(fallback ? execute :
         'Reply only with JSON {"needs":["filesystem.read"]}. Include shell or filesystem.write only if required and allowed. No actions yet.')] }
@@ -442,5 +456,9 @@ export function createWorkerOptimizer(ctx: WorkspaceContext, signal: AbortSignal
     return { ...decision, messages: [...decision.messages,
       note(pool.firstInstruction)] }
   }
-  return { pool, optimize, prepare, preStep, release, dispose, profile: () => profile && { version: 1, route: profile.route, omit: profile.omit, at: profile.at } }
+  function refreshOptIn(session:Session,parent:Session) {
+    const worker=workers.get(session)
+    if(worker?.native)worker.allowPurge=coordinatorOptIn(parent)
+  }
+  return { pool, optimize, prepare, refreshOptIn, preStep, release, dispose, explain: (session:Session)=>structuredClone(explanations.get(session)??[]), profile: () => profile && { version: 1, route: profile.route, omit: profile.omit, at: profile.at } }
 }

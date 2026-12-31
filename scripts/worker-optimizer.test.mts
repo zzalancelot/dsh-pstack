@@ -17,7 +17,8 @@ async function fixture(t: TestContext) {
   const hooks: Fixture = {}, requests: Fixture[] = [], mounts: Fixture[] = []
   const services: Fixture = {
     systemPrompt: { assemble: async () => ({ sections: [
-      { name: 'dsh-purge', text: 'private sample delegation' },
+      { name: 'dsh-purge', text: 'private default-only' },
+      { name: 'harness:source', text: 'private sample delegation' },
       { name: 'confidential', text: 'private data' },
     ] }) },
     webServer: { register(mount: Fixture) { mounts.push(mount); return () => {} } },
@@ -25,7 +26,7 @@ async function fixture(t: TestContext) {
     llm: { resolveModelInfo: async () => ({ reasoning: { efforts: [{ id: 'high' }] } }),
       async *stream(request: Fixture) {
         requests.push(request)
-        yield { type: 'text-delta', text: JSON.stringify({ omit: ['computer-use:dsh-cua', 'tool:schedule'] }) }
+        yield { type: 'text-delta', text: JSON.stringify({ omit: ['harness:source', 'harness:source'] }) }
         yield { type: 'finish', reason: { kind: 'stop' } }
       } },
   }
@@ -59,7 +60,8 @@ test('one authenticated click optimizes with one authorized strong route and per
   assert.match(input, /"chars":25,"topics":\["delegation"\]/)
   assert.doesNotMatch(input, /private|confidential/)
   const saved = opt.profile()
-  assert.ok(saved.omit.includes('dsh-purge'))
+  assert.deepEqual(saved.omit,['harness:source'])
+  assert.doesNotMatch(input,/dsh-purge:capabilities|tool:schedule/)
   f.services.llm.stream = async function *() {
     yield { type: 'text-delta', text: '{"omit":["host:security"]}' }
     yield { type: 'finish', reason: { kind: 'stop' } }
@@ -277,6 +279,7 @@ test('installed DSH loop admits a tool-free worker request and continues automat
   assert.equal(requests.length, 5)
   assert.equal(requests[3].tools?.length ?? 0, 0)
   assert.deepEqual(requests[4].tools.map((t: Fixture) => t.name).sort(), ['pstack_worker','read'])
+  assert.doesNotMatch(JSON.stringify(requests[4].tools), /pageId|"page"/)
   native.get(child.agent.session).dispatch = { taskId: 1, route: 'fixture/test', candidates: [
     { route: 'fixture/backup', status: 'available', invocation: { provider: 'fixture', model: 'backup' } }] }
   child.agent.followup({ id: 'native-retry', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'Continue' }] })
@@ -473,33 +476,28 @@ test('worker reads first capability selection from current step history before n
   assert.deepEqual(f.services.tools.getAll().map((t: Fixture) => t.name), ['glob','read','pstack_work'])
 })
 
-test('unidentified calls cannot authorize pruning, history replacement or read replay', async () => {
-  const { isolateHistory, pruneReads } = await import('../lib/worker-history.mjs')
-  const { readPage } = await import('../lib/worker-results.mjs')
+test('unidentified calls cannot authorize history replacement', async () => {
+  const { isolateHistory, retireToolHints } = await import('../lib/worker-history.mjs')
   const ctx = { get: () => ({ estimateMessage: () => 1000 }) }
   const task = { sessionId: 'worker', native: true, eventStart: 1 }
   for (const id of [undefined, '', null]) {
     const assistant = { role: 'assistant', content: [{ type: 'tool-call', name: 'read', id }] }
     const result = { role: 'tool', toolCallId: id, content: [{ type: 'text', text: 'x'.repeat(2000) }] }
-    const marker = { ...result, content: [{ type: 'text', text: '[pstack_worker {"action":"page","pageId":"read-2","offset":0}]' }] }
     const events = [null,
       { seq: 1, type: 'assistant/message', data: { turn: 1, step: 1, message: assistant } },
       { seq: 2, type: 'tool/result', data: { turn: 1, step: 1, message: result } },
-      { seq: 3, type: 'tool/result', data: { message: marker }, sourceEventSeqs: [2],
-        surfaceOp: { op: 'replace', startSeq: 2, endSeq: 2 } },
     ]
     const session = { id: 'worker', surface: { nodes: [1, 2] }, eventAt: (seq: number) => events[seq],
       isOwnSeq: () => true, snapshotEvents: () => events.slice(1), deriveEventMessage: (e: Fixture) => e.data.message,
       append: () => assert.fail('must retain an incomplete exchange') }
     assert.equal(isolateHistory(ctx, session, { ...task, eventStart: 3, previousStageId: 'prev' }), false)
-    pruneReads(ctx, session, task, 1, 5)
-    session.surface.nodes = [3]
-    assert.throws(() => readPage(task, 'read-2', 0, session), /Page unavailable/)
+    retireToolHints(ctx, session, new Set(['filesystem.read']))
+    assert.deepEqual(session.surface.nodes, [1,2])
   }
 })
 
-test('research compaction retains complete small files within one shared character budget', async () => {
-  const { pruneReads } = await import('../lib/worker-history.mjs')
+test('retiring read tools preserves all complete research results', async () => {
+  const { retireToolHints } = await import('../lib/worker-history.mjs')
   const events: Fixture[] = [], replaced: number[] = []
   function add(type: string, payload: Fixture) {
     events.push({ seq: events.length, type, data: { turn: 1, step: 1, ...payload } })
@@ -513,47 +511,25 @@ test('research compaction retains complete small files within one shared charact
   const session = { id: 'worker', surface: { nodes: events.map(e => e.seq) }, eventAt: (seq: number) => events[seq],
     snapshotEvents: () => events, deriveEventMessage: (e: Fixture) => e.data.message,
     append: (batch: [string, Fixture][]) => { for (const [type, data] of batch) if (type === 'compaction/prune') replaced.push(...data.shadowedSeqs) } }
-  pruneReads({ get: () => ({ estimateMessage: () => 1000 }) }, session, { sessionId: 'worker', taskType: 'research' }, 1, 5)
-  assert.deepEqual(replaced, [5])
+  retireToolHints({ get: () => ({ estimateMessage: () => 1000 }) }, session, new Set(['filesystem.read']))
+  assert.deepEqual(replaced, [])
 })
 
-test('idle tool results shrink only on the worker surface and replay requires the original tool', async () => {
-  const { pruneReads } = await import('../lib/worker-history.mjs')
-  const { readPage } = await import('../lib/worker-results.mjs')
-  const task = { sessionId: 'worker', eventStart: 1 }
-  const text = 'Page '.repeat(1250)
-  const events: Fixture[] = [{}, { seq: 1, type: 'assistant/message', data: { turn: 1, step: 1,
-    message: { role: 'assistant', content: [{ type: 'tool-call', id: 'x', name: 'browser_snapshot' }] } } },
-  { seq: 2, type: 'tool/result', data: { turn: 1, step: 1,
-    message: { role: 'tool', toolCallId: 'x', content: [{ type: 'text', text }] } } }]
-  const session = { id: 'worker', surface: { nodes: [1, 2] }, eventAt: (seq: number) => events[seq], isOwnSeq: () => true,
-    snapshotEvents: () => events.slice(1), deriveEventMessage: (e: Fixture) => e.data.message,
-    append(batch: [string, Fixture, Fixture][]) {
-      for (const [type, data, meta] of batch) if (type === 'tool/result') {
-        this.surface.nodes[1] = events.length
-        events.push({ seq: events.length, type, data, ...meta })
-      }
-    } }
-  const ctx = { get: () => ({ estimateMessage: () => 1000 }) }
-  pruneReads(ctx, session, task, 2, 1, new Set(['mobile']))
-  assert.equal(events.length, 3)
-  pruneReads(ctx, session, task, 2, 1, new Set(['browser']))
-  assert.equal(events.length, 4)
-  assert.equal(events[2].data.message.content[0].text, text)
-  const preview = events[3].data.message.content[0].text
-  assert.match(preview, /browser.*tool-2/)
-  assert.ok(preview.length < 400)
-  assert.throws(() => readPage(task, 'tool-2', 0, session, () => false), /authorization/)
-  assert.throws(() => readPage({ ...task, eventStart: 3 }, 'tool-2', 0, session, () => true), /unavailable/)
-  const allowed = (name: string) => name === 'browser_snapshot'
-  assert.ok(readPage(task, 'tool-2', 0, session, allowed).text.startsWith(text.slice(0, 4096)))
-  assert.ok(readPage(task, 'tool-2', 4096, session, allowed).text.startsWith(text.slice(4096)))
-  events[2].data.message.content[0].text = 'redacted'
-  assert.equal(readPage(task, 'tool-2', 0, session, allowed).text, 'redacted\n[end]')
+test('retiring tools keeps original DSH results across tool groups', async () => {
+  const { retireToolHints } = await import('../lib/worker-history.mjs')
+  const { session, ctx, nodes, add } = historyFixture()
+  for (const name of ['read','glob','grep','edit','write','browser_snapshot','pstack_check']) {
+    add('assistant/message', {role:'assistant', content:[{type:'tool-call', id:name, name}]})
+    const text = name + 'x'.repeat(16000) + 'END'
+    const seq = add('tool/result', {role:'tool',toolCallId:name,content:[{type:'text',text}]})
+    retireToolHints(ctx,session,new Set(['filesystem.read','filesystem.write','browser']))
+    assert.equal(nodes.at(-1),seq)
+    assert.equal(session.eventAt(seq).data.message.content[0].text,text)
+  }
 })
 
 test('idle projection removes only named tool hints from a mixed system update', async () => {
-  const { pruneReads } = await import('../lib/worker-history.mjs')
+  const { retireToolHints } = await import('../lib/worker-history.mjs')
   const message = { role: 'system', source: { kind: 'system-prompt',
     sections: ['sandbox:policy', 'tool:browser_click', 'approval:policy', 'tool:read']
       .map((name, contentIndex) => ({ name, contentIndex })) },
@@ -563,7 +539,7 @@ test('idle projection removes only named tool hints from a mixed system update',
   const session = { id: 'worker', surface: { nodes: [1] }, eventAt: () => event, snapshotEvents: () => [event],
     deriveEventMessage: () => message, append(batch: Fixture[]) { changes.push(...batch) } }
   const ctx = { get: () => ({ estimateMessage: () => 100 }) }
-  pruneReads(ctx, session, { sessionId: 'worker', native: true }, 2, 1, new Set(['browser']))
+  retireToolHints(ctx, session, new Set(['browser']))
   assert.equal(changes[1][0], 'system/message')
   const update = changes[1][1].message
   assert.deepEqual(update.content.map((part: Fixture) => part.text), ['sandbox', 'approval', 'read hints'])
@@ -619,7 +595,7 @@ function historyFixture() {
   return { session, events, nodes, add, ctx: { get: () => ({ estimateMessage: () => 100 }) } }
 }
 
-test('long worker history folds superseded registry deltas without deleting policy or original evidence', async () => {
+test('task isolation retains every native registry delta and policy message', async () => {
   const { isolateHistory } = await import('../lib/worker-history.mjs')
   const { session, ctx, nodes, events, add } = historyFixture()
   const registry = (type: string, toolName: string) => add('developer/message', {
@@ -635,14 +611,14 @@ test('long worker history folds superseded registry deltas without deleting poli
   const last = nodes.at(-1)!
   const current = add('user/message', { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'current' }] })
   isolateHistory(ctx, session, { previousStageId: 'prev', eventStart: current })
-  assert.deepEqual(nodes.filter(n => n <= current), [policy, unique, last, current])
-  assert.equal(nodes.length, 5)
+  assert.ok([policy, unique, last, current].every(seq => nodes.includes(seq)))
+  assert.equal(nodes.filter(seq => events[seq]!.type === 'developer/message').length,402)
+  assert.ok(!nodes.includes(3))
   assert.equal(events[3]!.data.content[0].text, 'prior')
 })
 
-test('pressure folds older replayable reads before another large step and preserves the latest and errors', async () => {
-  const { pruneReads } = await import('../lib/worker-history.mjs')
-  const { readPage } = await import('../lib/worker-results.mjs')
+test('large batches preserve native reads, recent results and errors after idle eviction', async () => {
+  const { retireToolHints } = await import('../lib/worker-history.mjs')
   const { session, ctx, nodes, add } = historyFixture()
   const read = (step: number, isError = false) => {
     const id = 'read-' + nodes.length
@@ -653,10 +629,10 @@ test('pressure folds older replayable reads before another large step and preser
   const first = read(1), failed = read(1, true)
   for (let i = 0; i < 6; i++) read(2)
   const latest = read(3)
-  const task = { sessionId: 's', taskType: 'development' }
-  pruneReads(ctx, session, task, 1, 4)
-  assert.ok(!nodes.includes(first) && nodes.includes(failed) && nodes.includes(latest))
-  assert.match(readPage(task, 'read-' + first, 0, session).text, /^read-0x/)
+  const before = [...nodes]
+  retireToolHints(ctx, session, new Set(['filesystem.read']))
+  assert.deepEqual(nodes, before)
+  assert.ok(nodes.includes(first) && nodes.includes(failed) && nodes.includes(latest))
 })
 
 test('coordinator folds only authenticated, answered notifications and keeps verbatim public history', async () => {
@@ -683,7 +659,7 @@ test('coordinator folds only authenticated, answered notifications and keeps ver
   assert.equal(events.length, length)
 })
 
-test('worker snapshots fold the initial wrapper only when every runtime section is unchanged', async () => {
+test('worker isolation keeps native runtime snapshots intact', async () => {
   const { isolateHistory } = await import('../lib/worker-history.mjs')
   const { session, ctx, nodes, add } = historyFixture()
   const snapshot = (policy: string, suffix = ':') => {
@@ -699,8 +675,7 @@ test('worker snapshots fold the initial wrapper only when every runtime section 
   const latest = snapshot('restricted', '. It replaces earlier versions of this context, including any retained in conversation summaries.')
   const changed = snapshot('read-only')
   isolateHistory(ctx, session, { previousStageId: 'previous', eventStart: nodes.length })
-  assert.ok(!nodes.includes(initial))
-  assert.ok([extra, latest, changed].every(seq => nodes.includes(seq)))
+  assert.deepEqual(nodes, [initial, extra, latest, changed])
 })
 
 test('terminal failure notices retain every diagnostic and leave verifier receipts untouched', async () => {
@@ -727,28 +702,16 @@ test('create display removes only an exact single task duplicate and preserves t
   }
 })
 
-test('read previews omit repeated workspace paths but retain mismatches, citations and full replay', async () => {
-  const { pruneReads } = await import('../lib/worker-history.mjs')
-  const { readPage } = await import('../lib/worker-results.mjs')
-  const { session, ctx, nodes, events, add } = historyFixture()
-  const cwd = '/project/' + 'x'.repeat(72)
-  Object.assign(session, { header: { cwd } })
-  const task = { sessionId: 's', taskType: 'development' }
-  const path = 'src/service.ts'
-  const read = (id: string, base: string) => {
-    add('assistant/message', { role: 'assistant', content: [{ type: 'tool-call', id, name: 'read' }] })
-    add('tool/call', {}, { name: 'read', callId: id, arguments: JSON.stringify({ path }) })
-    nodes.pop()
-    const text = '<path>' + base + '/' + path + '</path>\n<type>file</type>\n<content>\n1: ' + 'x'.repeat(1700)
-    return add('tool/result', { role: 'tool', toolCallId: id, content: [{ type: 'text', text }] }, { turn: 1, step: 1 })
-  }
-  const source = read('one', cwd)
-  read('two', '/elsewhere')
-  pruneReads(ctx, session, task, 1, 5)
-  const preview = events[nodes[1]!]!.data.message.content[0].text
-  assert.ok(!preview.includes('<path>') && preview.includes(path) && preview.includes('ev-' + source))
-  assert.ok(events[nodes[3]!]!.data.message.content[0].text.includes('/elsewhere'))
-  assert.ok(readPage(task, 'read-' + source, 0, session).text.startsWith('<path>' + cwd))
+test('long native reads remain citable past the previous character cutoff', async () => {
+  const { evidenceIndex } = await import('../lib/workspace-evidence.mjs')
+  const { session, add } = historyFixture()
+  const task = { sessionId: session.id, eventStart: 0 }
+  add('tool/call', {}, { name:'read',callId:'one',arguments:JSON.stringify({file_path:'src/service.ts'}) })
+  const text = '<path>/project/src/service.ts</path>\n<type>file</type>\n<content>\n1: ' + 'x'.repeat(10000) + '\n2: last\n</content>'
+  add('tool/result', {role:'tool',toolCallId:'one',content:[{type:'text',text}]})
+  const [record] = evidenceIndex(session,task)
+  assert.equal(record?.from,1)
+  assert.equal(record?.to,2)
 })
 
 test('mixed registry deltas preserve the latest state of each tool and all unknown fields', async () => {
@@ -763,13 +726,13 @@ test('mixed registry deltas preserve the latest state of each tool and all unkno
   const last = registry([{ type: 'tool-removal', toolName: 'read' }])
   isolateHistory(ctx, session, { previousStageId: 'previous', eventStart: nodes.length })
   const view = events[nodes[0]!]!
-  assert.deepEqual(view.data.message.content, [write])
+  assert.deepEqual(view.data.message.content, [read, write])
   assert.equal(view.type, 'developer/message')
-  assert.equal(Object.hasOwn(view.data, 'headerSeq'), false)
+  assert.equal(view.data.headerSeq,17)
   assert.equal(events[original]!.data.headerSeq, 17)
   if (process.env.DSH_HOST_MODULE_ROOT) {
     const host = await import(pathToFileURL(join(process.env.DSH_HOST_MODULE_ROOT, 'dsh-session', 'lib/index.js')).href)
-    host.validateSessionEventData?.(view, 'pruned removal')
+    host.validateSessionEventData?.(view, 'preserved removal')
   }
   assert.deepEqual(nodes.slice(1), [unknown, last])
   assert.deepEqual(events[original]!.data.message.content, [read, write])
@@ -799,10 +762,10 @@ test('mixed registry updates keep the original header when an addition survives'
   isolateHistory(ctx, session, { previousStageId: 'previous', eventStart: nodes.length })
   const view = events[nodes[0]!]!
   assert.equal(view.data.headerSeq, 17)
-  assert.deepEqual(view.data.message.content, changes.slice(0, 1))
+  assert.deepEqual(view.data.message.content, changes)
   if (process.env.DSH_HOST_MODULE_ROOT) {
     const host = await import(pathToFileURL(join(process.env.DSH_HOST_MODULE_ROOT, 'dsh-session', 'lib/index.js')).href)
-    host.validateSessionEventData?.(view, 'pruned addition')
+    host.validateSessionEventData?.(view, 'preserved addition')
   }
 })
 
@@ -858,4 +821,70 @@ test('pre-write recovery refreshes idle tools once for the current writable gran
   assert.deepEqual(visible(), names)
   for (let step = 1; step <= 32; step++) opt.pool.event(session, { type: 'step/end', data: { turn: 2, step } })
   assert.ok(!visible().includes('write'))
+})
+
+test('568 shared prompt policy preserves authority, opt-in and live tools across roles and reuse',async t=>{
+  const f=await fixture(t)
+  const makeSession=()=>({snapshotEvents:()=>[{type:'turn/start'}]})
+  const parent=makeSession(),standard=makeSession(),session=makeSession(),peer=makeSession()
+  const opt=createWorkerOptimizer(f.ctx,f.abort.signal,f.home,s=>s===parent?'full':s===standard)
+  const sections=['host:security','sandbox:policy','approval:policy','task:original','pstack:protocol',
+    'tool:schedule','tool:read','dsh-purge','dsh-purge:post','harness:source'].map(name=>({name,text:'PRIVATE'}))
+  const contexts=[{name:'dsh-purge',complete:true},{name:'tool:schedule',retire:true},{name:'dsh-purge:post'}]
+  const run=async (target:object,tools=['read'])=>{
+    const result=await f.hooks['system-prompt/assemble']({}, {session:target,toolStep:{declarations:tools.map(name=>({name}))}},
+      async()=>({sections,contexts}))
+    assert.deepEqual(result.sections.slice(0,5),sections.slice(0,5))
+    assert.deepEqual(result.contexts.slice(0,2),contexts.slice(0,2))
+    return result.sections.map((s:Fixture)=>s.name)
+  }
+  assert.ok(!(await run(parent)).includes('tool:read'))
+  assert.ok((await run(standard)).includes('tool:read'))
+  const current=()=>({task:{role:'worker',prompt:'Read DSH source'}})
+  opt.prepare({session},{omit:['harness:source','tool:schedule','dsh-purge','tool:schedule']},true,current)
+  const names=await run(session,['schedule','read'])
+  assert.ok(names.includes('dsh-purge:post')&&names.includes('tool:schedule')&&!names.includes('harness:source'))
+  const reasons=opt.explain(session)
+  assert.ok(reasons.some((r:Fixture)=>r.reason==='manual-profile'&&r.name==='harness:source'))
+  assert.doesNotMatch(JSON.stringify(reasons),/PRIVATE/)
+  assert.deepEqual(opt.explain(peer),[])
+  opt.prepare({session},undefined,false,current)
+  assert.deepEqual(opt.explain(session),[])
+  const reused=await run(session,[])
+  assert.ok(!reused.includes('dsh-purge')&&!reused.includes('tool:read')&&reused.includes('harness:source'))
+  assert.ok((await run(session)).includes('tool:read'))
+  assert.throws(()=>opt.prepare({session},{omit:['approval:policy']}),/无效/)
+  opt.dispose(session)
+  assert.deepEqual(opt.explain(session),[])
+  assert.deepEqual((await run(peer)),sections.map(s=>s.name))
+})
+
+test('568 Standard defers duplicate transport events to native recovery and stops on cancellation or unknown effects',async t=>{
+  const f=await fixture(t)
+  const {standardWorkers}=await import('../lib/standard-workers.mjs')
+  const parent={id:'parent',snapshotEvents:()=>[]}
+  f.services.sessions={get:()=>parent}
+  const events:Fixture[]=[{type:'turn/start',data:{turn:1},seq:0}]
+  const agent={session:{id:'child',header:{parentSession:'parent',origin:'subagent',agentPreset:'pstack-readonly'},snapshotEvents:()=>events},
+    followup:()=>assert.fail('unexpected plugin retry')}
+  let blocked=0,delegated=0
+  const workers=standardWorkers(f.ctx,{isActive:()=>true,transport:()=>blocked++},f.make(),f.abort.signal)
+  workers.attach(agent)
+  const ctrl=new AbortController()
+  const finish=(attemptId:string,next:()=>Promise<unknown>)=>f.hooks['agent/request-finish']({
+    agent,signal:ctrl.signal,turn:1,step:1,attemptId,reason:{kind:'error',failure:{code:'TRANSPORT'}}},next)
+  const native=async()=>{delegated++;return {kind:'retry'}}
+  assert.deepEqual(await Promise.all([finish('a',native),finish('a',native)]),[{kind:'retry'},{kind:'retry'}])
+  assert.equal(delegated,1)
+  assert.equal(blocked,0)
+  events.push({type:'llm/retry',seq:1,data:{turn:1,step:1}})
+  await finish('b',async()=>undefined)
+  assert.equal(blocked,0)
+  events.push({type:'tool/call',seq:2,data:{name:'write',callId:'unknown'}})
+  await finish('c',native)
+  assert.equal(delegated,1)
+  assert.equal(blocked,1)
+  events.push({type:'tool/result',seq:3,data:{message:{toolCallId:'unknown',isError:false,content:[]}}})
+  assert.equal(await finish('d',async()=>{ctrl.abort();return {kind:'retry'}}),undefined)
+  assert.equal(blocked,1)
 })

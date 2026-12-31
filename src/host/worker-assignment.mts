@@ -153,7 +153,7 @@ export function createWorkerAssignments(ctx: WorkspaceContext, options: Assignme
       routing: task.routing === 'pending', clarifying: discussing(task),
       reportVersion: task.report?.version, acceptanceLevel: task.acceptanceLevel,
       sandboxOverride: task.sandboxOverride, allowPurge: goal.allowPurge === true,
-      optimization: previous ? previous.optimization : profile(),
+      optimization: previous?.taskId===task.id && previous.goalId===task.goalId ? previous.optimization : profile(),
       context: workerContext(tree, goal, task, previous),
       writeScopes: task.writeScopes, resourcePools: task.resourcePools,
       baseline: task.baseline, auditLog: task.auditLog,

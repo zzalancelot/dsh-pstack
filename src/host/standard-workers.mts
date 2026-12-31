@@ -1,3 +1,5 @@
+import {recoveryDecision,unresolvedEffects} from './worker-recovery.mjs'
+import {taskEvents} from './workspace-state.mjs'
 import type { Agent, Session, Message } from './workspace-domain.mjs'
 import type { Decision, TaskExecution, WorkerRequest, WorkerInput, WorkspaceContext, WorkspaceRuntime } from './workspace-services.mjs'
 import type { createWorkerOptimizer } from './worker-optimizer.mjs'
@@ -17,7 +19,6 @@ import { randomUUID } from 'node:crypto'
 import { pendingDelegate, READONLY_PRESET } from './delegation.mjs'
 import { coordinatorOptIn } from './worker-optimizer.mjs'
 import { coordinatorSkills } from './worker-skills.mjs'
-import { workerPage } from './worker-results.mjs'
 import { isolateHistory } from './worker-history.mjs'
 
 // Native agents keep their own preset, approval pipeline and completion channel.
@@ -27,17 +28,15 @@ export function standardWorkers(ctx: WorkspaceContext, runtime: WorkspaceRuntime
   const skills = coordinatorSkills(ctx, () => ctx.get('sessionController'), signal)
   const tools = ctx.get('tools')
   const tool = jsonTool({
-    name: 'pstack_worker', description: 'Request a capability or skill, or retrieve a page using its pageId and offset.',
+    name: 'pstack_worker', description: 'Request a capability or skill.',
     parameters: { type: 'object', additionalProperties: false, required: ['action'], properties: {
-      action: { type: 'string', enum: ['capabilities','skills','page'] }, capability: { type: 'string', maxLength: 160 },
-      pageId: { type: 'string' }, offset: { type: 'integer', minimum: 0 },
+      action: { type: 'string', enum: ['capabilities','skills'] }, capability: { type: 'string', maxLength: 160 },
     } },
     output: { schema: { type: 'object', additionalProperties: true }, render: (_: unknown, value: unknown) => [{ type: 'text', text: JSON.stringify(value) }] },
     async execute(args: WorkerInput, exec: TaskExecution) {
       const entry = live.get(exec.agent.session)
       if (!entry || entry.agent !== exec.agent || signal.aborted) throw new Error('Inactive native worker')
       if (args.action === 'capabilities' || (args.action === 'skills' && selectable.includes(args.capability ?? ''))) return optimizer.pool.request(exec.agent, args.capability)
-      if (args.action === 'page') return workerPage(optimizer.pool, exec.agent, entry.task, args)
       if (args.action !== 'skills') throw new Error('Unknown worker action')
       return skills.request({ session: entry.parent, cwd: entry.parent.header?.cwd }, exec, args.capability,
         () => live.get(exec.agent.session) === entry)
@@ -70,21 +69,47 @@ export function standardWorkers(ctx: WorkspaceContext, runtime: WorkspaceRuntime
       { taskId: task.id, mode: 'lite', native: true })
   }
   ctx.on?.('subagent/start', ({ id }) => attach(ctx.get('agents')?.get?.(id)))
+  const handled=new WeakMap<Job,Map<string,Promise<unknown>>>()
   // 0.3 emits request-error, 0.4 reports failures in request-finish.
   ctx.on?.('agent/request-error', onRequestError, { prepend: true })
   ctx.on?.('agent/request-finish', (payload, next) => {
     const { reason } = payload
-    if (reason.kind !== 'error' && reason.kind !== 'aborted') return next()
+    if (reason.kind !== 'error') return next()
     return onRequestError({ ...payload, failure: reason.failure }, next)
   }, { prepend: true })
   async function onRequestError(payload: WorkerRequest, next: () => Promise<unknown>) {
     const entry = live.get(payload.agent.session)
     const { failure } = payload
-    if (!entry || failure?.code !== 'TRANSPORT' || payload.signal.aborted) return next()
+    if (!entry || failure?.code !== 'TRANSPORT') return next()
+    if(payload.signal.aborted||signal.aborted)return
+    const key=JSON.stringify([payload.turn,payload.step,payload.attemptId])
+    let seen=handled.get(entry)
+    if(!seen)handled.set(entry,seen=new Map())
+    if(seen.has(key))return seen.get(key)
+    const action=Promise.resolve().then(()=>transport(entry,payload,next))
+    seen.set(key,action)
+    if(seen.size>64)seen.delete(seen.keys().next().value!)
+    return action
+  }
+  async function transport(entry:Job,payload:WorkerRequest,next:()=>Promise<unknown>){
+    const failure=payload.failure!
+    const stale=()=>signal.aborted||payload.signal.aborted||live.get(entry.agent.session)!==entry||!runtime.isActive(entry.parent)
+    const unsafe=()=>unresolvedEffects(taskEvents(entry.agent.session,entry.task))
+    if(stale())return
+    if(unsafe())return runtime.transport?.(entry.parent,entry.agent.session.id,entry.dispatch)
     if (/policy|permission|forbidden|unauthorized|access denied|\b(?:401|403)\b|权限|策略拒绝/i.test(failure.message ?? '')) {
       runtime.transport?.(entry.parent, entry.agent.session.id, entry.dispatch)
       return
     }
+    // A native decision or retry policy owns this attempt, including exhaustion.
+    const native=await next()
+    if(stale())return
+    const events=taskEvents(entry.agent.session,entry.task)
+    const owned=native!=null||payload.retryPolicy!=null||events.some(e=>
+      (e.type==='llm/retry'||e.type==='llm/retry-started')&&e.data.turn===payload.turn&&e.data.step===payload.step)
+    const action=recoveryDecision({native:owned,unresolved:unsafe()})
+    if(action==='native')return native
+    if(action==='verify-effects')return runtime.transport?.(entry.parent,entry.agent.session.id,entry.dispatch)
     // The host captures the model at step entry. A different route must be
     // selected for a new turn, never by rewriting the frozen request.
     const { dispatch, agent, parent } = entry
@@ -101,7 +126,7 @@ export function standardWorkers(ctx: WorkspaceContext, runtime: WorkspaceRuntime
           const end = agent.session.snapshotEvents().findLast(e => e.type === 'turn/end')
           if (signal.aborted || payload.signal.aborted || live.get(agent.session) !== entry ||
               runtime.taskId?.(parent) !== dispatch.taskId || !runtime.isActive(parent) ||
-              end?.data.reason?.error?.code !== 'TRANSPORT' || end.data.turn !== payload.turn) return
+              unsafe() || end?.data.reason?.kind==='aborted'||end?.data.reason?.error?.code !== 'TRANSPORT' || end.data.turn !== payload.turn) return
           const allowed = ctx.get('subagentModelSelection')?.allowedRoutes()
           if (policy.disabledProviders?.includes(provider) || !Array.isArray(allowed) || !allowed.some((r: unknown) => isNativeRoute(r) && r.provider === provider && r.model === model))
             return runtime.transport?.(parent, agent.session.id, dispatch)
@@ -128,6 +153,7 @@ export function standardWorkers(ctx: WorkspaceContext, runtime: WorkspaceRuntime
       // A transport continuation still needs the original assignment.
       const prior = session.snapshotEvents().findLast(e => e.type === 'turn/end')
       if (start && prior?.data.reason?.kind === 'completed' && payload.messages?.some(m => m.source?.kind === 'agent-message')) {
+        optimizer.refreshOptIn(session,entry.parent)
         task.eventStart = start.seq
         isolateHistory(ctx, session, { ...task, previousStageId: task.id })
       }

@@ -2,7 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { pathToFileURL } from 'node:url';
-import { historyPlan, recallHistory, registerHistory } from '#plugin/history.mjs';
+import { historyPlan } from './legacy-history.mjs';
+import { recallHistory, registerHistory } from '#plugin/history.mjs';
 const large = '输出👏 data '.repeat(18000);
 function fixture() {
     const events = [];
@@ -76,7 +77,7 @@ test('recovery is paged, restricted to visible own markers and excludes reasonin
     session.surface.nodes = [];
     await assert.rejects(recallHistory(session, { id: 3 }));
 });
-test('installed DSH atomically replaces old exchanges, replays, meters and recovers them', { skip: !process.env.DSH_HOST_MODULE_ROOT }, async () => {
+test('installed DSH leaves new history intact and exposes recall only for legacy indexes', { skip: !process.env.DSH_HOST_MODULE_ROOT }, async () => {
     const host = (name) => import(pathToFileURL(process.env.DSH_HOST_MODULE_ROOT + '/' + name + '/lib/index.js').href);
     const { Context } = await host('cordis');
     const { SessionStore } = await host('dsh-session-store');
@@ -104,26 +105,25 @@ test('installed DSH atomically replaces old exchanges, replays, meters and recov
             session.append('step/end', { turn, step });
     }
     const agent = { session, id: session.id, ctx };
-    const run = registerHistory(ctx, () => true);
-    const payload = { agent, signal: new AbortController().signal, turn: 3 };
+    const signal = new AbortController().signal;
     const before = meter.measure(session).surfaceTokens;
-    await run({ ...payload, turn: 2 });
+    const events = await session.readEvents();
+    assert.equal(registerHistory(ctx, () => true), undefined);
+    assert.ok(!registry.get('pstack_recall', agent));
     assert.equal(session.seq, 19);
-    await run({ ...payload, signal: AbortSignal.abort() });
-    await run({ ...payload, agent: { ...agent, ctx: { get: (key) => key === 'biliBasicCompactionPolicy' ? { owner: 'billion-context' } : undefined } } });
-    assert.equal(session.seq, 19);
-    await run(payload);
-    assert.equal(session.seq, 21);
+    assert.deepEqual(await session.readEvents(), events);
+    // Simulate a previous installation. Only this fixture writes an index.
+    session.append(historyPlan(events, session.surface.nodes, 3, m => meter.estimateMessage(m)));
+    assert.ok(registry.get('pstack_recall', agent));
     const after = meter.measure(session).surfaceTokens;
     assert.ok(after * 100 < before, [before, after].join(' -> '));
-    await run(payload);
     assert.equal(session.seq, 21);
     const messages = session.deriveMessages();
     assert.deepEqual(messages.map((m) => m.content[0].text).filter((s) => !s.includes('pstack_recall')), ['Keep all constraints', 'preflight', 'Original conclusion', 'new instruction', 'Latest answer']);
     const replay = prepare('replay', structuredClone(await session.readEvents()));
     assert.deepEqual(replay.deriveMessages(), messages);
     assert.equal(meter.measure(replay).surfaceTokens, after);
-    const batch = await registry.execute({ agent, signal: payload.signal, calls: [
+    const batch = await registry.execute({ agent, signal, calls: [
             { type: 'tool-call', id: 'recall', name: 'pstack_recall', arguments: '{"id":4}' },
         ] });
     assert.equal(batch.results[0].result.isError, false);

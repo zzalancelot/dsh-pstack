@@ -34,7 +34,7 @@ export const LEGACY_POOLS: Record<string,string> = {
 
 export type StageLimits = { -readonly [K in keyof typeof stageDefaults]: number }
 const ceilings: Record<string, number> = {
-  acceptanceRounds: 1000, modelCalls: 10000, toolCalls: 100000, failures: 100, revisions: 10,
+  acceptanceRounds: 1000, modelCalls: 10000, toolCalls: 100000, failures: 100,
 }
 export function validLimit(key: string, value: unknown): value is number {
   return Object.hasOwn(stageDefaults, key) && typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 &&
