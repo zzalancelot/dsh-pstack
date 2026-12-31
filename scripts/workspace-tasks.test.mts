@@ -5585,6 +5585,23 @@ test('a released legacy file lease wakes a Full directory waiter before a younge
   await resource(b, { action: 'release', leaseId: lease.leaseId })
 })
 
+test('a parked directory writer cannot block its own holder from finishing a deferred edit', { timeout: 6000 }, async t => {
+  const f = await fullFixture(t, { concurrency: 2 })
+  const file = 'src/shared.txt'
+  const holder = await f.started(f.tasks.create(f.root, {
+    title: 'holder', prompt: 'edit', writeScopes: ['src/private.txt', file], preemptiveFiles: [file],
+  }))
+  const full = await f.start('directory')
+  assert.equal((await f.plan(full, 'src')).parked, 'resources')
+  endBackgroundWorker(f, full)
+  await waitForFull(f, g => g.tasks[0].status === 'parked', full.goalId)
+  const run = (args: Fixture) => f.definitions.get('pstack_resource').definition.execute(args, { agent: f.agents.get(holder.sessionId) })
+  const lease = await run({ action: 'acquire', pools: ['file:' + file], timeoutSeconds: 0 })
+  assert.equal(lease.status, 'acquired')
+  await run({ action: 'release', leaseId: lease.leaseId })
+  assert.equal((await f.view()).goals[0].tasks[0].status, 'parked')
+})
+
 test('After /pstack-off Lite and Full workers respect each other’s live writes', { timeout: 12000 }, async t => {
   const f = await fullFixture(t)
   const skill = foregroundMode(f)

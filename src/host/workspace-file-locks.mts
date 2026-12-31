@@ -157,12 +157,16 @@ export class FileLockManager {
     const blocked = prior ? [prior] : []
     const request = applicant && 'kind' in applicant ? applicant : undefined
     const task = applicant && !('kind' in applicant) ? applicant : request?.owner
+    // A legacy task may already own a non-deferred path under a directory
+    // another task wants. Making it wait behind that directory would deadlock.
+    const retained = request?.kind === 'lease' && task ? this.activeScope(task) : undefined
     for (const peer of peers) {
       if (peer === task || !unfinished(peer)) continue
       if (task?.space && peer.space && task.space.id !== peer.space.id) continue
       const active = this.activeScope(peer)
       const barrier = !held && request?.kind !== 'lite' && task?.role !== 'acceptance' &&
-        hasScopeBarrier(peer) && (!applicant || precedes(peer, applicant))
+        hasScopeBarrier(peer) && (!applicant || precedes(peer, applicant)) &&
+        !(retained && scopedConflict(retained, peer))
       if ((active && scopedConflict(scope, active)) || (barrier && scopedConflict(scope, peer))) blocked.push(peer.id)
     }
     return blocked
