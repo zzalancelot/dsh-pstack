@@ -81,6 +81,58 @@ function conflicts(a: Task, b: Task) {
 export function createTaskScheduler({ concurrency, lifecycle, save, locked, trees, visible, signal, warn, advance,
   withCwdLock = async (_cwd, action) => action() }: SchedulerOptions) {
   const { abortRequested, observeAll } = lifecycle
+  // Native signals target an assignment, never every agent in a workspace.
+  // Keep invalidations separate from the watchdog so a burst cannot starve
+  // recovery of another session. An empty set means graph work only.
+  const dirty=new Map<string,Set<string>>()
+  const scheduled=new Set<string>()
+  const graph=new Set<string>()
+  const nativeUntil=new WeakMap<Task,number>()
+  function invalidate(id:string,task?:Task,transport=true){
+    if(signal.aborted)return
+    if(task){
+      if(transport)nativeUntil.set(task,Date.now()+30000)
+      else nativeUntil.delete(task)
+    }else graph.add(id)
+    if(!dirty.has(id))dirty.set(id,new Set())
+    if(task)dirty.get(id)!.add(task.id)
+    enqueue(id)
+  }
+  function enqueue(id:string){
+    if(signal.aborted)return
+    if(scheduled.has(id))return
+    scheduled.add(id)
+    setTimeout(()=>{
+      void locked(id,async()=>{
+        const tree=trees.get(id),batch=dirty.get(id)
+        dirty.delete(id)
+        const advanceGraph=graph.delete(id)
+        if(signal.aborted||!batch||!tree||!visible({session:tree.session}))return
+        // Native notifications only ask the owning pStack units to reconcile.
+        // Their post-commit changes, not the raw Agent signal, drive Full.
+        if(batch.size){
+          await observeAll(tree,batch)
+          if(tree.data.tasks.some(t=>batch.has(t.id)&&!t.goalId&&TERMINAL.has(t.status)))await schedule(tree)
+        }
+        if(advanceGraph)await refresh(tree,new Set())
+        protect(tree)
+      }).catch(error=>{warn(errorMessage(error));wake(id,5000)}).finally(()=>{
+        scheduled.delete(id)
+        if(dirty.has(id))enqueue(id)
+      })
+    },0).unref?.()
+  }
+  function protect(tree:Tree){
+    const live=tree.data.tasks.filter(t=>LIVE.has(t.status))
+    if(!live.length&&!tree.waiters?.size)return
+    const legacy=tree.data.tasks.some(t=>t.status==='queued'||t.park||t.checkpoint||t.report&&LIVE.has(t.status))?750:5000
+    const now=Date.now()
+    const delay=Math.min(tree.waiters?.size?5000:Infinity,...live.map(t=>{
+      const deadline=nativeUntil.get(t)
+      return deadline?Math.max(10,deadline-now):legacy
+    }))
+    wake(tree.session.id,delay)
+  }
   // Live tasks owned by other coordinators in the same workspace directory.
   // They compete for the same files, so scheduling must treat them as peers.
   const peers = (tree: Tree) => {
@@ -164,9 +216,13 @@ export function createTaskScheduler({ concurrency, lifecycle, save, locked, tree
       }
     })
   }
-  async function refresh(tree: Tree) {
+  function dueUnits(tree:Tree){
+    const now=Date.now()
+    return new Set(tree.data.tasks.filter(t=>LIVE.has(t.status)&&(nativeUntil.get(t)??0)<=now).map(t=>t.id))
+  }
+  async function refresh(tree: Tree,selected:ReadonlySet<string>=dueUnits(tree)) {
     const terminal = new Set(tree.data.tasks.filter(task => TERMINAL.has(task.status)).map(task => task.id))
-    await observeAll(tree)
+    await observeAll(tree,selected)
     await advance?.(tree)
     await schedule(tree)
     // A completed/failed/cancelled task can no longer block a peer coordinator
@@ -185,17 +241,18 @@ export function createTaskScheduler({ concurrency, lifecycle, save, locked, tree
     const skipSelf = excluded.size === 1
     for (const other of trees.values()) {
       if (skipSelf && excluded.has(other)) continue
-      if (other.cwd === cwd) wake(other.session.id)
+      if (other.cwd === cwd) invalidate(other.session.id)
     }
   }
   // A worker can finish while the coordinator is doing something else.
   // Defer until the controller publishes idle. Never dispatch during a UI read.
-  const wakeups = new Map<string, {delay: number, timer: NodeJS.Timeout}>()
+  const wakeups = new Map<string, {due: number, timer: NodeJS.Timeout}>()
   function wake(id: string, delay = 750) {
     if (signal.aborted) return
+    const due=Date.now()+delay
     const pending = wakeups.get(id)
     if (pending) {
-      if (delay >= pending.delay) return
+      if (due >= pending.due) return
       clearTimeout(pending.timer)
     }
     const timer = setTimeout(async () => {
@@ -203,17 +260,29 @@ export function createTaskScheduler({ concurrency, lifecycle, save, locked, tree
       const tree = trees.get(id)
       if (!tree || !visible({ session: tree.session })) return
       try {
-        await locked(id, () => refresh(tree))
-        if (tree.data.tasks.some(t => t.status === 'queued') && tree.data.tasks.some(t => LIVE.has(t.status))) wake(id)
-        else if (tree.waiters?.size || tree.data.tasks.some(t => t.goalId && LIVE.has(t.status))) wake(id, 5000)
-      } catch (error) { warn(errorMessage(error)) }
+        await locked(id, async()=>{
+          if(signal.aborted)return
+          const selected=new Set<string>()
+          for(const t of tree.data.tasks){
+            if(!LIVE.has(t.status))continue
+            const deadline=nativeUntil.get(t)
+            if(deadline&&deadline>Date.now())continue
+            if(deadline)nativeUntil.set(t,Date.now()+30000)
+            selected.add(t.id)
+          }
+          await refresh(tree,selected)
+        })
+        protect(tree)
+      } catch (error) { warn(errorMessage(error)); wake(id,5000) }
     }, delay)
     timer.unref?.()
-    wakeups.set(id, { timer, delay })
+    wakeups.set(id, { timer, due })
   }
   signal.addEventListener('abort', () => {
     for (const { timer } of wakeups.values()) clearTimeout(timer)
     wakeups.clear()
+    dirty.clear()
+    graph.clear()
   }, { once: true })
-  return { schedule, refresh, wake, wakePeers }
+  return { schedule, refresh, wake, wakePeers, invalidate, protect, dueUnits }
 }

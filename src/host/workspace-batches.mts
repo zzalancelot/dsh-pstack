@@ -1,3 +1,4 @@
+import {phaseOfUnit} from './work-units.mjs'
 import type { Task, Tree, Save, Workspace } from './workspace-domain.mjs'
 
 type Persist = (entry: {path: string, data: {version: 1, coordinatorSessionId: string, batchId: string, tasks: Task[]}}) => Promise<void>
@@ -19,7 +20,7 @@ export function recovery(task: Task) {
 }
 export function summary(task: Task, detail = false) {
   const { id, status, sessionId, title, verdict, verificationId, error, retryOf, retriedBy, updatedAt, writeScopes, result, model, auditLog } = task
-  return clone({ id, status, memberId: task.memberId, generation: task.generation, queueSeq: task.queueSeq, goalId: task.goalId, revision: task.revision, mode: task.mode, phase: task.phase, role: task.role, sessionId, title: title?.slice(0, 120), verdict, model, retryOf, retriedBy, updatedAt,
+  return clone({ id, status, unitStatus:phaseOfUnit(task), memberId: task.memberId, generation: task.generation, queueSeq: task.queueSeq, goalId: task.goalId, revision: task.revision, mode: task.mode, phase: task.phase, role: task.role, sessionId, title: title?.slice(0, 120), verdict, model, retryOf, retriedBy, updatedAt,
     taskType: task.routing ? undefined : task.taskType, routing: task.routing, executionStatus: task.status, reportVerdict: task.report?.verdict,
     ...(task.continuesTaskId?{continuesTaskId:task.continuesTaskId,priorRevision:task.priorRevision,recheckFiles:task.recheckFiles}:{}),
     ...(task.carried?.length?{carried:task.carried}:{}),

@@ -845,7 +845,18 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
         goal.usage = { buckets, total: typeof usage.total === 'number' ? usage.total : undefined, incomplete: !!usage.incomplete }
       }
     }
-    await withCwdLock(tree.cwd, () => advanceGoals(tree, peerTasks(tree), () => capabilities(tree.cwd, tools(), { session: tree.session }), settings.stageLimits?.acceptanceRounds))
+    // The pending phase itself can terminalize a job with no session.
+    // Propagate that edge through all dependent jobs before notifying. Each
+    // extra pass consumes a new terminal ID; no clock or model drives this.
+    await withCwdLock(tree.cwd,async()=>{
+      const settled=new Set(tree.data.tasks.filter(t=>!unfinished(t)).map(t=>t.id))
+      while(true){
+        await advanceGoals(tree,peerTasks(tree),()=>capabilities(tree.cwd,tools(),{session:tree.session}),settings.stageLimits?.acceptanceRounds)
+        const previous=settled.size
+        for(const t of tree.data.tasks)if(!unfinished(t))settled.add(t.id)
+        if(settled.size===previous)break
+      }
+    })
     if (before !== JSON.stringify(tree.data.goals) || tree.data.tasks.some((t, i) => transitions[i] !== transition(t))) await save(tree)
     native.sync(tree)
     for (const goal of tree.data.goals) notifyTerminal(tree, goal)

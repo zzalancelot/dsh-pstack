@@ -1,3 +1,4 @@
+import type {UnitEvents as importUnits} from './work-units.mjs'
 import type { Agent as Scoped } from './capability-services.mjs'
 import type { Tools } from './tool-surface.mjs'
 import type { WorkerMode } from '../shared/contracts.mjs'
@@ -22,7 +23,7 @@ export interface WorkerRequest {
   failure?: {code?: string, message?: string}
 }
 
-interface HostEvents {
+interface HostEvents extends importUnits<Session> {
   'agent/request-error': [WorkerRequest, () => Promise<unknown>]
   'workspace/session-archived': [{sessionId: string}]
   'subagent/start': [{id: string}]
@@ -92,6 +93,7 @@ interface WorkspaceHost {
   logger?: {warn?(message: string): void}
 }
 export interface WorkspaceRuntime {
+  units?:import('./work-units.mjs').WorkUnits
   trace?: import('./native-trace.mjs').NativeTrace
   enabled: boolean
   transport?(session: Session, childId: string, dispatch: import("./delegation.mjs").DelegateDispatch | undefined, alternate?: string): void

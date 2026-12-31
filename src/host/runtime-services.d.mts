@@ -103,7 +103,8 @@ export type RuntimeEvent = Event & LedgerEvent & {
     model?: string
   }
 }
-interface Events {
+import type {UnitEvents} from './work-units.mjs'
+interface Events extends UnitEvents<Session> {
   'fs/write-intent': [unknown,Execution,()=>Promise<{kind:string}|undefined>]
   'session/event': [Session, RuntimeEvent]
   'subagent/start': [Child]
@@ -118,13 +119,14 @@ interface Events {
 }
 interface AgentWrap {agent: Agent}
 export type RuntimeContext = {
+  get(name:'sessionController'):import('./workspace-domain.mjs').Controller|undefined
   get(name: 'sessions'): {get(id: string): Session | undefined; list?(): Session[]}
   get(name: 'subagents'): {
     listDescendants(id: string, signal: AbortSignal): Promise<{kind: string; id: string}[]>
     interrupt(id: string, request: {kind:'user'}): Promise<unknown>
   } | undefined
   get(name: 'tools'): Environment
-  on<K extends keyof Events>(name: K, listener: (...args: Events[K]) => unknown, options?:{prepend:boolean}): void
+  on<K extends keyof Events>(name: K, listener: (...args: Events[K]) => unknown, options?:{prepend:boolean,global?:boolean}): void
 } & PreflightContext & HistoryContext
 
 export interface Updates {

@@ -3,6 +3,7 @@ import { createNative,installCreationGuard } from './creation.mjs'
 import { createCloseout, type DeliveryIssue, type DeliveryReview } from './closeout.mjs'
 import { preflightSession, workspaceOf, type Preflight, type Candidate, type Observations } from './preflight.mjs'
 export { preflightSession } from './preflight.mjs'
+import {createWorkUnits,executionPhase,terminal,type UnitStatus,type NativeAgent} from './work-units.mjs'
 import type { Agent, Arguments, State, Window, Execution, Work, RuntimeContext, GateArgs, Updates, AuditEvent } from './runtime-services.mjs'
 import type { Session } from './session-services.mjs'
 import type { NativeRoute } from '../shared/models.mjs'
@@ -74,6 +75,7 @@ export function registerSessionRuntime(ctx: RuntimeContext, settings: Settings, 
   const childWindows = new Map<string, Window>()
   const fileTrackers = new WeakMap<State, ReturnType<typeof createFileAttribution>>()
   const shutdown = new AbortController(), reviews = new Set<Promise<unknown>>()
+  const units=createWorkUnits(shutdown.signal)
   const active = (agent: Agent) => workspaceTasks?.assignment(agent.session)?.mode === 'lite' ? false : entryAuthorization?.isActive ? entryAuthorization.isActive(agent.session) : modeIsActive(agent.session, settings)
   const canList = (session: Session) => workspaceTasks?.assignment(session)?.mode === 'lite' ? false : entryAuthorization?.canList?.(session) ?? active({ session })
   // Full coordinators cannot use Standard tools. Keep canList independent:
@@ -90,6 +92,84 @@ export function registerSessionRuntime(ctx: RuntimeContext, settings: Settings, 
       prepared: null, codingBinding: null, fallbackReason: '', closeout: null, startFingerprint: null, codeChanged: false, childResults: {}, exhausted: new Set(), childRuns: {}, messageRoutes: {}, requestRoutes: {}, writingRoutes: {}, writingEvidence: [], attributionGaps: [] }
     states.set(session.id, state)
     return state
+  }
+  // Standalone sessions own their run, never their native subagents. A Full
+  // assignment is finalized by its durable Lite/Standard delivery validator.
+  const ends=new WeakMap<State,string>()
+  const idleAgents=new WeakMap<State,WeakRef<NativeAgent>>()
+  function nativePhase(state:State,hint:string){
+    const agent=idleAgents.get(state)?.deref()
+    // turn/end can precede both an inbox handoff and driver shutdown.
+    // On hosts without the controller, only a real idle signal and an
+    // observed empty native inbox can confirm quiescence.
+    if(!agent)return hint==='start'||hint==='running'?'running':'waiting'
+    if(agent.status!==undefined&&agent.status!=='idle')return 'running'
+    const inbox=agent.inbox
+    if(!inbox||inbox.hasPending||inbox.nextTurn?.length||inbox.nextStep?.length)return 'waiting'
+    return inbox.hasPending===false||Array.isArray(inbox.nextTurn)&&Array.isArray(inbox.nextStep)?'idle':'waiting'
+  }
+  const revisions=new WeakMap<State,number>()
+  const pendingIdle=new Map<string,NodeJS.Timeout>()
+  function clearIdle(id:string){
+    clearTimeout(pendingIdle.get(id))
+    pendingIdle.delete(id)
+  }
+  shutdown.signal.addEventListener('abort',()=>{
+    for(const id of pendingIdle.keys())clearIdle(id)
+  },{once:true})
+  function independent(session:Session){
+    return session.header?.origin!=='subagent'&&!workspaceTasks?.assignment(session)&&
+      !workspaceTasks?.visible?.({session})&&active({session})
+  }
+  function announce(session:Session,state:State,status:UnitStatus){
+    if(states.get(session.id)!==state||!independent(session))return
+    const last=units.get(session.id)
+    if(last?.taskId===state.taskId&&terminal(last.status))return
+    units.publish({sessionId:session.id,taskId:state.taskId,status,
+      ...(state.closeout&&terminal(status)?{verdict:state.closeout.verdict}:{})})
+  }
+  if(enabled){
+    units.listen<Session>((name,fn)=>ctx.on(name,fn,{global:true,prepend:false}))
+    units.observe((candidate,hint,agent)=>{
+      const session=sessions.get(candidate.id),state=states.get(candidate.id)
+      if(!state||!session||session!==candidate||!independent(session))return
+      const last=units.get(session.id)
+      if(last?.taskId===state.taskId&&terminal(last.status))return
+      clearIdle(session.id)
+      if(hint==='idle'&&agent)idleAgents.set(state,new WeakRef(agent))
+      if(hint==='running'||hint==='start'||hint==='disposed')idleAgents.delete(state)
+      if(hint==='error')ends.set(state,'error')
+      const seq=(revisions.get(state)??0)+1
+      revisions.set(state,seq)
+      let attempt=0
+      const fresh=()=>revisions.get(state)===seq&&!shutdown.signal.aborted&&states.get(session.id)===state&&sessions.get(session.id)===session
+      function retry(){
+        if(!fresh()||attempt>=3)return
+        const timer=setTimeout(()=>{pendingIdle.delete(session!.id);void reconcile()},[150,1000,5000][attempt++]!)
+        timer.unref?.()
+        pendingIdle.set(session!.id,timer)
+      }
+      const reconcile=async()=>{
+        if(!fresh())return
+        try{
+          const controller=ctx.get('sessionController')
+          const phase=controller?.state?executionPhase(await controller.state({sessionId:session.id},
+            AbortSignal.any([shutdown.signal,AbortSignal.timeout(5000)]))):nativePhase(state,hint)
+          if(!fresh())return
+          const end=ends.get(state),verdict=state.closeout?.verdict
+          if(phase!=='idle'){
+            announce(session,state,state.verifying?'verifying':phase)
+            if(end&&phase==='running')retry()
+          }
+          else if(end==='aborted')announce(session,state,'cancelled')
+          else if(end==='error'||hint==='disposed'&&!end)announce(session,state,'failed')
+          else if(state.verifying)announce(session,state,'verifying')
+          else if(end==='completed'&&verdict)announce(session,state,verdict==='NOT_VERIFIED'?'failed':'completed')
+          else if(end)announce(session,state,'waiting')
+        }catch{retry()}
+      }
+      queueMicrotask(reconcile)
+    })
   }
   const fold = (session: Session, event: { type: string; data: AuditEvent }) => {
     if (event.type !== EVENT) return
@@ -127,6 +207,12 @@ export function registerSessionRuntime(ctx: RuntimeContext, settings: Settings, 
   const record = (session: Session, ...[kind, data]: { [K in keyof Updates]: [K, Updates[K]] }[keyof Updates]) => {
     const event = { kind, taskId: stateOf(session).taskId, ...data } as AuditEvent
     fold(session, { type: EVENT, data: event })
+    if(kind==='task'){
+      clearIdle(session.id)
+      announce(session,stateOf(session),'created')
+      units.native(session,'start')
+    }
+    if(kind==='closeout')announce(session,stateOf(session),'verifying')
     trace?.audit(session, event)
     if (kind === 'verification' || kind === 'closeout') ledger.outcome(session, kind, data.value)
   }
@@ -326,6 +412,14 @@ export function registerSessionRuntime(ctx: RuntimeContext, settings: Settings, 
       ledger.event(session, event)
       if (event.type === 'tool/result' && typeof event.surfaceOp === 'object' && event.surfaceOp?.op === 'replace') return
       replay(session, event)
+      if((event.type==='turn/end'||event.type==='turn/start')&&session.isOwnSeq?.(event.seq)!==false&&!(typeof event.surfaceOp==='object'&&event.surfaceOp?.op==='replace')){
+        const unitState=states.get(session.id)
+        if(unitState){
+          if(event.type==='turn/end')ends.set(unitState,event.data?.reason?.kind??'unknown')
+          else ends.delete(unitState)
+        }
+        units.native(session,event.type==='turn/end'?'end':'start')
+      }
       const owner = ownerOf(session)
       const pstackOwned = !!owner && active({ session: owner }) && states.has(owner.id)
       // Only pstack-owned sessions (root or worker) cascade a Stop into their
@@ -418,6 +512,13 @@ export function registerSessionRuntime(ctx: RuntimeContext, settings: Settings, 
     const restore = (session: Session) => { for (const event of session.snapshotEvents?.() ?? []) if (!session.isOwnSeq || session.isOwnSeq(event.seq)) replay(session, event) }
     ctx.on('session/created', restore)
     ctx.on('session/disposed', (session: Session) => {
+      const current=sessions.get(session.id)
+      if(current&&current!==session)return
+      clearIdle(session.id)
+      const state=states.get(session.id)
+      if(state)announce(session,state,'cancelled')
+      if(!units.get(session.id)?.parentId)units.forget(session.id)
+      else units.native(session,'disposed')
       ledger.dispose(session)
       finishChild(session.id)
       for (const window of windowsOf(session)) childWindows.delete(window.id)
@@ -634,6 +735,7 @@ export function registerSessionRuntime(ctx: RuntimeContext, settings: Settings, 
       if (state.verifying) throw new Error('Verification already in progress')
       let result
       state.verifying = true
+      announce(exec.agent.session,state,'verifying')
       try {
         const context = await workspaceTasks?.reviewContext?.(exec.agent.session, state.writingEvidence, state.taskId)
         const strict = job?.acceptanceLevel === 'L3' || (job?.reportVersion ?? 0) > 1
@@ -672,7 +774,7 @@ export function registerSessionRuntime(ctx: RuntimeContext, settings: Settings, 
       return job ? receipt : { ...receipt, coordinator: true }
     })
   }
-  return { enabled, trace, inspect, prepare, closeout, canList, standard, isActive: (session: Session) => active({ session }),
+  return { enabled, units, trace, inspect, prepare, closeout, canList, standard, isActive: (session: Session) => active({ session }),
     retain: (session: Session, id: string) => entryAuthorization?.retain?.(session, id),
     release: (session: Session, id: string) => entryAuthorization?.release?.(session, id),
     assignment: (session: Session) => workspaceTasks?.assignment(session),

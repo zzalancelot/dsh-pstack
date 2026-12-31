@@ -27,6 +27,7 @@ import { errorMessage as message, isRecord } from '../shared/contracts.mjs'
 const workerInstructions = fileURLToPath(new URL('../assets/worker.md', import.meta.url))
 
 interface LifecycleOptions {
+  released(tree:Tree,task:Task):void
   stageLimits?: import('./workspace-services.mjs').WorkspaceSettings['stageLimits']
   controller(): Controller
   workspaceRegistry(): WorkspaceServices['workspaceRegistry']
@@ -127,7 +128,7 @@ Allowed module paths: ${JSON.stringify(task.writeScopes)}. Inspect existing work
 Test the module, reconcile todo_write, log decisions in ${task.auditLog}. Run configured pstack_verify then pstack_closeout last. Follow delivery recovery limits. First line PASS only for VERIFIED or VERIFIED_WITH_DEGRADATION, otherwise ISSUES or BLOCKED. Include evidence.`
 }
 
-export function createTaskLifecycle({ stageLimits, controller, workspaceRegistry, sessions, runtime, shutdown, bounded, stateOf, isEnabledNow,
+export function createTaskLifecycle({ released, stageLimits, controller, workspaceRegistry, sessions, runtime, shutdown, bounded, stateOf, isEnabledNow,
   ownsWorker, prepareWorker, locked, save, resources, trees, load, excluded, warn }: LifecycleOptions) {
   // Roots whose turn was aborted are marked synchronously, before the cascade
   // waits for the coordinator lock, so an in-flight refresh can never dispatch
@@ -284,6 +285,7 @@ export function createTaskLifecycle({ stageLimits, controller, workspaceRegistry
       const remaining = (activeWrites.get(task) ?? 1) - 1
       if (remaining) { activeWrites.set(task, remaining); return }
       activeWrites.delete(task)
+      released(tree,task)
       finishDeferredStop(tree, task, schedule)
     }
   }
@@ -295,6 +297,7 @@ export function createTaskLifecycle({ stageLimits, controller, workspaceRegistry
       .catch(error => warn(`launch ${task.id}: ${message(error)}`))
       .finally(() => {
         launches.delete(task)
+        released(tree,task)
         if (task.pauseRequested) finishDeferredStop(tree, task, schedule)
       })
   }
@@ -412,9 +415,15 @@ export function createTaskLifecycle({ stageLimits, controller, workspaceRegistry
     })
   }
 
+  // A native edge can arrive while a previous controller.state is pending.
+  // The newer observation is already queued by the unit event dispatcher.
+  const epochs=new WeakMap<Task,number>()
+  function changed(task:Task){epochs.set(task,(epochs.get(task)??0)+1)}
   async function observe(tree: Tree, task: Task) {
     if (!LIVE.has(task.status) || task.status === 'cancelling' || activeWrites.has(task)) return
     if (abortRequested(tree) || (task.status === 'starting' && launches.has(task))) return
+    const epoch=epochs.get(task),sessionId=task.sessionId
+    const superseded=()=>epochs.get(task)!==epoch||task.sessionId!==sessionId||abortRequested(tree)
     let confirmedFailure = false
     try {
       if (!task.sessionId) {
@@ -424,9 +433,10 @@ export function createTaskLifecycle({ stageLimits, controller, workspaceRegistry
       let state
       try {
         state = await stateOf(task.sessionId)
+        if(superseded())return
       } catch (error) {
         // Stop may have been requested while the state provider was awaited.
-        if (abortRequested(tree)) return
+        if (superseded()) return
         const failures = (task.stateObservationFailures ?? 0) + 1
         task.stateObservationFailures = failures
         if (failures < MAX_STATE_OBSERVATION_FAILURES) throw error
@@ -455,7 +465,7 @@ export function createTaskLifecycle({ stageLimits, controller, workspaceRegistry
       else if (state.running || state.queue?.length) task.status = 'running'
       else {
         const child = sessions()?.get?.(task.sessionId) ?? (await bounded(() => controller().resolveAgent(childId(task))))?.agent?.session
-        if (abortRequested(tree)) return
+        if (superseded()) return
         confirmedFailure = true
         const history=taskEvents(child,task)
         const usage=stageUsage(history)
@@ -644,6 +654,7 @@ export function createTaskLifecycle({ stageLimits, controller, workspaceRegistry
           const stale = await changedInput(tree, task)
           if (stale) throw new Error(stale)
         }
+        if(superseded())return
         task.status = 'completed'
         const proof=deliveryIdentity(tree,task)
         if(proof)task.deliveryProof=proof
@@ -670,12 +681,12 @@ export function createTaskLifecycle({ stageLimits, controller, workspaceRegistry
     }
   }
 
-  async function observeAll(tree: Tree) {
-    const live = tree.data.tasks.filter(task => LIVE.has(task.status))
+  async function observeAll(tree: Tree,selected?:ReadonlySet<string>) {
+    const live = tree.data.tasks.filter(task => LIVE.has(task.status)&&(!selected||selected.has(task.id)))
     if (!live.length) return
     await Promise.all(live.map(task => observe(tree, task)))
     await save(tree)
     await resources.drain(tree)
   }
-  return { launch, stopTasks, abortRequested, cancelTreeOnAbort, cancelTask, observeAll, writing, pinWrite }
+  return { changed, launch, stopTasks, abortRequested, cancelTreeOnAbort, cancelTask, observeAll, writing, pinWrite }
 }

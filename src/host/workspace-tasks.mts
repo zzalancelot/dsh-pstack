@@ -28,6 +28,7 @@ import { createdVersion,freshTarget } from './creation.mjs'
 import { registerPlan, changedInput, goalSessionId } from './workspace-goals.mjs'
 import { fullService } from './workspace-full.mjs'
 import { createTaskLifecycle } from './workspace-lifecycle.mjs'
+import {createWorkUnits,executionPhase,terminal} from './work-units.mjs'
 import { createTaskScheduler } from './workspace-scheduler.mjs'
 import { allTasks, checkCapacity, find, manageBatch, recovered, recovery, restoreBatches, snapshot, summary } from './workspace-batches.mjs'
 import { createResourceScheduler, recoverWaiter, resourceMetrics, resourceIssue, resourceLabel, resourcePools, filePool } from './workspace-resources.mjs'
@@ -69,6 +70,8 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
     else runtime.release?.(tree.session, 'workspace-tasks')
   }
   const shutdown = new AbortController()
+  const units=runtime.units??createWorkUnits(shutdown.signal)
+  if(runtime.enabled&&!runtime.units)units.listen<Session>((name,fn)=>ctx.on?.(name,fn,{global:true,prepend:false}))
   const budget = createBudget(settings, shutdown.signal, () => {
     for (const id of trees.keys()) wake(id, 10)
   })
@@ -228,6 +231,8 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
         (!options.quiet && data.tasks.some(t => (t.status === 'queued' && t.shared) || t.resourceLease)))) wake(id)
     resources.publish(tree, data.tasks)
     trees.set(id, tree)
+    units.commit(id,data.tasks,true)
+    if(data.enabled&&data.tasks.some(t=>LIVE.has(t.status)))wake(id,10)
     restoring.delete(id)
     syncHold(tree)
     return tree
@@ -257,6 +262,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
     data.tasks.forEach(captureTransition)
     const before = seenReleased.get(canonical) ?? releasedIds(data.tasks)
     await persist(tree)
+    units.commit(tree.session.id,data.tasks)
     if (commits.hasSubscribers) commits.publish({ at: Date.now(), data })
     resources.publish(canonical, data.tasks)
     runtime?.recordWorkers?.(data.tasks)
@@ -310,9 +316,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
     } finally { clearTimeout(timer); abort.abort() }
   }
   function validateState(state: SessionState) {
-    if (!state || typeof state !== 'object' || Array.isArray(state) || typeof state.running !== 'boolean'
-      || (state.queue !== null && !Array.isArray(state.queue))
-      || (state.pendingInput !== null && !Array.isArray(state.pendingInput))) throw new Error('Session state snapshot is invalid or unavailable')
+    executionPhase(state)
     return state
   }
   const stateOf = (id: string) => bounded(async signal => {
@@ -322,14 +326,54 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
   })
   const warn = (text: string) => ctx.logger?.warn?.(text)
   const resources = createResourceScheduler(save, shutdown.signal, locked, trees, withCwdLock, warn)
-  const lifecycle = createTaskLifecycle({ stageLimits: settings.stageLimits, controller, sessions, runtime, shutdown, bounded, stateOf, isEnabledNow,
+  const deferred=new WeakSet<Task>()
+  function released(tree:Tree,t:Task){
+    if(deferred.delete(t)&&LIVE.has(t.status))invalidate(tree.session.id,t,nativeTasks.has(t))
+  }
+  const lifecycle = createTaskLifecycle({ released, stageLimits: settings.stageLimits, controller, sessions, runtime, shutdown, bounded, stateOf, isEnabledNow,
     workspaceRegistry: () => ctx.get('workspaceRegistry'),
     ownsWorker, prepareWorker, locked, save, resources, trees, load, excluded, warn })
   const { abortRequested, cancelTreeOnAbort, cancelTask, observeAll, writing, pinWrite } = lifecycle
-  const { schedule, refresh, wake, wakePeers: schedulerWakePeers } = createTaskScheduler({ concurrency, lifecycle, save, locked, trees, visible,
+  const { schedule, refresh, wake, invalidate, protect, dueUnits, wakePeers: schedulerWakePeers } = createTaskScheduler({ concurrency, lifecycle, save, locked, trees, visible,
     signal: shutdown.signal, warn, advance: tree => full.advance(tree), withCwdLock })
   wakePeers = schedulerWakePeers
-  const full = fullService({ ctx, settings, resolveSession, pool: optimizer.pool, runtime, tools, guard, assignment, load, locked, save, schedule, wake, trees,
+  // The unit owns session reconciliation. Only durable transitions schedule
+  // Full's graph, including jobs that never got far enough to have an Agent.
+  const disposedUnits=new WeakSet<Task>()
+  const offUnits=units.subscribe((next,prior)=>{
+    if(!next.parentId||shutdown.signal.aborted)return
+    const tree=trees.get(next.parentId)
+    if(!tree)return
+    const task=tree.data.tasks.find(t=>t.id===next.taskId)
+    if(task&&disposedUnits.has(task)&&terminal(next.status)&&next.sessionId&&units.get(next.sessionId)===next)units.forget(next.sessionId)
+    if(task?.goalId&&(prior?.resource!==next.resource||prior?.granted&&!next.granted||terminal(next.status)||next.status==='paused'||prior?.status==='paused'||
+        next.execution==='parked'||next.execution==='queued'&&prior))invalidate(next.parentId)
+    if(next.status==='running'||next.status==='waiting'||next.status==='verifying')protect(tree)
+  })
+  const nativeTasks=new WeakSet<Task>()
+  const offNative=units.observe((session,hint)=>{
+    if(shutdown.signal.aborted)return
+    const local=sessions()?.get?.(session.id)
+    if(local&&local!==session)return
+    const root=trees.get(session.id)
+    if(root?.session===session){
+      if(hint==='idle'||hint==='end')invalidate(session.id)
+      return
+    }
+    const unit=units.get(session.id)
+    if(!unit?.parentId||terminal(unit.status))return
+    const tree=trees.get(unit.parentId)
+    const task=tree?.data.tasks.find(t=>t.id===unit.taskId&&t.sessionId===session.id)
+    if(!tree||!task||!LIVE.has(task.status))return
+    if(local&&!ownsWorker(tree,task,local))return
+    if(!local&&hint!=='disposed')return
+    lifecycle.changed(task)
+    if(task.status==='starting'||writing(task))deferred.add(task)
+    if(hint!=='start'&&hint!=='end')nativeTasks.add(task)
+    invalidate(tree.session.id,task,nativeTasks.has(task))
+  })
+  shutdown.signal.addEventListener('abort',()=>{offUnits();offNative()},{once:true})
+  const full = fullService({ ctx, settings, resolveSession, pool: optimizer.pool, runtime, tools, guard, assignment, load, locked, save, schedule, wake:(id,delay)=>delay===undefined?invalidate(id):wake(id,delay), trees,
     visible, scopes, cancelTask, stopTasks: lifecycle.stopTasks, stateOf, controller, signal: shutdown.signal, writing, updateWorker, warn, withCwdLock, wakePeers })
 
   function preparePrompt(agent: Agent, job: Assignment) {
@@ -339,7 +383,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
 
   // UI reads and closeout must not dispatch queued work.
   async function observeAvailable(tree: Tree | null, id: string) {
-    if (tree && !locks.has(id)) await locked(id, () => observeAll(tree))
+    if (tree && !locks.has(id)) await locked(id, () => observeAll(tree,dueUnits(tree)))
   }
 
   async function coordinatorOf(id: string) {
@@ -449,7 +493,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
     return value
   }
   const service = {
-    assignment, full, optimizeWorkers: optimizer.optimize, scanCapabilities: optimizer.pool.scan,
+    units,assignment, full, optimizeWorkers: optimizer.optimize, scanCapabilities: optimizer.pool.scan,
     async reviewContext(session: Session, writingEvidence: import("./file-attribution.mjs").WritingEvidence[], taskId: string) {
       const job = assignment(session)
       const id = job?.coordinatorSessionId ?? session.id
@@ -830,7 +874,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
         } catch { /* Only a fresh, confirmed state can retire the holder. */ }
         return locked(id, async () => {
           const tree = await guard(agent)
-          await refresh(tree)
+          await refresh(tree,args.taskId?new Set([args.taskId]):undefined)
           return snapshot(tree, args.taskId ? find(tree, args.taskId) : undefined)
         })
       })()
@@ -960,6 +1004,15 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
     const native = standardWorkers(ctx, runtime, optimizer, shutdown.signal, settings)
     ctx.on?.('tools/change', optimizer.pool.scheduleScan)
     ctx.on?.('session/disposed', session => {
+      const current=sessions()?.get?.(session.id)
+      if(current&&current!==session)return
+      if(!runtime.units)units.native(session,'disposed')
+      const unit=units.get(session.id)
+      if(unit&&terminal(unit.status))units.forget(session.id)
+      else if(unit?.parentId){
+        const owner=trees.get(unit.parentId)?.data.tasks.find(t=>t.id===unit.taskId&&t.sessionId===session.id)
+        if(owner)disposedUnits.add(owner)
+      }
       native.dispose(session)
       full.resetPhase(session)
       optimizer.dispose(session)
@@ -1108,6 +1161,8 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
     optimizer.pool.event(session, event)
     full.observeIntake(session, event)
     if (event.type === 'turn/end') optimizer.release(session)
+    if(!runtime.units&&(event.type==='turn/end'||event.type==='turn/start')&&event.surfaceOp?.op!=='replace'&&session.isOwnSeq?.(event.seq)!==false)
+      units.native(session,event.type==='turn/end'?'end':'start')
     if (event.type === 'turn/end' && event.data?.reason?.kind === 'aborted') {
       // Never block the synchronous turn/end dispatch; the cascade is async.
       // Fall through so a worker's own abort still wakes its coordinator.
@@ -1126,7 +1181,6 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
     if (active?.parallelId) trackActivity(active, event, job.cwd)
     if (event.type === 'turn/end') {
       syncArchives(job.coordinatorSessionId)
-      wake(job.coordinatorSessionId)
     }
     if (event.type === 'assistant/message') {
       const task = trees.get(job.coordinatorSessionId)?.data.tasks.find(t => t.id === job.taskId && t.sessionId === session.id)
