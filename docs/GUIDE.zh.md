@@ -286,6 +286,10 @@ Worker 调用 `pstack_work` 的 `checkpoint` 动作并提供阶段证据后，�
 
 同一父会话在同一工程继续上一批普通 Full 并行任务时，可在 `pstack_task_parallel` 填 `followUpOf`。取值为紧邻的上一轮目标 ID 或 `last`。上一批须已结束，持久团队仍用原有 `upstream` 机制。任务改名时用 `continuesTaskId` 指明旧任务 ID。`reuseTaskId` 仍用于复用工作会话。
 
+如果下游仍需要上轮成功的交付，可以直接省略该前置任务。也可显式填写 `{"id":"check","reuseTaskId":"task-2","reuseDelivery":true,"prompt":"复用原交付"}`，让原下游的 `dependencies` 引用 `check`。这种引用只允许出现在指定 `followUpOf` 的批次内，名称、来源、原依赖和验证证据都要匹配。宿主在派单回执的 `reusedDeliveries` 中列出引用，保留原文件，不为它创建任务或再次唤醒工作者。需要同一工作者完成新工作时用 `reuseDelivery:false`。旧派单省略此标记时，只有明确表示复用交付且没有其他控制项或新工作的依赖行才按引用处理。
+
+原生 Trace 中，已发出 `pstack.dispatch` 的派单如果抛错，会记录 `pstack.dispatch-failed`，通过 `causedBy` 对应原派单。只有派单成功才记录 `pstack.receipt`。缺少这两种终态的操作仍标记为 `unfinished-operation`。
+
 例如 G-1 的编译任务 task-1 失败，校验任务 task-2 成功，发布任务 task-3 原本依赖两者。下一轮可这样派单。
 
 ```json

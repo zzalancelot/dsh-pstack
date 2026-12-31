@@ -289,6 +289,7 @@ export interface Goal {
   stageNotified?: string
   notified?: string
   followUpOf?: string
+  reusedDeliveries?:{job:string,taskId:string,consumers:string[],files:string[]}[]
   parallelOrigin?:string
   recentExchanges?: { user: string, assistant: string }[]
   versions?: {revision: number, criteria: string[], objective: string, at: number}[]

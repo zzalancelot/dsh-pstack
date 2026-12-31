@@ -1,4 +1,4 @@
-import {bindRechecks,changedDelivery} from './delivery-dependencies.mjs'
+import {bindRechecks,changedDelivery,deliveryPlan} from './delivery-dependencies.mjs'
 import { baseVersion,dataRequest,lockTests, routeFailures, assertBusiness, validateBusiness, requirements } from './team-business.mjs'
 import {bytes,git} from './team-workspace.mjs'
 import { gitProvider, integrate, taskCwd } from './team-workspace.mjs'
@@ -139,13 +139,14 @@ export function intake(tree: Tree, spec: Intake | undefined, request: string | u
   return { data, goal, tasks }
 }
 
-export function parallelIntake(tree: Tree, input: unknown, request: string | undefined, taskId: string | undefined, callId: string, available: Capabilities) {
+export function parallelIntake(tree: Tree, input: unknown, request: string | undefined, taskId: string | undefined, callId: string, available: Capabilities, followUpOf?:string) {
   const original = required(request)
-  const plan = parallelPlan(input)
+  const {plan,reused}=deliveryPlan(parallelPlan(input),input,!!followUpOf&&!tree.data.team?.enabled)
   const result = intake(tree, { title: original.slice(0, 80), prompt: original, analysis: 'direct',
     tasks: plan.map(row => ({ title: row.title, prompt: row.prompt, criteria: row.criteria,
       taskType: row.readOnly ? 'research' : 'development' })) }, original, taskId, callId, available)
   result.goal.parallel = true
+  if(reused.length)result.goal.reusedDeliveries=reused
   if (result.data.team?.enabled) {
     result.data.team = structuredClone(result.data.team)
     result.goal.teamId = result.data.team.id
@@ -535,7 +536,7 @@ export async function registerPlan(tree: Tree, task: Task, args: Plan, scopes: (
       requirements(tree,lookup(tree,task.goalId)).some(c=>c.file===p||c.file?.startsWith(p+'/'))))
       throw Error('Outside original repair scope or protected check')
   }
-  if(task.carried?.some(c=>c.files.some(p=>writeScopes.some(s=>s===p||p.startsWith(s+'/')||s.startsWith(p+'/')))))
+  if([...task.carried??[],...businessGoal.reusedDeliveries??[]].some(c=>c.files.some(p=>writeScopes.some(s=>s===p||p.startsWith(s+'/')||s.startsWith(p+'/')))))
     throw Error('Prior delivery is read-only')
   if (task.inputs?.some(i => writeScopes.some(s => i.file === s || i.file.startsWith(s + '/')))) throw new Error('Upstream reference is read-only')
   const readFiles = scopes([ ...(task.readFiles ?? []), ...(args.readFiles ?? []) ])

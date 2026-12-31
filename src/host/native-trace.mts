@@ -28,6 +28,7 @@ function workspace(data: Workspace) {
     goals: data.goals?.map(g => ({
       id:g.id, revision:g.revision, status:g.status, taskType:g.taskType, requestId:g.requestId,
       coordinatorTaskId:g.coordinatorTaskId, callId:g.callId, parallel:g.parallel, analysis:g.analysis?.mode,
+      followUpOf:g.followUpOf, reusedDeliveries:g.reusedDeliveries,
       level:g.acceptanceLevel, verdict:g.productVerdict, repairs:g.repairs,
       history:g.history.map(({at,event,detail}) => ({at,event,
         route:event==='worker-route' && typeof detail==='string' ? detail : undefined})),
@@ -42,6 +43,7 @@ function workspace(data: Workspace) {
       lease:t.resourceLease?.leaseId, timeline:t.timeline, activity:t.activity,
       resources:t.resourceHistory?.map(({requestId,leaseId,requestedAt,since,state,waitMs,heldMs,releasedAt}) =>
         ({requestId,leaseId,requestedAt,since,state,waitMs,heldMs,releasedAt})),
+      continuesTaskId:t.continuesTaskId, carried:t.carried,
       stopOnExit:t.stopOnExit, reuseTaskId:t.reuseTaskId, repairOf:t.repairOf, retryOf:t.retryOf, verificationId:t.verificationId, verdict:t.verdict,
       outputVersion:t.outputVersion, evidenceIndex:t.evidenceIndex,
       checks:t.checks?.map(({id,suite,passed,at,exitCode,shellExitCode,terminal,commandHash,durationMs,timeoutMs,outcome,outputHash,fingerprint}) =>
@@ -153,10 +155,10 @@ export function createNativeTrace(directory: string, settings: unknown) {
     if (!id) issues.add('unmatched-result')
     return id
   }
-  for (const name of ['dispatch','receipt']) subscribe<Dispatch>(name, d => {
+  for (const name of ['dispatch','receipt','dispatch-failed']) subscribe<Dispatch>(name, d => {
     const cause = pair(JSON.stringify(['dispatch',d.session,d.goal,d.callId]), name==='dispatch')
     return {type:'pstack.'+name, scope:{sessionId:d.session, goalId:d.goal, rpcId:d.rpcId, callId:d.callId},
-      payload:{at:d.at,tasks:d.tasks}, ...(cause && {causedBy:cause})}
+      payload:name==='dispatch-failed'?{at:d.at,accepted:false}:{at:d.at,tasks:d.tasks}, ...(cause && {causedBy:cause})}
   })
   subscribe<{data:Workspace, at:number}>('persist', ({data,at}) => ({
     type:'pstack.persist', scope:{sessionId:data.coordinatorSessionId}, payload:{at}, snapshot:workspace(data)

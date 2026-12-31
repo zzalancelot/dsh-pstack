@@ -254,3 +254,53 @@ export async function changedDelivery(tree:Tree,task:Task,checking=false){
   }catch{return stale+task.id}
   return undefined
 }
+
+// Normalize only an explicit reference to an existing prerequisite. A worker
+// reuse request with instructions or scheduling controls stays a real job.
+type Plan=ReturnType<typeof import('./parallel-work.mjs').parallelPlan>
+const newWork=/复核|补测|重验|再验|重新|更新|修改|续写|继续|检查|验证|补充|追加|新增|添加|执行|重跑|完善|写入|生成|重算|再做|(?:并|请|再|另|需要)修复|\b(?:check|review|verify|validate|run|update|add|edit|write|change|continue)\b/i
+function legacyReference(text:string,job:string){
+  // Accept an entire old-style reference, never a prefix of a new assignment.
+  // The optional parenthesis describes the completed prerequisite only.
+  const request=text.trim().replace(/[。.]$/,'')
+  const zh=request.replace(/\s+/g,'').replace(/^(仅?复用|沿用)(.*)$/,(_,verb:string,body:string)=>
+    verb+(body.startsWith(job)?body.slice(job.length):body))
+  if(/^(?:仅?复用|沿用)(?:原|上轮|已有|已完成)?(?:的)?(?:交付物?|产物|成果)(?:[（(][^()（）;；。]*已完成[）)]|[，,](?:上轮)?已完成)?(?:[，,]?(?:不重做|无需重做|不再开发))?$/.test(zh))return true
+  const en=request.toLowerCase().replace(/^reuse\s+(?:the\s+)?/,'')
+  return en!==request.toLowerCase()&&/^(?:(?:existing|previous|completed) )?(?:delivery|deliverable|output|artifact)(?: only| unchanged| without rework)?$/.test(
+    en.startsWith(job.toLowerCase()+' ')?en.slice(job.length+1):en)
+}
+export function deliveryPlan(plan:Plan,input:unknown,enabled:boolean){
+  const reused:NonNullable<Goal['reusedDeliveries']>=[]
+  if(!Array.isArray(input))throw Error('Expected parallel assignments')
+  for(const [index,row] of plan.entries()){
+    if(row.reuseDelivery===false||!row.reuseDelivery&&!row.reuseTaskId)continue
+    const consumers=plan.filter(c=>c.dependencies.includes(row.id)).map(c=>c.id)
+    const reference=enabled&&row.reuseTaskId&&!newWork.test(row.prompt)&&consumers.length&&!row.hold&&!plan.some(c=>c.afterCheckpoint===row.id)&&
+      Object.keys(input[index]).every(k=>['id','prompt','reuseTaskId','reuseDelivery'].includes(k))
+    if(row.reuseDelivery&&!reference)throw Error('Delivery reuse needs followUpOf, a source task and downstream dependencies only')
+    if(!reference||!row.reuseTaskId||!(row.reuseDelivery??legacyReference(row.prompt,row.id)))continue
+    reused.push({job:row.id,taskId:row.reuseTaskId,consumers,files:[]})
+  }
+  if(!reused.length)return {plan,reused}
+  const active=(id:string)=>!reused.some(r=>r.job===id)
+  return {plan:plan.filter(r=>active(r.id)).map(r=>({...r,dependencies:r.dependencies.filter(active)})),reused}
+}
+
+export async function validateReusedDeliveries(tree:Tree,goal:Goal,tasks:Task[]){
+  for(const alias of goal.reusedDeliveries??[]){
+    const source=tree.data.tasks.find(t=>t.id===alias.taskId&&t.goalId===goal.followUpOf&&t.parallelId===alias.job)
+    if(!source||!source.deliveryProof||deliveryIdentity(tree,source)!==source.deliveryProof||
+        tasks.some(t=>t.continuesTaskId===source.id))throw Error('Expected a verified previous delivery for '+alias.job)
+    const ref=reference(source)
+    for(const job of alias.consumers){
+      const consumer=tasks.find(t=>t.parallelId===job)
+      if(!consumer?.carried?.some(c=>digest(c)===digest(ref)))throw Error('Expected the same prior delivery dependency for '+job)
+    }
+    const current=await verificationFingerprint(tree.cwd,source)
+    if(!ref.files.length||!ref.files.every(p=>exact(tree,p))||latest(source).some(c=>c.fingerprint!==current))
+      throw Error('Unverified or changed previous delivery: '+alias.taskId)
+    alias.files=[...new Set([...ref.files,...source.writeScopes])]
+    if(tasks.some(t=>t.outputFile&&alias.files.includes(t.outputFile)))throw Error('Prior delivery is read-only')
+  }
+}

@@ -106,3 +106,17 @@ test('observation gaps and unavailable storage do not break publishers', async (
     assert.deepEqual(await trace.close(), ['projection-error', 'sequence-gap', 'unfinished-turn', 'unfinished-operation', 'storage-error']);
     assert.equal(await readFile(path, 'utf8'), 'keep');
 });
+test('failed dispatch closes only its own operation and leaves a genuine unfinished dispatch visible', async (t) => {
+    const trace = createNativeTrace(await fixture(t), {});
+    const scope = { session: 's', goal: 'g', rpcId: 'r', callId: 'first', at: 1 };
+    channel('pstack.dispatch').publish(scope);
+    channel('pstack.dispatch').publish({ ...scope, callId: 'second' });
+    channel('pstack.dispatch-failed').publish({ ...scope, at: 2, error: 'PRIVATE' });
+    assert.deepEqual(await trace.close(), ['unfinished-operation']);
+    const json = await readFile(trace.file, 'utf8');
+    const replay = replayTrace(json);
+    assert.equal(replay.timeline[2].causedBy, 1);
+    assert.deepEqual(replay.timeline[2].payload, { at: 2, accepted: false });
+    assert.equal(replay.counts['pstack.receipt'], undefined);
+    assert.ok(!json.includes('PRIVATE'));
+});

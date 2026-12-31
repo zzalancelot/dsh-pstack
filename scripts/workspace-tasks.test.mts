@@ -9597,3 +9597,94 @@ test('cross-round delivery: replacement project run renews only its own change '
   assert.ok((await f.started(get('task-6'))).sessionId)
   assert.deepEqual((await get(b.id)).checks,original.checks)
 })
+
+test('delivery alias: reject wrong source, redispatch and reuse the unchanged delivery without a worker',async t=>{
+  const {createNativeTrace}=await import('../lib/native-trace.mjs')
+  const {replayTrace}=await import('./trace-replay.mjs')
+  const {f,b,a,follow,rows,verify,get,native}=await followFixture(t)
+  const trace=createNativeTrace(join(f.cwd,'.pstack','traces'),{})!
+  t.after(async()=>{await trace.close()})
+  const requests=()=>f.calls.filter(([k,r])=>k==='prompt'&&r.sessionId===b.sessionId).length
+  const prior=async()=>JSON.parse(await readFile(join(f.cwd,'.pstack/workspace-tasks/root.json'),'utf8')).tasks.find((r:Fixture)=>r.id===b.id)
+  const original=await prior(),before=requests()
+  const dispatch=(id:string)=>follow([rows[0],{id:'beta',reuseTaskId:id,prompt:'复用beta交付（原价目表及回归，上轮已完成），不重做。'},
+    {...rows[1],dependencies:['alpha2','beta']}])
+  await assert.rejects(dispatch(a.id),/verified previous delivery/)
+  const batch=await dispatch(b.id)
+  assert.equal(batch.tasks.length,2)
+  assert.deepEqual(batch.tasks.map((w:Fixture)=>w.job),['alpha2','publish'])
+  assert.equal(batch.reusedDeliveries[0].taskId,b.id)
+  const [retry,c]=batch.tasks
+  assert.deepEqual(c.carried[0].checks,original.checks.map((v:Fixture)=>v.id))
+  assert.equal(c.sessionId,undefined)
+  const active=await f.started(retry)
+  await assert.rejects(f.plan(active,'price.txt'),/read-only/)
+  await verify(active,'basis.txt')
+  const publisher=await f.started(get(c.id))
+  await native.write(publisher,'summary.md','1')
+  await verify(publisher,'summary.md')
+  assert.equal(requests(),before)
+  assert.equal(await readFile(join(f.cwd,'price.txt'),'utf8'),'1')
+  assert.deepEqual((await prior()).checks,original.checks)
+  assert.deepEqual(await trace.close(),[])
+  const replay=replayTrace(await readFile(trace.file,'utf8'))
+  const events=replay.timeline.filter((e:Fixture)=>['pstack.dispatch','pstack.dispatch-failed','pstack.receipt'].includes(e.type))
+  assert.deepEqual(events.map((e:Fixture)=>e.type),['pstack.dispatch','pstack.dispatch-failed','pstack.dispatch','pstack.receipt'])
+  assert.equal(events[1].causedBy,events[0].id)
+  assert.equal(events[1].payload.accepted,false)
+  assert.equal(events[3].causedBy,events[2].id)
+  assert.deepEqual(events[3].payload.tasks,[retry.id,c.id])
+})
+
+for(const fault of ['stale','failed','input','late','another','controls','work']){
+  test('delivery alias: preserve checks and worker semantics '+fault,async t=>{
+    const {f,follow,b,put,rows,get,verify}=await followFixture(t,fault==='failed')
+    const row={id:'beta',reuseTaskId:b.id,prompt:fault==='work'?'复用beta交付（请更新说明），不重做。':'复用beta交付，上轮已完成，不重做。',
+      ...(fault==='controls'?{holdSlot:true}:{})}
+    const dispatch=()=>follow([rows[0],row,{...rows[1],dependencies:['alpha2','beta']},
+      ...(fault==='another'?[{id:'new',prompt:'Publish',dependencies:['beta']}]:[])])
+    if(fault==='stale')await put('price.txt','changed')
+    if(fault==='input')await put('basis.txt','changed')
+    if(fault!=='late'){
+      await assert.rejects(dispatch(),fault==='failed'?/verified previous/:fault==='another'?/same prior/:['work','controls'].includes(fault)?/Retain the previous/:/changed previous/)
+      assert.equal((await f.view()).goals.length,1)
+      return
+    }
+    const batch=await dispatch()
+    await put('price.txt','changed')
+    await verify(await f.started(batch.tasks[0]),'basis.txt')
+    const c=await get(batch.tasks[1].id)
+    assert.equal(c.status,'failed')
+    assert.equal(c.sessionId,undefined)
+  })
+}
+
+test('delivery alias: explicit reference survives restart, controls cannot disappear',async t=>{
+  const {f,rows,follow,b}=await followFixture(t)
+  const alias={id:'beta',reuseDelivery:true,reuseTaskId:b.id,prompt:'Previous price'}
+  const consumer={...rows[1],dependencies:['alpha2','beta']}
+  for(const override of [{readOnly:true},{holdSlot:true},{outputFile:'price.txt'},{prompt:'复核旧产物'}]){
+    await assert.rejects(follow([rows[0],{...alias,...override},consumer]),/Delivery reuse needs/)
+  }
+  await assert.rejects(follow([rows[0],alias,consumer,{id:'other',prompt:'Wait',afterCheckpoint:'beta'}]),/Delivery reuse needs/)
+  await assert.rejects(follow([rows[0],{...alias,reuseDelivery:false,prompt:'Reuse delivery'},consumer]),/Retain the previous/)
+  for(const prompt of ['复用beta交付，不重做，但请修复错误','复用beta交付，不重做，补测','复用beta交付，不重做，其他要求','复用beta交付，另做报告，不重做']){
+    await assert.rejects(follow([rows[0],{id:'beta',reuseTaskId:b.id,prompt},consumer]),/Retain the previous/)
+  }
+  const batch=await follow([rows[0],alias,consumer])
+  const [retry,c]=batch.tasks
+  const worker=await f.started(retry)
+  await f.unload()
+  const restored=f.make()
+  await restored.list(f.root)
+  await assert.rejects(f.plan(worker,'price.txt'),/read-only/)
+  const {check}=native104({...f,tasks:restored})
+  assert.equal((await check(worker,'custom','cat basis.txt')).passed,true)
+  await f.work(worker,{action:'report',verdict:'PASS',evidence:'verified'})
+  f.stop(worker)
+  await restored.list(f.root)
+  const after=await f.started(restored.get(f.root,c.id),restored)
+  assert.equal(after.carried[0].taskId,b.id)
+  assert.equal(after.status,'running')
+  assert.equal((await restored.get(f.root,b.id)).sessionId,b.sessionId)
+})
