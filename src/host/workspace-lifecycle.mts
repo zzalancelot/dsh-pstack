@@ -476,7 +476,7 @@ export function createTaskLifecycle({ stageLimits, controller, workspaceRegistry
         const nextAction=recoveryDecision({
           stopped:last==='aborted'||abortRequested(tree)||!!task.pauseRequested||!!task.paused||!!task.checkpoint,
           exhausted:!!stopReason(usage,task,effectiveLimits(stageLimits,pinned)),
-          unresolved:writing(task)||unresolvedEffects(history),
+          unresolved:writing(task)||unresolvedEffects(history,task),
           approval:!!task.approvalId,waiting:!!task.park,defect:task.report?.verdict==='ISSUES',
           truncated:truncated||last==='completed',
           authorized:!!child && !!task.goalId && !task.resourceLease && !task.resourcePools?.length && !task.finalAttempt &&

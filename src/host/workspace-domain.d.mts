@@ -126,6 +126,7 @@ export interface Task extends ResourceAssignment {
   status: TaskStatus
   title: string
   prompt: string
+  scopeRefusals?: {task:string,session:string,callId:string,seq:number,name:string,path:string}[]
   createOnly?: string[]
   createdFiles?: {file:string,version:string}[]
   writeScopes: string[]
@@ -376,7 +377,7 @@ export interface SessionEvent {
     turn?: number
     inserted?: Message[]
     target?: string
-    error?: {code?:string}
+    error?: {code?:string,name?:string}
     reason?: {kind:string, error?: {message:string, code?:string}}
     callId?: string
     name?: string

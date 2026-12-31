@@ -23,6 +23,7 @@ import { effectiveLimits, stageUsage, stopReason } from './stage-limits.mjs'
 import { standardWorkers } from './standard-workers.mjs'
 import { pruneCoordinator } from './worker-history.mjs'
 import { createWorkerOptimizer } from './worker-optimizer.mjs'
+import { scopeBoundary,writers } from './write-tools.mjs'
 import { createdVersion,freshTarget } from './creation.mjs'
 import { registerPlan, changedInput, goalSessionId } from './workspace-goals.mjs'
 import { fullService } from './workspace-full.mjs'
@@ -558,6 +559,31 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
         return result
       } finally { release?.() }
     },
+    // DSH can discard the guard error code when serializing tool/result.
+    // Capture only our own pre-dispatch refusal, never a tool's error text.
+    recordScopeRefusal({agent,name,arguments:args,callId}:TaskExecution) {
+      const session=agent.session,job=assignment(session)
+      const path=args?.file_path??args?.path
+      if(!job?.goalId||!callId||!writers.has(name)||typeof path!=='string'||!safePath(job.cwd,path))return
+      const tree=trees.get(job.coordinatorSessionId)
+      const task=tree?.data.tasks.find(t=>t.id===job.taskId&&t.sessionId===session.id)
+      if(!tree||!task||!RUNNING.has(task.status))return
+      const events=taskEvents(session,task)
+      const index=events.findLastIndex(e=>e.type==='tool/call'&&e.data.callId===callId)
+      const call=events[index]
+      if(!call||call.data.name!==name||call.surfaceOp?.op==='replace')return
+      const seq=call.seq??index
+      if(task.scopeRefusals?.some(r=>r.seq===seq&&r.callId===callId))return
+      const receipt={task:task.id,session:session.id,callId,seq,name,path}
+      // Registry guards are synchronous. Queue the save before any later
+      // report. A crash before persistence leaves the write unconfirmed.
+      void locked(tree.session.id,async()=>{
+        const current=tree.data.tasks.find(t=>t.id===receipt.task&&t.sessionId===receipt.session)
+        if(!current||!RUNNING.has(current.status)||current.scopeRefusals?.some(r=>r.seq===seq&&r.callId===callId))return
+        ;(current.scopeRefusals??=[]).push(receipt)
+        await save(tree)
+      }).catch(()=>{})
+    },
     writeDenial(session: Session, cwd: string, args: WriteArgs,name?:string) {
       const job = assignment(session)
       if (!job) return
@@ -586,7 +612,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
       if (!target || target === '..' || target.startsWith('../') || isAbsolute(target) ||
         /^(?:\.git|\.pstack)(?:\/|$)/.test(target) ||
         (!fresh && job.writeScopes.length && !job.writeScopes.some(scope => target === scope || target.startsWith(scope + '/')))) {
-        return '文件超出当前会话分配的模块范围。'
+        return scopeBoundary
       }
       // A preemptive file is an exclusive file:<path> resource. Enforce its
       // lease here so a worker can never edit it (or anything beneath it when

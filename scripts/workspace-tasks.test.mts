@@ -9187,3 +9187,115 @@ test('cross-round delivery: exact registered output without outputFile is reusab
   await native.write(worker,'summary.md','1')
   await verify(worker,'summary.md')
 })
+
+for(const mode of ['alternate','same','forged','missing','partial','lookup','required','foreign']){
+  test('guard receipts: native scope result and cold reload '+mode,async t=>{
+    const f=await fullFixture(t)
+    const {hooks}=native104(f)
+    await writeFile(join(f.cwd,'lib.mjs'),'old')
+    await writeFile(join(f.cwd,'lib.test.mjs'),'')
+    const batch=await dispatchBatch(f,[{id:'owner',prompt:'Adjust library and tests',outputFile:mode==='required'?'extra.mjs':'lib.mjs'}])
+    const worker=await f.started(batch.tasks[0])
+    const agent=f.agents.get(worker.sessionId)
+    const session=agent.session
+    const call=(callId:string,file_path:string,name='write')=>{
+      const args={file_path,content:'new'}
+      session.events.push({seq:session.events.length,type:'tool/call',data:{callId,name,arguments:JSON.stringify(args)}})
+      return {agent,name,callId,arguments:args}
+    }
+    const result=(id:string,isError=false,error?:Fixture)=>{
+      session.events.push({seq:session.events.length,type:'tool/result',data:{error,message:{role:'tool',source:{kind:'tool',callId:id},
+        toolCallId:id,isError,content:[{type:'text',text:isError?'Error: 文件超出当前会话分配的模块范围。':'Updated file'}]}}})
+    }
+    await f.plan(worker,'lib.mjs')
+    const pre=(exec:Fixture)=>hooks.get('tools/pre-execute')(exec,async()=>({kind:'allow'}))
+    const denial=call('denied','extra.mjs')
+    if(mode!=='forged'){
+      const answer=await pre(denial)
+      assert.equal(answer.kind,'deny')
+      assert.equal(answer.info.code,'PSTACK_SCOPE_REQUIRED')
+    }
+    if(mode!=='missing')result('denied',true,mode==='partial'?{code:'EIO'}:undefined)
+    await f.sync()
+    const file=join(f.cwd,'.pstack/workspace-tasks/root.json')
+    const data=JSON.parse(await readFile(file,'utf8'))
+    if(mode!=='forged')assert.equal(data.tasks[0].scopeRefusals[0].callId,'denied')
+    await f.unload()
+    if(mode==='foreign'){
+      data.tasks[0].scopeRefusals[0].session='wrong'
+      await writeFile(file,JSON.stringify(data))
+    }
+    const restored=f.make()
+    await restored.list(f.root)
+    const native=native104({...f,tasks:restored})
+    const target=mode==='same'?'extra.mjs':'lib.test.mjs'
+    await f.plan(worker,target)
+    const success=async(id:string,path:string)=>{
+      const exec=call(id,path)
+      const decision=await native.hooks.get('tools/pre-execute')(exec,async()=>({kind:'allow'}))
+      assert.equal(decision.kind,'allow')
+      await native.hooks.get('tools/execute')(exec,async()=>{
+        await writeFile(join(f.cwd,path),'// updated')
+        return {isError:false}
+      })
+      result(id)
+    }
+    await success('fix','lib.mjs')
+    call('hidden','lib.mjs')
+    result('hidden',true,{name:'ToolNotFoundError',code:'UNKNOWN_TOOL'})
+    await success('tests',target)
+    if(mode!=='lookup')await success('rewrite','lib.mjs')
+    const check=await f.check(worker)
+    assert.equal(check.passed,true)
+    const reply=await f.work(worker,{action:'report',verdict:'PASS',evidence:'checked'})
+    if(mode==='same'||mode==='alternate'){
+      assert.notEqual(reply.accepted,false,JSON.stringify(reply))
+      f.stop(worker)
+      assert.equal((await restored.get(f.root,worker.id)).status,'completed')
+    }else assert.equal(reply.code,'PSTACK_WRITE_REQUIRED',JSON.stringify(reply))
+  })
+}
+
+test('cross-round objective: start retry with original artifacts and exit evidence after cold reload',async t=>{
+  const f=await fullFixture(t),native=native104(f)
+  const prompt='Build an invoice validator and its tests. Run a failing sample once and stop.'
+  const batch=await dispatchBatch(f,[{id:'validate',prompt,stopOnExit:1},{id:'other',prompt:'private unrelated task'}])
+  const worker=await f.started(batch.tasks[0])
+  await native.write(worker,'invoice.mjs','export const validate=()=>false')
+  await native.write(worker,'invoice.test.mjs','// negative sample')
+  const negative=await native.check(worker,'custom','echo PRIVATE_OUTPUT; exit 1')
+  assert.equal(negative.stopped,true)
+  f.stop(worker)
+  await f.finish(await f.started(batch.tasks[1]))
+  await f.unload()
+  const restored=f.make()
+  await restored.list(f.root)
+  const retry='Use the actual input and preserve the negative regression'
+  f.ctx.hooks.get('agent/inbox/claimed')({agent:f.root,message:{source:{kind:'user'},content:[{type:'text',text:'继续上轮任务，重派失败项'}]}})
+  const second=await f.definitions.get('pstack_task_parallel').definition.execute({
+    followUpOf:batch.goalId,tasks:[{id:'retry',continuesTaskId:worker.id,prompt:retry}]},{agent:f.root,callId:'retry'})
+  const active=await f.started(second.tasks[0],restored)
+  const brief=(id:string)=>{
+    const raw=required(f.calls.findLast(([name,req])=>name==='prompt'&&req.sessionId===id))[1].content[0].text
+    return JSON.parse(raw.split('\n').at(-1))
+  }
+  const info=brief(active.sessionId)
+  assert.equal(info.task,retry)
+  assert.equal(info.requestedExit,undefined)
+  assert.equal(info.priorAssignment.historicalObjective,prompt)
+  assert.equal(info.priorAssignment.taskId,worker.id)
+  assert.equal(info.priorAssignment.status,'failed')
+  assert.deepEqual(info.priorAssignment.observedFiles,['invoice.mjs','invoice.test.mjs'])
+  assert.equal(info.priorAssignment.checks[0].exitCode,1)
+  assert.match(info.priorAssignment.rule,/CURRENT/)
+  assert.doesNotMatch(JSON.stringify(info),/PRIVATE_OUTPUT|private unrelated task/)
+  await f.check(active)
+  await f.work(active,{action:'report',verdict:'PASS',evidence:'verified'})
+  f.stop(active)
+  await restored.list(f.root)
+  const completed=await restored.get(f.root,active.id)
+  assert.equal(completed.status,'completed',JSON.stringify(completed))
+  const review=await f.started(restored.get(f.root,'task-4'),restored)
+  assert.equal(review.role,'acceptance')
+  assert.deepEqual(brief(review.sessionId).replacements[0].priorAssignment,info.priorAssignment)
+})

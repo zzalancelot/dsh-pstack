@@ -1,4 +1,4 @@
-import { fileWriter, shellWriter } from './write-tools.mjs'
+import { fileWriter, shellWriter, scopeBoundary } from './write-tools.mjs'
 import { createNative,installCreationGuard } from './creation.mjs'
 import { createCloseout, type DeliveryIssue, type DeliveryReview } from './closeout.mjs'
 import { preflightSession, workspaceOf, type Preflight, type Candidate, type Observations } from './preflight.mjs'
@@ -252,7 +252,13 @@ export function registerSessionRuntime(ctx: RuntimeContext, settings: Settings, 
     if (!exec.agent || !fileWriter(exec.name)) return
     const root = ownerOf(exec.agent.session)
     const boundary = root && workspaceTasks?.writeDenial(root, cwdOf(exec.agent), exec.arguments, root===exec.agent.session?exec.name:undefined)
-    if (boundary) return { reason: boundary }
+    if (boundary) {
+      if (root===exec.agent.session && boundary===scopeBoundary) {
+        workspaceTasks?.recordScopeRefusal?.(exec)
+        return { reason: boundary, info: {code:'PSTACK_SCOPE_REQUIRED'} }
+      }
+      return { reason: boundary }
+    }
     if (exec.agent.session.header?.origin === 'subagent' || !active(exec.agent)) return
     const state = stateOf(exec.agent.session), role = state.codingBinding ?? 'feature-refactoring'
     const expected = settings.models[role]?.split('@')[0]
@@ -453,6 +459,7 @@ export function registerSessionRuntime(ctx: RuntimeContext, settings: Settings, 
     const fullDenial = (exec: Execution) => {
       if (!exec.agent || !workspaceTasks?.full) return
       const reason = workspaceTasks.full.denial(exec, ownerOf(exec.agent.session) ?? undefined)
+      if (reason?.startsWith('[PSTACK_SCOPE_REQUIRED]')) workspaceTasks.recordScopeRefusal?.(exec)
       if (reason) return { reason, info: { code: reason.match(/^\[(PSTACK_[A-Z_]+)\]/)?.[1] ?? 'PSTACK_WORKSPACE_POLICY' } }
       return undefined
     }

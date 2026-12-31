@@ -46,6 +46,7 @@ export interface Work extends CloseoutWorkspace {
     status(id: string): unknown
     reopen(session: Session, review: DeliveryReview, job: {taskId:string; reportVersion:number}): Promise<unknown>
   }
+  recordScopeRefusal?(exec:Execution):void
   writeDenial(session: Session, cwd: string, args: Arguments, name?:string): string | undefined
   withWriteLease(session: Session, cwd: string, args: Arguments, next: (create?:boolean) => Promise<Result>, name?:string): Promise<Result>
   resourceDenial(session: Session, exec: Execution): string | undefined

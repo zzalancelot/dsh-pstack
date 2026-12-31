@@ -1,3 +1,4 @@
+import { priorAssignment } from './delivery-dependencies.mjs'
 import { confirmedDecision } from './persistent-team.mjs'
 import { boardBrief } from './workspace-board.mjs'
 import { parallelEvidence } from './parallel-work.mjs'
@@ -121,7 +122,7 @@ function reviewBrief(tree: Tree, goal: Goal, task: Task, prefix: string) {
     }
     if (earlier.length) data.priorHostEvents = earlier
     const replacements = jobs.filter(t => t.retryOf||t.continuesTaskId).map(t => ({
-      task: t.id, previous: t.retryOf??t.continuesTaskId, criteria: t.criteria, at: t.createdAt
+      task: t.id, previous: t.retryOf??t.continuesTaskId, priorAssignment:priorAssignment(tree,goal,t), criteria: t.criteria, at: t.createdAt
     }))
     if (replacements.length) {
       data.replacements = replacements
@@ -253,7 +254,7 @@ export function goalBrief(tree: Tree, task: Task, environment?: {protocol?: stri
       if (!task.continuation && !task.retryOf && task.revision === 1) {
         if (goal.original !== task.prompt) info.requestForContext = goal.original
         info.scope = 'Only execute your assigned part. For comparisons use the immediate input version and the requested aggregation level. Preserve all other edits on rollback. Validate before publishing. Keep failed attempt logs separate from published files, never modify a protected output even for metadata. Other jobs, timing and scheduling belong to the host. Follow delivery for this stage.'
-        info.history = conversation(goal)
+        if(!task.continuesTaskId)info.history = conversation(goal)
       }
       // readFiles reserves stable inputs. Show sibling targets before registration,
       // including future grants, without silently dropping declared dependencies.
@@ -284,7 +285,11 @@ export function goalBrief(tree: Tree, task: Task, environment?: {protocol?: stri
   if (task.interruptedWork) info.recovery = 'Missing delivery. Inspect current files first. Never replay writes or side effects. Finish missing work in small tool calls, verify current state and submit the required delivery immediately. If uncertain report BLOCKED.'
   if (task.assessment) info.assignment = 'Read-only analysis report only. No implementation or handoff.'
   else if (task.role === 'analyst') info.taskCount = goal.analysis?.mode === 'single' ? 'exactly one object in a JSON array, combine all steps including tests into that single task' : '1-8, ordered by dependencies'
-  if(task.continuesTaskId)info.continuesTaskId=task.continuesTaskId
+  if(task.continuesTaskId){
+    info.continuesTaskId=task.continuesTaskId
+    info.priorAssignment=priorAssignment(tree,goal,task)
+    if(!info.priorAssignment)throw Error('Unverified previous assignment')
+  }
   if(task.carried?.length)info.verifiedPriorInputs=task.carried
   if(task.carried?.some(c=>c.projectNode))info.refresh='After creating your declared new file, run pstack_check suite=node checkScope=project again before PASS. Other project changes need a separate recheck.'
   if(task.recheckFiles)info.recheck={files:task.recheckFiles,rule:'Read these existing outputs and run fresh executable checks against them. No edits. Never infer success from existence.'}

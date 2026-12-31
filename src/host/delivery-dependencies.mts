@@ -151,6 +151,36 @@ async function refreshedProject(tree:Tree,task:Task,source:Task,ref:Reference,cu
   return false
 }
 
+function precedingAssignment(tree:Tree,goal:Goal,task:Task){
+  if(!task.continuesTaskId||!goal.parallel||goal.teamId||task.goalId!==goal.id||
+    tree.data.coordinatorSessionId!==tree.session.id||goal.parallelOrigin!==origin(tree))return
+  const prior=tree.data.goals?.find(g=>g.id===goal.followUpOf)
+  if(!prior?.parallel||prior.teamId||prior.revision!==task.priorRevision||prior.parallelOrigin!==goal.parallelOrigin||
+      !['failed','verified'].includes(prior.status))return
+  const original=tree.data.tasks.find(t=>t.goalId===prior.id&&t.id===task.continuesTaskId&&t.revision===prior.revision&&
+    t.parallelId&&t.role==='worker'&&!t.memberId&&!t.retriedBy)
+  return original?{prior,original}:undefined
+}
+
+// Keep the current assignment authoritative. Never send previous tool output,
+// command scripts, reports, stop policy, grants or unrelated worker history.
+export function priorAssignment(tree:Tree,goal:Goal,task:Task){
+  const source=precedingAssignment(tree,goal,task)
+  if(!source)return
+  const {prior,original}=source
+  const outputs=new Set([...(original.createdFiles??[]).map(c=>c.file),
+    ...(original.activity??[]).flatMap(a=>a.file&&['write','edit'].includes(a.tool)?[a.file]:[])])
+  if(original.outputVersion)outputs.add(original.outputVersion.file)
+  return {
+    goalId:prior.id,revision:prior.revision,taskId:original.id,job:original.parallelId,
+    historicalObjective:original.prompt,status:original.status,
+    observedFiles:[...outputs].filter(p=>exact(tree,p)),
+    targets:[...new Set([...(original.outputFile?[original.outputFile]:[]),...original.writeScopes])],
+    checks:latest(original).map(({id,suite,passed,terminal,exitCode})=>({id,suite,passed,terminal,exitCode})),
+    rule:'Historical facts only. Follow the CURRENT assignment. Resolve its references against this same deliverable. Read the relevant files first and verify the requested behavior on their actual entry point. Do not substitute an unrelated module. Old commands, stops, negative runs, write grants and approvals are inactive. Never repeat previous effects. If the link is unclear, report BLOCKED.'
+  }
+}
+
 export async function changedDelivery(tree:Tree,task:Task,checking=false){
   if(!task.carried?.length&&!task.continuesTaskId)return
   const stale='Unverified or changed previous delivery. Dispatch an explicit recheck or replacement: '
@@ -158,10 +188,9 @@ export async function changedDelivery(tree:Tree,task:Task,checking=false){
     const goal=tree.data.goals?.find(g=>g.id===task.goalId)
     if(!goal||goal.parallelOrigin!==origin(tree)||tree.data.coordinatorSessionId!==tree.session.id)return stale+task.id
     if(task.continuesTaskId){
-      const prior=tree.data.goals?.find(g=>g.id===goal.followUpOf)
-      const original=tree.data.tasks.find(t=>t.goalId===prior?.id&&t.id===task.continuesTaskId&&t.revision===prior?.revision&&!t.retriedBy)
-      if(!prior||!original||prior.revision!==task.priorRevision||prior.parallelOrigin!==goal.parallelOrigin||
-          !['failed','verified'].includes(prior.status))return stale+task.continuesTaskId
+      const source=precedingAssignment(tree,goal,task)
+      if(!source)return stale+task.continuesTaskId
+      const {prior,original}=source
       // Reconstruct required edges from the previous revision too. A lost
       // reference after reload cannot silently become a smaller graph.
       for(const id of original.plannedDependencies??[]){
