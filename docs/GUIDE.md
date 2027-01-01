@@ -229,6 +229,14 @@ When a Full task resumes after a restart, the run ledger uses the saved record f
 
 The run ledger and CLI `list` exclude archived sessions. Archiving a parent removes its runs from the totals. Archiving one worker excludes that worker and its subagents from session totals and model rankings. Unarchiving restores records that are still within the retention limit.
 
+### Task file snapshots and rollback
+
+Before a Full task first edits a regular file in the shared workspace with `write`, `edit`, `write_file` or `edit_file`, pStack saves its local bytes and permissions, including uncommitted changes. Repeated edits share one starting point. Successful completion releases the snapshot immediately, even while the goal remains open. Pausing, switching to Lite or closing the window preserves snapshots for unfinished tasks.
+
+Expand the task in the task center to cancel and keep changes (the default) or confirm cancellation with rollback. Rollback waits for active writes, checks the current file versions, restores original files and removes files created by this task. For a failed task, choose whether to roll back or keep files and discard the snapshot. If another writer holds the lock, a version changed or a receipt is missing, inspect the conflict before retrying. Discarding a snapshot is permanent.
+
+Snapshots are local to `$DSH_HOME/pstack/snapshots` (default `~/.dsh/pstack/snapshots`). Only explicit paths handled by the listed tools are covered. Bash, patches, external commands and foreground Standard or Lite edits do not create task snapshots. Use an isolated worktree for workspace-wide isolation.
+
 ### On-demand analysis and handoff
 
 | Route | Example | Workflow |
