@@ -284,6 +284,10 @@ Workers design with read tools and call `pstack_work` with action `register` and
 
 ### Full acceptance levels
 
+Shared-workspace development normally ends after the workers pass their own pStack checks and closeout, and Full validates their dependencies. No separate project review runs by default. The task center labels this scope as task-level verification.
+
+Node runs owned tests and matching declared tests. A worker's `checkScope=project` alone cannot broaden the scope. Declare matching tests or use isolated `custom` assertions when needed. Explicit full-suite requests, renewal of existing project evidence, independent reviews, high-risk work and persistent-team publication retain their requirements.
+
 Ask for “L2 standard acceptance” or “L3 strict acceptance” when submitting a task. The `acceptanceLevel` field of the worker tool `pstack_route` accepts `auto` (default), `L1`, `L2` or `L3`. The requested level sets a minimum. The task center shows the effective level.
 
 - **L1** applies to a single managed research assignment explicitly marked read-only and handled by an ordinary worker with inventory checks, PASS and coverage for each criterion. The plugin walks the directory again and compares the path digest, counts and project fingerprint. The worker checks prose and line references without an independent reviewer. Missing lightweight proof escalates to L2. Existing delivery gates still reject stale or failed evidence.
