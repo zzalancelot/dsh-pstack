@@ -1,6 +1,6 @@
 import {changedDelivery,priorCriteria} from './delivery-dependencies.mjs'
 import {checkKey,isCriterionId} from './check-identity.mjs'
-import {verificationFingerprint,selectNodeTests,missingNodeEvidence} from './task-verification.mjs'
+import {verificationFingerprint,selectNodeTests,missingNodeEvidence,requiresProject} from './task-verification.mjs'
 import {CheckInterrupted,checkTimeout} from './check-timeout.mjs'
 import { bytes,digest,gitProvider } from './team-workspace.mjs'
 import { dataRequest,baseVersion,regress, type BusinessEvidence } from './team-business.mjs'
@@ -184,9 +184,11 @@ export function createWorkerChecks({ ctx, tools, pool, assignment, locked, save,
           throw new Error('Task parked')
         }
       }
-      // Keep every assertion on the final project's scope, regardless of launch order.
-      if(prior.length)t.nodeScope='project'
-      if(suite==='node'&&t.parallelId&&t.role==='worker'&&!t.memberId&&!t.space&&!contract.business){
+      // Choose the same fingerprint inputs before the first custom or Node
+      // assertion. Adding a local suite must not invalidate the other receipts.
+      if (contract.taskOnly && !t.parallelId && t.role === 'worker') t.scopedEvidence = true
+      if (prior.length || (contract.taskOnly && requiresProject(t,contract))) t.nodeScope='project'
+      if(suite==='node'&&(t.parallelId||contract.taskOnly)&&t.role==='worker'&&!t.memberId&&!t.space&&!contract.business){
         try{testFiles=selectNodeTests(job.cwd,t,contract,args.checkScope)}
         catch(error){throw new CheckRejection('PSTACK_ARGUMENTS',errorMessage(error))}
         if(!testFiles&&args.checkScope==='task')
@@ -351,7 +353,9 @@ export function createWorkerChecks({ ctx, tools, pool, assignment, locked, save,
             const issue=await changedDelivery(tree,t,'write')
             return {...receipt,next:issue??'Write only your declared output. Then repeat prior assertions and full Node on the final tree.'}
           }
-          if(missingNodeEvidence(t,contract))return {...receipt,next:'Run pstack_check suite=node checkScope=project before PASS.'}
+          if(missingNodeEvidence(t,contract))return {...receipt,next:t.nodeScope==='task'
+            ? 'Run pstack_check suite=node before PASS.'
+            : 'Run pstack_check suite=node checkScope=project before PASS.'}
           if(t.carried?.length){
             const issue=await changedDelivery(tree,t,'diagnose')
             if(issue)return {...receipt,next:issue}

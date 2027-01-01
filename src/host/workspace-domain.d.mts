@@ -92,6 +92,7 @@ export interface Task extends ResourceAssignment {
     observed:string[]
     changes:{file:string,before:string|null,after:string}[]
   }
+  scopedEvidence?: boolean
   nodeScope?:'task'|'project'
   proposal?: import('./team-speculation.mjs').Proposal
   resumePoint?: { at:number, task:string, revision:number, space:string, base:string, snapshot:string, session:string,
@@ -319,6 +320,7 @@ export interface Goal {
   changes?: string[]
   delegate?: boolean
   primaryTaskId?: string
+  taskOnly?: boolean
   requestedLevel?: 'auto' | Level
   acceptanceLevel?: Level | 'L0'
   acceptanceProof?: {checkId:string, fingerprint:string, at:number, criteria:number, counts:unknown}

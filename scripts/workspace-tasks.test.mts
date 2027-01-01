@@ -2724,7 +2724,7 @@ async function fullFixture(t: TestContext, options: FixtureOptions = {}) {
   f.services.tools.execute = async (request: Fixture) => {
     const cmd = JSON.parse(request.calls[0].arguments).command
     assert.match(cmd, /sandbox-exec|bwrap/)
-    assert.match(cmd, /node --test$/)
+    assert.match(cmd, /node (?:--test|task-check\.mjs')$/)
     return { results: [{ result: { isError: false, value: { exitCode: 0, stdout: { text: 'tests 1 passed' } } } }] }
   }
   const stop = (task: WorkerTask) => {
@@ -2735,15 +2735,20 @@ async function fullFixture(t: TestContext, options: FixtureOptions = {}) {
   const view = () => f.tasks.full.center('root')
   const sync = () => f.tasks.list(f.root)
   const plan = (task: WorkerTask, path: string, extra = {}) => work(task, { action: 'register', plan: 'edit', writeScopes: [path], ...extra })
-  const finish = async (task: WorkerTask) => {
-    await check(task)
+  // Scheduler fixtures without a Node test file use a mocked task assertion.
+  const checkTask = (task: WorkerTask, script = 'node task-check.mjs') =>
+    run('pstack_check', f.agents.get(task.sessionId), { suite: 'custom', script })
+  const finishTask = (task: WorkerTask, script = 'node task-check.mjs') => finish(task, script)
+  const finish = async (task: WorkerTask, script?: string) => {
+    if (script) await checkTask(task, script)
+    else await check(task)
     await work(task, { action: 'report', verdict: 'PASS', evidence: 'suite passed' })
     stop(task)
     await sync()
   }
   const start = async (title: string, extra: Fixture = {}) => f.started(dispatch(title, extra))
   const control = (goalId: string | null, args: Fixture, actor?: string) => f.tasks.full.control('root', { goalId, ...args }, actor)
-  return { ...f, dispatch, start, work, check, plan, stop, view, sync, finish, control }
+  return { ...f, dispatch, start, work, check, checkTask, plan, stop, view, sync, finish, finishTask, control }
 }
 
 async function snapshotFixture(t: TestContext, native = false) {
@@ -4004,14 +4009,8 @@ test('Full coordination-01 yields a shared cart to an urgent fix, keeps the home
     })
   const verify = async (task: WorkerTask, evidence: string) => {
     const goal = async () => (await f.view()).goals.find((g: Fixture) => g.id === task.goalId)
-    await f.finish(task)
-    const acceptance = await f.started((await goal()).tasks.at(-1))
-    assert.equal(acceptance.role, 'acceptance')
-    await f.check(acceptance)
-    await f.work(acceptance, { action: 'report', verdict: 'PASS', evidence, coverage: [evidence] })
-    finishChild(f, acceptance)
-    f.stop(acceptance)
-    await f.sync()
+    await f.finishTask(task)
+    assert.equal((await goal()).tasks.length, 1, evidence)
     assert.equal((await goal()).status, 'verified')
   }
   const assign = async (prompt: string, id: string) => {
@@ -6421,7 +6420,8 @@ test('Full explore grants only reads before choosing implementation, without reu
   assert.ok(f.tasks.full.denial({ agent, name: 'write' }, agent.session))
   const worker = await selectRoute(f, task, 'direct')
   await f.plan(worker, 'src')
-  assert.equal((await f.view()).goals[0].acceptanceLevel, 'L2')
+  assert.equal((await f.view()).goals[0].taskOnly, true)
+  assert.equal((await f.view()).goals[0].acceptanceLevel, undefined)
 })
 
 test('Full retries missing worker decisions without falling back to engineering', async t => {
@@ -7341,7 +7341,7 @@ test('Parallel checkpoint survives an idle worker and resumes ahead of its own w
   assert.equal(resumed.status, 'running')
   assert.equal((await f.tasks.get(f.root, c.id)).status, 'parked')
   assert.match(f.calls.findLast(([k, r]) => k === 'prompt' && r.sessionId === a.sessionId)![1].content[0].text, /finish remaining edits/)
-  await f.finish(resumed)
+  await f.finishTask(resumed)
   assert.equal((await f.started(f.tasks.get(f.root, c.id))).status, 'running')
 })
 
@@ -7392,15 +7392,15 @@ for (const answer of ['approve','reject']) test('Required Standard before launch
   const a = await f.started(task)
   assert.equal(a.mode, 'standard')
   await f.plan(a, 'src')
-  await f.check(a)
+  await f.checkTask(a)
   await f.work(a, { action: 'report', verdict: 'PASS', evidence: 'suite passed' })
   finishChild(f, a)
   f.stop(a)
   await f.sync()
-  const review = await f.started((await f.view()).goals[0].tasks.at(-1))
-  assert.equal(review.role, 'acceptance')
-  assert.notEqual(review.sessionId, a.sessionId)
-  assert.ok(f.tasks.writeDenial(f.agents.get(review.sessionId).session, f.cwd, { path: 'src' }))
+  const delivered = (await f.view()).goals[0]
+  assert.equal(delivered.status, 'verified')
+  assert.equal(delivered.tasks.length, 1)
+  assert.equal(delivered.tasks[0].verdict, 'VERIFIED')
 })
 
 async function teamBatch(f: FullFixture, callId: string, tasks: Fixture[],business?:Fixture[]) {
@@ -8538,8 +8538,8 @@ test('Persistent team safely hands off an explicitly paused owner and rechecks b
   assert.ok(f.tasks.writeDenial(f.agents.get(urgent.sessionId).session,f.cwd,{path:'other'}))
 })
 
-async function dispatchBatch(f: FullFixture, tasks: Fixture[]) {
-  const message = { source: { kind: 'user' }, content: [{ type: 'text', text: '并行派独立任务，按阶段交付' }] }
+async function dispatchBatch(f: FullFixture, tasks: Fixture[], requirement = '') {
+  const message = { source: { kind: 'user' }, content: [{ type: 'text', text: '并行派独立任务，按阶段交付 ' + requirement }] }
   f.ctx.hooks.get('agent/inbox/claimed')({ agent: f.root, message })
   return f.definitions.get('pstack_task_parallel').definition.execute(
     { tasks }, { agent: f.root, callId: 'stages' })
@@ -8575,10 +8575,10 @@ test('A declared checkpoint needs saved bytes before the FIFO opens, and a norma
   const granted = await f.started(f.tasks.get(f.root, waiter.id))
   assert.deepEqual(granted.held, [outputFile])
   await f.plan(granted, outputFile)
-  await f.check(granted)
+  await f.checkTask(granted)
   assert.equal((await f.work(granted, { action: 'report', verdict: 'PASS', evidence: 'unchanged' })).accepted, false)
   await writeFile(join(f.cwd, outputFile), 'newer')
-  await f.finish(granted)
+  await f.finishTask(granted)
   assert.equal((await f.tasks.get(f.root, waiter.id)).status, 'completed')
 })
 
@@ -8604,7 +8604,7 @@ test('Only a real requested nonzero exit stops a job. A new attempt unblocks its
   const result = await f.started(f.tasks.get(f.root, 'task-3'))
   assert.equal(result.status, 'running')
   f.services.tools.execute = async () => ({ results: [{ result: { isError: false, value: { exitCode: 0, stdout: { text: 'tests 1 passed' } } } }] })
-  await f.finish(result)
+  await f.finishTask(result)
   assert.equal((await f.started(f.tasks.get(f.root, receipt.tasks[1].id))).status, 'running')
 })
 
@@ -8651,7 +8651,7 @@ test('A direct worker can continue after quiet preparation, never after a write'
 
 test('Independent acceptance sees the host timeline for direct workers', async t => {
   const f = await fullFixture(t)
-  const { tasks } = await dispatchBatch(f, [{ id: 'one', prompt: 'Create a document' }, { id: 'two', prompt: 'Create a module' }])
+  const { tasks } = await dispatchBatch(f, [{ id: 'one', prompt: 'Create a document' }, { id: 'two', prompt: 'Create a module' }], '使用 L2 标准验收')
   const a = await f.started(tasks[0]), b = await f.started(tasks[1])
   await f.plan(a, 'document')
   await f.plan(b, 'module')
@@ -8861,7 +8861,7 @@ test('Ordered resume gates an older waiter until the released author finishes', 
   assert.equal((await f.tasks.get(f.root,c.id)).status, 'parked')
   const first = await f.started(f.tasks.get(f.root,a.id))
   await f.plan(first, 'a')
-  await f.finish(first)
+  await f.finishTask(first)
   assert.equal((await f.started(f.tasks.get(f.root,c.id))).sessionId, c.sessionId)
 })
 
@@ -8876,7 +8876,7 @@ test('A changed shard blocks the dependent before its first session', async t =>
     const worker = await f.started(tasks[i])
     await f.plan(worker,path)
     await writeFile(join(f.cwd,path),'[1]')
-    await f.finish(worker)
+    await f.finishTask(worker)
     if (!i) await writeFile(join(f.cwd,path),'[2]')
   }
   const consumer = await f.started(f.tasks.get(f.root,tasks[2].id))
@@ -8894,7 +8894,7 @@ test('Version drift after grant prevents publication and a false PASS', async t 
   const source = await f.started(tasks[0])
   await f.plan(source, 'source.txt')
   await writeFile(join(f.cwd, 'source.txt'), 'source')
-  await f.finish(source)
+  await f.finishTask(source)
   const publisher = await f.started(f.tasks.get(f.root, tasks[1].id))
   await f.plan(publisher, 'live.txt')
   await writeFile(join(f.cwd, 'source.txt'), 'late')
@@ -8902,7 +8902,7 @@ test('Version drift after grant prevents publication and a false PASS', async t 
   await assert.rejects(f.tasks.withWriteLease(session, f.cwd, { path: 'live.txt' },
     () => writeFile(join(f.cwd, 'live.txt'), 'stale')), /Changed prerequisite/)
   await assert.rejects(readFile(join(f.cwd, 'live.txt')), /ENOENT/)
-  await f.check(publisher)
+  await f.checkTask(publisher)
   assert.match((await f.work(publisher, { action: 'report', verdict: 'PASS', evidence: 'ok' })).reason, /Changed prerequisite/)
 })
 
@@ -8975,10 +8975,10 @@ test('Fresh retry isolates a failed worker and keeps its required output', async
   assert.notEqual(replacement.sessionId, prior.sessionId)
   await assert.rejects(f.work(prior, { action: 'report', verdict: 'PASS', evidence: 'late' }), /inactive|stale/i)
   await f.plan(replacement, 'target')
-  await f.check(replacement)
+  await f.checkTask(replacement)
   assert.equal((await f.work(replacement, { action: 'report', verdict: 'PASS', evidence: 'nothing' })).accepted, false)
   await writeFile(join(f.cwd,'target'),'ok')
-  await f.finish(replacement)
+  await f.finishTask(replacement)
   assert.equal((await f.tasks.get(f.root, replacement.id)).status, 'completed')
 })
 
@@ -8989,7 +8989,7 @@ test('A named follow-up reuses only the requested completed worker with fresh pe
   ])
   const prior = await f.started(batch.tasks[0])
   await f.plan(prior, 'draft')
-  await f.finish(prior)
+  await f.finishTask(prior)
   f.tasks.full.observeIntake(f.root.session, { type: 'turn/end' })
   f.ctx.hooks.get('agent/inbox/claimed')({ agent: f.root, message: { source: { kind: 'user' },
     content: [{ type: 'text', text: '继续复用上轮作者只读复核草稿' }] } })
@@ -9013,7 +9013,7 @@ test('A queued merge rechecks the shard when a capacity slot actually opens', as
   const source = await f.started(batch.tasks[0])
   await f.plan(source, 'source.txt')
   await writeFile(join(f.cwd, 'source.txt'), 'first')
-  await f.finish(source)
+  await f.finishTask(source)
   const busy = await f.started(f.tasks.get(f.root, batch.tasks[1].id))
   const merge = batch.tasks[2].id
   assert.equal((await f.tasks.get(f.root, merge)).status, 'queued')
@@ -9043,7 +9043,7 @@ test('installed DSH publishes a complete merged file under the current lease and
       const worker = await f.started(batch.tasks[index])
       await f.plan(worker, name)
       await writeFile(join(f.cwd, name), JSON.stringify([index]))
-      await f.finish(worker)
+      await f.finishTask(worker)
     }
     const worker = await f.started(f.tasks.get(f.root, batch.tasks[2].id))
     await f.plan(worker, outputFile)
@@ -9068,7 +9068,7 @@ test('installed DSH publishes a complete merged file under the current lease and
       await assert.rejects(publish('[99]', original.version), /changed/i)
       assert.equal(await readFile(target, 'utf8'), '[0,1]')
     } finally { await prior.close() }
-    await f.finish(worker)
+    await f.finishTask(worker)
     assert.equal((await f.tasks.get(f.root, worker.id)).status, 'completed')
   })
 
@@ -9134,14 +9134,14 @@ test('104 two turns reuse B, retry only A and publish C after concurrent checks 
   assert.equal((await check(a,'custom','exit 1')).stopped,true)
   f.stop(a)
   await write(b,'cart-proof.txt','passed')
-  await f.finish(b)
+  await f.finishTask(b,'grep passed cart-proof.txt')
   assert.equal((await f.tasks.get(f.root,a.id)).status,'failed')
   assert.equal((await current()).sessionId,undefined)
   await assert.rejects(readFile(join(f.cwd,'release.md')),/ENOENT/)
   await f.control(batch.goalId,{action:'retry',taskId:a.id,prompt:'Validate fixed input'})
   const a2=await f.started(f.tasks.get(f.root,'task-4'))
   assert.equal(a2.retryOf,a.id)
-  await f.finish(a2)
+  await f.finishTask(a2,'node --test cart.test.mjs')
   const c=await f.started(current())
   assert.equal((await f.tasks.get(f.root,b.id)).sessionId,b.sessionId)
   assert.equal((await f.tasks.get(f.root,b.id)).status,'completed')
@@ -9151,7 +9151,7 @@ test('104 two turns reuse B, retry only A and publish C after concurrent checks 
   assert.equal((await hooks.get('tools/pre-execute')(read,async()=>({kind:'allow'}))).kind,'allow')
   assert.equal(await readFile(join(f.cwd,'cart-proof.txt'),'utf8'),'passed')
   await assert.rejects(write(c,'another.md','wrong'))
-  const checks=()=>Promise.all([check(c,'custom','node --version'),check(c,'node')])
+  const checks=()=>Promise.all([check(c,'custom','node --version'),check(c,'custom','node --test cart.test.mjs')])
   for(const result of await checks())assert.equal(result.passed,true,result.output)
   await write(c,'release.md','A2 and B verified')
   await assert.rejects(write(c,'release.md','overwrite'))
@@ -9380,7 +9380,7 @@ test('568 truncated worker with unresolved mutation cannot replay or stop its pe
   assert.match(failed.error,/VERIFY_EFFECTS/)
   assert.equal(f.calls.filter(([name,p])=>name==='prompt'&&p.sessionId===a.sessionId).length,1)
   assert.equal((await f.tasks.get(f.root,b.id)).status,'running')
-  await f.finish(b)
+  await f.finishTask(b)
   assert.equal((await f.tasks.get(f.root,b.id)).status,'completed')
 })
 
@@ -9459,7 +9459,7 @@ for(const name of ['write_file','edit_file'])test('P1 Full checks uncertain '+na
   const peer=await f.started(f.tasks.get(f.root,b.id))
   assert.equal(peer.status,'running')
   assert.equal(prompts(b),2)
-  await f.finish(peer)
+  await f.finishTask(peer)
   assert.equal((await f.tasks.get(f.root,b.id)).status,'completed')
 })
 
@@ -9562,7 +9562,81 @@ test('parallel receipts: guard refusal then granted edit and independent node ve
   assert.equal((await f.tasks.get(f.root,b.id)).status,'completed')
 })
 
-test('parallel receipts: stale inputs, ambiguous attribution and full failures block delivery',async t=>{
+test('managed development keeps custom and local Node evidence on the same inputs', async t => {
+  const f = await fullFixture(t)
+  const { check } = native104(f)
+  intakeRequest(f, '修复购物车')
+  const worker = await selectRoute(f, await forward(f, { managed: true }), 'direct')
+  await writeFile(join(f.cwd, 'cart.mjs'), 'export const total = () => 0')
+  await writeFile(join(f.cwd, 'cart.test.mjs'), "import test from 'node:test';test('cart',()=>{})")
+  await f.plan(worker, 'cart.mjs', { readFiles: ['cart.test.mjs'] })
+  assert.equal((await check(worker, 'custom', 'grep total cart.mjs')).passed, true)
+  await writeFile(join(f.cwd, 'catalog.test.mjs'), "throw Error('not a cart input')")
+  const result = await check(worker, 'node')
+  assert.deepEqual(result.testFiles, ['cart.test.mjs'])
+  assert.equal(result.passed, true)
+  await f.work(worker, { action: 'report', verdict: 'PASS', evidence: 'checked cart' })
+  f.stop(worker)
+  await f.sync()
+  assert.equal((await f.view()).goals[0].status, 'verified')
+})
+
+test('parallel receipts: A failure cannot revoke B, A2 can publish with unchanged B without a project reviewer', async t => {
+  const f = await fullFixture(t)
+  const { check, write } = native104(f)
+  const get = (id: string) => f.tasks.get(f.root, id)
+  const finish = async (worker: WorkerTask) => {
+    await f.work(worker, { action: 'report', verdict: 'PASS', evidence: 'task checks passed' })
+    f.stop(worker)
+    await f.sync()
+    assert.equal((await get(worker.id)).status, 'completed')
+  }
+  const first = await dispatchBatch(f, [
+    { id: 'A', prompt: 'Validate catalog', stopOnExit: 1 },
+    { id: 'B', prompt: 'Fix cart and run all tests' },
+    { id: 'C', prompt: 'Publish', dependencies: ['A', 'B'] },
+  ])
+  const a = await f.started(first.tasks[0]), b = await f.started(first.tasks[1])
+  await write(a, 'catalog.test.mjs', "throw Error('catalog failure')")
+  await check(a, 'custom', 'exit 1')
+  f.stop(a)
+  await f.sync()
+  await write(b, 'cart.mjs', 'export const total = xs => xs.reduce((a,b)=>a+b,0)')
+  await write(b, 'cart.test.mjs', "import test from 'node:test';import {total} from './cart.mjs';test('cart',()=>{if(total([])!==0)throw Error()})")
+  const receipt = await f.definitions.get('pstack_check').definition.execute({ suite: 'node', checkScope: 'project' },
+    { agent: f.agents.get(b.sessionId), signal: new AbortController().signal, callId: 'cart' })
+  assert.deepEqual(receipt.testFiles, ['cart.test.mjs'])
+  assert.equal(receipt.passed, true)
+  await finish(b)
+  assert.equal((await get(first.tasks[2].id)).status, 'failed')
+  const message = { source: { kind: 'user' }, content: [{ type: 'text', text: '重派失败任务，复用购物车并发布' }] }
+  f.ctx.hooks.get('agent/inbox/claimed')({ agent: f.root, message })
+  const second = await f.definitions.get('pstack_task_parallel').definition.execute({ followUpOf: first.goalId, tasks: [
+    { id: 'A2', prompt: 'Fix catalog', continuesTaskId: a.id },
+    { id: 'C', prompt: 'Publish', outputFile: 'release.md', dependencies: ['A2'] },
+  ] }, { agent: f.root, callId: 'second' })
+  const retry = await f.started(second.tasks[0])
+  await f.plan(retry, 'catalog.test.mjs')
+  await writeFile(join(f.cwd, 'catalog.test.mjs'), "import test from 'node:test';test('catalog',()=>{})")
+  assert.equal((await check(retry, 'node')).passed, true)
+  await finish(retry)
+  const publisher = await f.started(get(second.tasks[1].id))
+  assert.equal(publisher.carried[0].taskId, b.id)
+  await write(publisher, 'release.md', 'verified')
+  const missing = await check(publisher, 'node')
+  assert.equal(missing.accepted, false)
+  await assert.rejects(f.work(publisher, { action: 'report', verdict: 'PASS', evidence: 'no check yet' }),
+    { code: 'PSTACK_CHECK_REQUIRED' })
+  assert.equal((await check(publisher, 'custom', 'grep verified release.md')).passed, true)
+  await finish(publisher)
+  const goal = (await f.view()).goals.find((g: Fixture) => g.id === second.goalId)
+  assert.equal(goal.status, 'verified')
+  assert.equal(goal.tasks.length, 2)
+  assert.equal(goal.acceptanceLevel, undefined)
+  assert.equal((await get(b.id)).sessionId, b.sessionId)
+})
+
+test('parallel receipts: stale inputs and ambiguous attribution block delivery without widening the task',async t=>{
   const f=await fullFixture(t),{check}=native104(f)
   const put=(file:string,text:string)=>writeFile(join(f.cwd,file),text)
   await put('other.test.mjs',"throw Error('other')")
@@ -9580,10 +9654,11 @@ test('parallel receipts: stale inputs, ambiguous attribution and full failures b
   }
   const project=await f.definitions.get('pstack_check').definition.execute({suite:'node',checkScope:'project'},
     {agent:f.agents.get(a.sessionId),signal:new AbortController().signal,callId:'full'})
-  assert.equal(project.passed,false)
-  assert.equal((await check(a,'node')).passed,false)
-  await assert.rejects(pass(),{code:'PSTACK_CHECK_REQUIRED'})
-  assert.equal((await check(b,'node')).testFiles,undefined)
+  assert.equal(project.passed,true)
+  assert.deepEqual(project.testFiles,['tax.test.mjs'])
+  assert.equal((await check(a,'node')).passed,true)
+  await pass()
+  assert.deepEqual((await check(b,'node')).testFiles,['other.test.mjs'])
   const {selectNodeTests}=await import('../lib/task-verification.mjs')
   const task={parallelId:'a',role:'worker' as const,granted:true,writeScopes:['tax.mjs'],readFiles:['other.test.mjs']}
   assert.throws(()=>selectNodeTests(f.cwd,task as import('../src/host/workspace-domain.mjs').Task,
@@ -9635,7 +9710,7 @@ test('parallel receipts: explicit project requirements override defaults and loc
   const f=await fullFixture(t),{check}=native104(f)
   await writeFile(join(f.cwd,'owned.test.mjs'),"import test from 'node:test';test('local',()=>{})")
   await writeFile(join(f.cwd,'broken.test.mjs'),"throw Error('full-failure')")
-  const batch=await dispatchBatch(f,[{id:'a',prompt:'请运行 node --test 再交付'},{id:'b',prompt:'Fix unrelated issue'}])
+  const batch=await dispatchBatch(f,[{id:'a',prompt:'请运行 node --test 再交付'},{id:'b',prompt:'Fix unrelated issue'}],'请运行 node --test 再交付')
   const a=await f.started(batch.tasks[0])
   await f.plan(a,'owned.test.mjs')
   const local=await f.definitions.get('pstack_check').definition.execute({suite:'node',checkScope:'task'},
@@ -9658,7 +9733,7 @@ async function followFixture(t:TestContext,failed=false,project=false,declared=t
   if(project)await put('proof.test.mjs',"import test from 'node:test'; import fs from 'node:fs'; test('price',()=>{if(fs.readFileSync('price.txt','utf8')!=='1')throw Error()})")
   const first=await dispatchBatch(f,[{id:'alpha',prompt:'Run failing trial',stopOnExit:1},
     {id:'beta',prompt:'Save price',...(declared?{outputFile:'price.txt'}:{}),...(failed?{stopOnExit:1}:{})},
-    {id:'publish',prompt:'Summarize',outputFile:'summary.md',dependencies:['alpha','beta']}])
+    {id:'publish',prompt:'Summarize',outputFile:'summary.md',dependencies:['alpha','beta']}],project?'使用 L2 标准验收':undefined)
   const a=await f.started(first.tasks[0]),b=await f.started(first.tasks[1])
   const get=(id:string)=>f.tasks.get(f.root,id)
   const verify=async(w:WorkerTask,file:string)=>{
@@ -9686,7 +9761,7 @@ async function followFixture(t:TestContext,failed=false,project=false,declared=t
   assert.equal((await get(first.tasks[2].id)).sessionId,undefined)
   const rows=[{id:'alpha2',prompt:'Recheck trial',continuesTaskId:a.id},
     {id:'publish',prompt:'Summarize',outputFile:'summary.md',dependencies:['alpha2']}]
-  const follow=(tasks:Fixture[]=rows,followUpOf:string|undefined=first.goalId,text='并行派独立任务，继续上轮交付，重派失败任务')=>{
+  const follow=(tasks:Fixture[]=rows,followUpOf:string|undefined=first.goalId,text='并行派独立任务，继续上轮交付，重派失败任务'+(project?'，使用 L2 标准验收':''))=>{
     const message={source:{kind:'user'},content:[{type:'text',text}]}
     f.ctx.hooks.get('agent/inbox/claimed')({agent:f.root,message})
     return f.definitions.get('pstack_task_parallel').definition.execute({tasks,followUpOf},{agent:f.root,callId:'second'})
@@ -9696,7 +9771,7 @@ async function followFixture(t:TestContext,failed=false,project=false,declared=t
 
 test('cross-round delivery: only retry failed author, preserve successful input across reload and review',async t=>{
   const {f,native,first,a,b,get,verify,follow}=await followFixture(t)
-  const second=await follow()
+  const second=await follow(undefined,first.goalId,'继续上轮交付，重派失败任务，使用 L2 标准验收')
   assert.equal(second.tasks.length,2)
   assert.equal(second.tasks[0].continuesTaskId,a.id)
   const c=second.tasks[1]
@@ -9806,7 +9881,7 @@ for(const fault of ['ok','checks','revision','foreign','edge']){
 
 test('cross-round delivery: implicit follow-up keeps old dependencies through acceptance',async t=>{
   const {f,first,rows,b,native,verify,get}=await followFixture(t)
-  const message={source:{kind:'user'},content:[{type:'text',text:'并行派独立任务，继续上轮交付，重派失败任务'}]}
+  const message={source:{kind:'user'},content:[{type:'text',text:'并行派独立任务，继续上轮交付，重派失败任务，使用 L2 标准验收'}]}
   f.ctx.hooks.get('agent/inbox/claimed')({agent:f.root,message})
   const second=await f.definitions.get('pstack_task_parallel').definition.execute({
     tasks:[{id:'alpha2',prompt:'Retry trial'},rows[1]]},{agent:f.root,callId:'implicit'})
@@ -9928,8 +10003,8 @@ for(const mode of ['alternate','same','forged','missing','partial','lookup','req
     result('hidden',true,{name:'ToolNotFoundError',code:'UNKNOWN_TOOL'})
     await success('tests',target)
     if(mode!=='lookup')await success('rewrite','lib.mjs')
-    const check=await f.check(worker)
-    assert.equal(check.passed,true)
+    const check=mode==='same'?await native.check(worker,'custom','grep updated extra.mjs'):await f.check(worker)
+    assert.equal(check.passed,true,JSON.stringify(check))
     const reply=await f.work(worker,{action:'report',verdict:'PASS',evidence:'checked'})
     if(mode==='same'||mode==='alternate'){
       assert.notEqual(reply.accepted,false,JSON.stringify(reply))
@@ -9949,12 +10024,12 @@ test('cross-round objective: start retry with original artifacts and exit eviden
   const negative=await native.check(worker,'custom','echo PRIVATE_OUTPUT; exit 1')
   assert.equal(negative.stopped,true)
   f.stop(worker)
-  await f.finish(await f.started(batch.tasks[1]))
+  await f.finishTask(await f.started(batch.tasks[1]),'node --version')
   await f.unload()
   const restored=f.make()
   await restored.list(f.root)
   const retry='Use the actual input and preserve the negative regression'
-  f.ctx.hooks.get('agent/inbox/claimed')({agent:f.root,message:{source:{kind:'user'},content:[{type:'text',text:'继续上轮任务，重派失败项'}]}})
+  f.ctx.hooks.get('agent/inbox/claimed')({agent:f.root,message:{source:{kind:'user'},content:[{type:'text',text:'继续上轮任务，重派失败项，使用 L2 标准验收'}]}})
   const second=await f.definitions.get('pstack_task_parallel').definition.execute({
     followUpOf:batch.goalId,tasks:[{id:'retry',continuesTaskId:worker.id,prompt:retry}]},{agent:f.root,callId:'retry'})
   const active=await f.started(second.tasks[0],restored)
@@ -10418,7 +10493,7 @@ test('cross-round project evidence: '+scenario,async t=>{
   await put('amount.test.mjs',amountTest)
   const first=await dispatchBatch(f,[{id:'catalog',prompt:'Check duplicate keys',stopOnExit:1},
     {id:'amount',prompt:'Save amount',criteria:['Amount equals 1'],outputFile:'amount.txt'},
-    {id:'publish',prompt:'Publish',dependencies:['catalog','amount']}])
+    {id:'publish',prompt:'Publish',dependencies:['catalog','amount']}],'使用 L2 标准验收')
   const a=await f.started(first.tasks[0]),b=await f.started(first.tasks[1])
   if(scenario==='recheck')await mkdir(join(f.cwd,'optional'))
   await f.plan(b,'amount.txt',{readFiles:['rate.txt'],writeScopes:['amount.txt','amount.test.mjs',
@@ -10454,7 +10529,7 @@ test('cross-round project evidence: '+scenario,async t=>{
     scenario==='explicit'?[{id:'amount',reuseTaskId:b.id,reuseDelivery:true,prompt:'Reuse amount'}]:[]
   const tasks=[{id:'retry',continuesTaskId:a.id,prompt:'Validate distinct keys'},...prior,
     {id:'publish',prompt:'Publish',outputFile:'summary.md',dependencies:['retry',...prior.map(r=>r.id)]}]
-  const message={source:{kind:'user'},content:[{type:'text',text:'继续上轮，重派失败任务，复用已有交付'}]}
+  const message={source:{kind:'user'},content:[{type:'text',text:'继续上轮，重派失败任务，复用已有交付，使用 L2 标准验收'}]}
   f.ctx.hooks.get('agent/inbox/claimed')({agent:f.root,message})
   const next=await f.definitions.get('pstack_task_parallel').definition.execute({tasks,followUpOf:first.goalId},{agent:f.root,callId:'next'})
   assert.equal(next.tasks.length,recheck?3:2)

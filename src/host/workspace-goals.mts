@@ -201,7 +201,18 @@ export function parallelIntake(tree: Tree, input: unknown, request: string | und
     if (row.requiredMode === 'standard') requireStandard(result.goal, task)
     ids.set(row.id, task.id)
   }
+  useTaskChecks(result.goal, result.tasks)
   return result
+}
+
+const wantsIndependentReview = (goal: Goal) => /独立.{0,8}(?:审核|审计|验收|复核|验证)|\bindependent(?:ly)?\s+(?:review|audit|verif|check)/i.test(goal.original)
+
+// Decide when creating a workflow. Restored goals keep their evidence contract.
+function useTaskChecks(goal: Goal, tasks: GoalTask[]) {
+  if (goal.teamId || goal.analysis || wantsIndependentReview(goal) || acceptanceFloor(goal, tasks) ||
+      !tasks.some(t => t.taskType === 'development') || tasks.some(t => t.role !== 'worker')) return
+  goal.taskOnly = true
+  delete goal.acceptanceLevel
 }
 
 function configure(data: Workspace, goal: Goal, args: Intake, available: Capabilities) {
@@ -269,6 +280,8 @@ export function routeWorker(tree: Tree, goal: Goal, task: GoalTask, args: Worker
   delete task.exploring
   delete task.intakeCorrection
   task.routing = 'selected'
+  delete goal.taskOnly
+  useTaskChecks(goal, [task])
   record(goal, 'worker-route', action)
 }
 
@@ -1010,7 +1023,7 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
     const carried=deliverables.flatMap(t=>t.carried??[])
     let invalid
     for(const t of deliverables){
-      invalid=await changedDelivery(tree,t)
+      invalid=goal.taskOnly ? await changedInput(tree,t) : await changedDelivery(tree,t)
       if(invalid)break
     }
     if(invalid){
@@ -1018,6 +1031,18 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
       stage(goal,'failed')
       continue
     }
+    // Each worker has already passed its own evidence and closeout gates.
+    // Keep dependency validation above, without dispatching a project reviewer.
+    if (goal.taskOnly && !goal.business && !goal.teamId && !acceptanceFloor(goal, group) &&
+        deliverables.every(t => t.role === 'worker' && !t.space && t.report?.verdict === 'PASS' &&
+          (t.verdict === 'INDIVIDUALLY_VERIFIED' || t.verdict === 'VERIFIED'))) {
+      delete goal.acceptanceLevel
+      goal.productVerdict = 'PASS'
+      record(goal, 'tasks-verified', deliverables.map(t => t.id))
+      stage(goal, 'verified')
+      continue
+    }
+    delete goal.taskOnly
     const reportsOnly = deliverables.every(reportOnly)
     const deliveryRows = deliverables.map(t => ({ id: t.id, title: t.title, taskType: t.taskType, verdict: t.report?.verdict,
           stages: t.report?.stages, coverage: t.report?.coverage, result: t.result, scopes: t.writeScopes, interfaces: t.interfaces, checks: t.checks }))
@@ -1028,7 +1053,7 @@ export async function advanceGoals(tree: Tree, cwdPeers: Task[] = [], detect: ()
       } : { original: goal.original, objective: goal.objective, deliveries: deliveryRows }) }, 'acceptance', detect())
     // A single line of work can change roles in place. Never pick one
     // parallel author's history as the context for a combined review.
-    const independentReview = /独立.{0,8}(?:审核|审计|验收|复核|验证)|\bindependent(?:ly)?\s+(?:review|audit|verif|check)/i.test(goal.original)
+    const independentReview = wantsIndependentReview(goal)
     if (!goal.teamId && !deliverables.some(t => t.requiredMode === 'standard') && !independentReview && !goal.analysis && goal.sessionId && deliverables.every(t => t.sessionId === goal.sessionId)) {
       acceptance.continueFrom = latest.id
     }
