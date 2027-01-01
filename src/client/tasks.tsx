@@ -45,6 +45,7 @@ interface Approval {
   question: string
   answer?: string
 }
+type SnapshotAction = 'cancel-rollback' | 'rollback' | 'keep-files'
 interface Task {
   memberId?: string
   generation?: number
@@ -64,6 +65,7 @@ interface Task {
   revision?: number
   paused?: boolean
   held?: string[]
+  snapshot?: { id: string; count: number; state: 'saved' | 'pending' | 'conflict'; issue?: string }
   checkpoint?: { at: number; evidence: string; hold: boolean }
   timeline?: unknown[]
   activity?: unknown[]
@@ -234,6 +236,11 @@ function isGoal(goal: unknown): goal is Goal {
         optionalCounts(task, ['revision', 'tokens', 'priorRounds', 'roundLimit']) &&
         (task.paused === undefined || typeof task.paused === 'boolean') &&
         (task.held === undefined || strings(task.held)) &&
+        (task.snapshot === undefined ||
+          (isRecord(task.snapshot) && typeof task.snapshot.id === 'string' && !!task.snapshot.id &&
+            Number.isSafeInteger(task.snapshot.count) && Number(task.snapshot.count) >= 0 &&
+            (task.snapshot.state === 'saved' || task.snapshot.state === 'pending' || task.snapshot.state === 'conflict') &&
+            optionalStrings(task.snapshot, ['issue']))) &&
         (task.checkpoint === undefined ||
           (isRecord(task.checkpoint) && typeof task.checkpoint.evidence === 'string' &&
             typeof task.checkpoint.hold === 'boolean' && Number.isFinite(task.checkpoint.at))) &&
@@ -397,6 +404,7 @@ export function TaskCenter({ session }: { session: string }) {
   const [busy, setBusy] = React.useState(false)
   const [filter, setFilter] = React.useState('all')
   const [draft, setDraft] = React.useState<Record<string, string>>({})
+  const [confirmation, setConfirmation] = React.useState<{ key: string; action: SnapshotAction } | null>(null)
   const [version, refresh] = React.useState(0)
   React.useEffect(() => {
     const abort = new AbortController()
@@ -431,6 +439,7 @@ export function TaskCenter({ session }: { session: string }) {
     }
   }, [session, version])
   async function act(goal: Goal, action: string, fields: object) {
+    setConfirmation(null)
     setBusy(true)
     setActionError('')
     try {
@@ -509,6 +518,14 @@ export function TaskCenter({ session }: { session: string }) {
     const action = (name: string) => act(goal, name, { taskId: t.id })
     const live = !['failed', 'completed', 'cancelled'].includes(t.status)
     const awaiting = live && goal.approvals.some((a) => a.status === 'pending' && a.taskIds.includes(t.id))
+    const snapshot = t.snapshot
+    const pending = live && snapshot?.state === 'pending'
+    const canRestore = t.status === 'failed' || t.status === 'cancelled'
+    // A poll can change the task or its snapshot between the two clicks.
+    const key = JSON.stringify([session, goal.id, goal.revision, t.id, t.revision, t.status, old,
+      snapshot?.id, snapshot?.count, snapshot?.state])
+    const confirm = confirmation?.key === key ? confirmation.action : undefined
+    const ask = (name: SnapshotAction) => setConfirmation({ key, action: name })
     return (
       <details key={t.id} style={{ marginTop: 6 }}>
         <summary style={{ cursor: 'pointer' }}>
@@ -530,6 +547,7 @@ export function TaskCenter({ session }: { session: string }) {
                   goalLabels[t.status] ||
                   goalLabels[t.phase ?? ''] ||
                   t.status)}
+          {snapshot?.state === 'conflict' ? ' · 回滚冲突' : null}
         </summary>
         {t.deliveries?.map((event, index) => <div key={index} style={S.muted}>
           {({ submitted: '局部交付，待集成', verified: '已验证', superseded: '已失效', waiting: '等待', 'integration-failed': '集成未通过' } as Record<string,string>)[event.state] ?? goalLabels[event.state] ?? event.state}
@@ -630,9 +648,38 @@ export function TaskCenter({ session }: { session: string }) {
           (workspace?.openSession
             ? button('打开会话', () => t.sessionId && workspace?.openSession(t.sessionId))
             : t.sessionId)}
-        {live && button(t.paused ? '恢复' : '暂停', () => action(t.paused ? 'resume' : 'pause'))}
-        {live && t.paused && t.checkpoint?.hold && button('释放写权', () => action('release'))}
-        {live && button('取消', () => action('cancel'))}
+        {live && !pending && button(t.paused ? '恢复' : '暂停', () => action(t.paused ? 'resume' : 'pause'))}
+        {live && !pending && t.paused && t.checkpoint?.hold && button('释放写权', () => action('release'))}
+        {live && !pending && button(snapshot ? '取消并保留修改' : '取消', () => action('cancel'))}
+        {snapshot && (
+          <div style={{ marginTop: 6 }}>
+            <div style={S.muted}>
+              {'已保存 ' + snapshot.count + ' 个文件的快照。仅覆盖受管文件操作，Bash 等外部命令的修改可能无法回滚。'}
+            </div>
+            {pending && <div role="status">正在等待任务停止并回滚。</div>}
+            {!live && snapshot.state === 'pending' && <div role="status">回滚尚未完成，可重试。</div>}
+            {snapshot.issue && <div role="alert" style={{ color: '#da7755' }}>{snapshot.issue}</div>}
+            {confirm ? (
+              <div role="group" aria-label="确认快照操作">
+                <div>
+                  {confirm === 'keep-files'
+                    ? '保留当前文件并永久丢弃本任务的快照？此后无法再用这些快照恢复文件。'
+                    : (confirm === 'cancel-rollback' ? '取消本任务并' : '') +
+                      '恢复到本任务首次写入前的状态？本任务新建的文件也会被移除。'}
+                </div>
+                {button('返回', () => setConfirmation(null))}
+                {button(confirm === 'keep-files' ? '确认丢弃快照' : confirm === 'cancel-rollback' ? '确认取消并回滚' : '确认回滚',
+                  () => act(goal, confirm, { taskId: t.id, snapshotId: snapshot.id }))}
+              </div>
+            ) : (
+              <div>
+                {live && !old && !pending && button('取消并回滚', () => ask('cancel-rollback'))}
+                {canRestore && button(snapshot.state === 'saved' ? '回滚' : '重试回滚', () => ask('rollback'))}
+                {canRestore && button('保留文件并丢弃快照', () => ask('keep-files'))}
+              </div>
+            )}
+          </div>
+        )}
         {!old && (t.recovery?.remaining ?? 0) > 0 && button('重试', () => action('retry'))}
         <details>
           <summary>资源与验证证据</summary>

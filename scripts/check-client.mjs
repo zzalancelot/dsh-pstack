@@ -1272,6 +1272,7 @@ if (card !== undefined) {
         { l1Failure: { reason: 'missing', gaps: {} } },
         { l1Failure: { reason: 'missing', criteria: [false] } },
         { original: {} },
+        { tasks: [{ ...goal.tasks[0], snapshot: { id: 'bad', state: 'saved', count: -1 } }] },
         { tasks: [{ ...goal.tasks[0], checks: [{ suite: 'node', passed: 'false' }] }] },
         { tasks: [{ ...goal.tasks[0], stageUsage: { rounds: 1, models: {}, tools: 2 } }] },
     ]) {
@@ -1287,6 +1288,31 @@ if (card !== undefined) {
     await instance.settle();
     if (center().some(node => node.props?.role === 'alert'))
         failures.push('optional historical task metadata blocked rendering');
+    const showSnapshot = async (id, index = 0) => {
+        host.goals = [{ ...goal, tasks: [{ ...goal.tasks[index], snapshot: { id, state: 'saved', count: 2 } }] }];
+        instance.advanceTime(3000);
+        await instance.settle();
+    };
+    const snapshotButton = (label) => center().find(node => node.type === 'button' && node.children.includes(label));
+    await showSnapshot('first');
+    const priorDecision = host.lastDecision;
+    required(snapshotButton('取消并回滚')).props.onClick();
+    if (!snapshotButton('确认取消并回滚') || host.lastDecision !== priorDecision)
+        failures.push('rollback must require confirmation');
+    await showSnapshot('second');
+    if (snapshotButton('确认取消并回滚'))
+        failures.push('a different write inherited an old rollback confirmation');
+    required(snapshotButton('取消并回滚')).props.onClick();
+    await required(snapshotButton('确认取消并回滚')).props.onClick();
+    await instance.settle();
+    if (host.lastDecision?.action !== 'cancel-rollback' || host.lastDecision.taskId !== 'task-1' ||
+        host.lastDecision.snapshotId !== 'second' || host.lastDecision.revision !== 2 || host.lastDecision.via !== 'task-center')
+        failures.push('snapshot cancellation did not bind the confirmed task and revision');
+    center();
+    await instance.settle();
+    await showSnapshot('failed', 1);
+    if (!snapshotButton('回滚') || !snapshotButton('保留文件并丢弃快照') || snapshotButton('取消并回滚'))
+        failures.push('failed tasks must offer snapshot recovery without another cancellation');
     host.goals = originalGoals;
     instance.advanceTime(3000);
     await instance.settle();
