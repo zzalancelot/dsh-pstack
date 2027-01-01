@@ -116,6 +116,7 @@ export interface Goal {
   sessionId?: string
   approvals: Approval[]
   tasks: Task[]
+  taskOnly?: boolean
   acceptanceLevel?: 'L0' | 'L1' | 'L2' | 'L3'
   productVerdict?: string
   l1Failure?: { reason: string; gaps?: { path: string; from: number; to: number }[]; criteria?: string[] }
@@ -181,6 +182,7 @@ function isGoal(goal: unknown): goal is Goal {
     typeof goal.title !== 'string' ||
     typeof goal.status !== 'string' ||
     !optionalStrings(goal, ['sessionId', 'original', 'acceptanceLevel', 'productVerdict']) ||
+    (goal.taskOnly !== undefined && typeof goal.taskOnly !== 'boolean') ||
     (goal.acceptanceLevel !== undefined &&
       goal.acceptanceLevel !== 'L0' &&
       goal.acceptanceLevel !== 'L1' &&
@@ -740,7 +742,7 @@ export function TaskCenter({ session }: { session: string }) {
               ' · ' +
               g.title +
               ' · ' +
-              (g.acceptanceLevel && !g.advisory
+              (g.taskOnly && !g.acceptanceLevel ? '任务级验收 · ' : g.acceptanceLevel && !g.advisory
                 ? { L0: 'L0 自然交付', L1: 'L1 自检与程序校验', L2: 'L2 重点验收', L3: 'L3 严格验收' }[g.acceptanceLevel] + ' · '
                 : '') +
               (g.answered && g.status === 'verified'
