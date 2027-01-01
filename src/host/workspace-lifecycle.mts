@@ -28,6 +28,7 @@ import { errorMessage as message, isRecord } from '../shared/contracts.mjs'
 const workerInstructions = fileURLToPath(new URL('../assets/worker.md', import.meta.url))
 
 interface LifecycleOptions {
+  cancelled?(tree: Tree, task: Task): Promise<void>
   released(tree:Tree,task:Task):void
   stageLimits?: import('./workspace-services.mjs').WorkspaceSettings['stageLimits']
   controller(): Controller
@@ -137,7 +138,7 @@ Allowed module paths: ${JSON.stringify(task.writeScopes)}. Inspect existing work
 Test the module, reconcile todo_write, log decisions in ${task.auditLog}. Run configured pstack_verify then pstack_closeout last. Follow delivery recovery limits. First line PASS only for VERIFIED or VERIFIED_WITH_DEGRADATION, otherwise ISSUES or BLOCKED. Include evidence.`
 }
 
-export function createTaskLifecycle({ released, stageLimits, controller, workspaceRegistry, sessions, runtime, shutdown, bounded, stateOf, isEnabledNow,
+export function createTaskLifecycle({ cancelled, released, stageLimits, controller, workspaceRegistry, sessions, runtime, shutdown, bounded, stateOf, isEnabledNow,
   ownsWorker, prepareWorker, locked, save, resources, trees, load, excluded, warn }: LifecycleOptions) {
   // Roots whose turn was aborted are marked synchronously, before the cascade
   // waits for the coordinator lock, so an in-flight refresh can never dispatch
@@ -231,6 +232,7 @@ export function createTaskLifecycle({ released, stageLimits, controller, workspa
       // Keep a failed re-cancel visible and retryable across a restart.
       if (unfinished(task) && tree.history.delete(task.id)) tree.data.tasks.push(task)
       await save(tree)
+      await cancelled?.(tree, task)
       await resources.drain(tree)
     }
   }
@@ -281,6 +283,7 @@ export function createTaskLifecycle({ released, stageLimits, controller, workspa
       if (task.status !== 'cancelling' || task.error !== undefined || writing(task)) return
       finishCancellation(task)
       await save(tree)
+      await cancelled?.(tree, task)
       await resources.drain(tree)
       await schedule(tree)
     }).catch(error => warn(message(error)))

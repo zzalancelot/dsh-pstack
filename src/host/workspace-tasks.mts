@@ -37,6 +37,7 @@ import { readFile } from 'node:fs/promises'
 import { existsSync, readFileSync, renameSync, unlinkSync } from 'node:fs'
 import { join, dirname, isAbsolute, relative, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { intendedContent, workspaceSnapshots } from './workspace-snapshots.mjs'
 import { busyMessage, FileLockManager, fileLocks } from './workspace-file-locks.mjs'
 
 interface LoadOptions { quiet?: boolean }
@@ -244,6 +245,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
     seenReleased.set(tree, persistedReleased)
     const migrated = await restoreBatches(tree, persist)
     if (recoveredQueue || migrated) await save(tree)
+    snapshots.committed(tree, allTasks(tree), true)
     // A quiet load (read-only batch status/close) must observe the tree without
     // waking queued workers; scheduling then happens only on a real operation.
     if (data.enabled && (data.goals?.some(g => !goalDelivered(g.status) && g.status !== 'cancelled') ||
@@ -281,6 +283,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
     data.tasks.forEach(captureTransition)
     const before = seenReleased.get(canonical) ?? releasedIds(data.tasks)
     await persist(tree)
+    snapshots.committed(tree, data.tasks)
     units.commit(tree.session.id,data.tasks)
     if (commits.hasSubscribers) commits.publish({ at: Date.now(), data })
     resources.publish(canonical, data.tasks)
@@ -344,12 +347,13 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
     return validateState(await current.state({ sessionId: id }, signal))
   })
   const warn = (text: string) => ctx.logger?.warn?.(text)
+  const snapshots = workspaceSnapshots(runtime.snapshotRoot, withCwdLock, restorePeers, warn)
   const resources = createResourceScheduler(save, shutdown.signal, locked, trees, withCwdLock, warn)
   const deferred=new WeakSet<Task>()
   function released(tree:Tree,t:Task){
     if(deferred.delete(t)&&LIVE.has(t.status))invalidate(tree.session.id,t,nativeTasks.has(t))
   }
-  const lifecycle = createTaskLifecycle({ released, stageLimits: settings.stageLimits, controller, sessions, runtime, shutdown, bounded, stateOf, isEnabledNow,
+  const lifecycle = createTaskLifecycle({ cancelled: snapshots.cancelled, released, stageLimits: settings.stageLimits, controller, sessions, runtime, shutdown, bounded, stateOf, isEnabledNow,
     workspaceRegistry: () => ctx.get('workspaceRegistry'),
     ownsWorker, prepareWorker, locked, save, resources, trees, load, excluded, warn })
   const { abortRequested, cancelTreeOnAbort, cancelTask, observeAll, writing, pinWrite } = lifecycle
@@ -392,7 +396,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
     invalidate(tree.session.id,task,nativeTasks.has(task))
   })
   shutdown.signal.addEventListener('abort',()=>{offUnits();offNative()},{once:true})
-  const full = fullService({ ctx, settings, resolveSession, pool: optimizer.pool, runtime, tools, guard, assignment, load, locked, save, schedule, wake:(id,delay)=>delay===undefined?invalidate(id):wake(id,delay), trees,
+  const full = fullService({ snapshots, ctx, settings, resolveSession, pool: optimizer.pool, runtime, tools, guard, assignment, load, locked, save, schedule, wake:(id,delay)=>delay===undefined?invalidate(id):wake(id,delay), trees,
     visible, scopes, cancelTask, stopTasks: lifecycle.stopTasks, stateOf, controller, signal: shutdown.signal, writing, updateWorker, warn, withCwdLock, wakePeers })
 
   function preparePrompt(agent: Agent, job: Assignment) {
@@ -530,10 +534,13 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
     return !!name && writers.has(name) && paths.length === 1 && runtime.isLite?.(session) === true
   }
 
-  async function foregroundWrite<T>(session: Session, cwd: string, args: WriteArgs, execute: () => Promise<T>, name?: string, caller?: AbortSignal) {
+  async function restorePeers(cwd: string) {
     for (const [id, directory] of restoring) {
       if (directory === cwd && !await load(id, { quiet: true })) throw Error('Resource coordinator unavailable')
     }
+  }
+  async function foregroundWrite<T>(session: Session, cwd: string, args: WriteArgs, execute: () => Promise<T>, name?: string, caller?: AbortSignal) {
+    if (restoring.size) await restorePeers(cwd)
     const paths = toolScopes(cwd, args, name)
     const priority = priorityEdit(session, paths, name)
     const manager = priority ? directoryLocks(cwd) : directories.get(cwd)
@@ -612,6 +619,9 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
       const job = assignment(session)
       if (!job) return foregroundWrite(session, cwd, args, execute, name, signal)
       if (!job.goalId && !job.preemptiveFiles?.length) return execute()
+      const paths = toolScopes(cwd, args, name)
+      const targets = paths.filter(file => file !== job.auditLog && !/^(?:\.git|\.pstack)(?:\/|$)/i.test(file))
+      const expected = intendedContent(args)
       const id = job.coordinatorSessionId
       // Native editors have a reliable target. Wait outside the coordinator
       // lock and pin only the actual I/O. An earlier shell grant already
@@ -621,7 +631,6 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
         if (!tree) throw Error('Resource coordinator unavailable')
         const task = find(tree, job.taskId)
         if (!task.granted) {
-          const paths = toolScopes(cwd, args, name)
           const validate = () => {
             const denial = service.writeDenial(session, cwd, args, name)
             if (denial) throw Error(denial)
@@ -641,10 +650,11 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
               validate()
               return pinWrite(tree, task, schedule)
             })
-            try { return await execute() } finally { release() }
+            try { return await snapshots.capture(tree, task, targets, execute, expected) } finally { release() }
           })
         }
       }
+      let write = execute
       let create=false
       let created: {task:Task,file:string}|undefined
       let edit: {task:Task,file:string}|undefined
@@ -657,6 +667,8 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
         const task = find(tree, job.taskId)
         if (task.sessionId !== session.id || assignment(session)?.taskId !== task.id)
           throw new Error('Worker assignment mismatch')
+        if (targets.length && cwd === tree.cwd)
+          write = create => snapshots.capture(tree, task, targets, () => execute(create), expected)
         const stale = await changedInput(tree, task, false, 'write')
         if (stale) throw new Error(stale)
         if (abortRequested(tree)) throw new Error('Coordinator stopped')
@@ -712,7 +724,7 @@ export function registerWorkspaceTasks(ctx: WorkspaceContext, settings: Workspac
       })
       try {
         const before=edit&&await createdVersion(cwd,edit.task,edit.file)
-        const result=await execute(create)
+        const result=await write(create)
         if(!isRecord(result)||result.isError!==false||Array.isArray(result.content)&&result.content.some(p=>isRecord(p)&&p.isError))return result
         if(created){
           const {task,file}=created

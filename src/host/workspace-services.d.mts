@@ -93,6 +93,7 @@ interface WorkspaceHost {
   logger?: {warn?(message: string): void}
 }
 export interface WorkspaceRuntime {
+  snapshotRoot?: string
   closeout?(agent: Agent, kind: string): Promise<{verdict:string,verificationId?:string,message?:string}>
   units?:import('./work-units.mjs').WorkUnits
   trace?: import('./native-trace.mjs').NativeTrace
@@ -196,6 +197,7 @@ import type { createCapabilityPool } from './capability-pool.mjs'
 export interface Control {
   business?:unknown
   priority?: number
+  snapshotId?: string
   freshWorker?: boolean
   afterTaskId?: string
   model?: string
@@ -261,6 +263,7 @@ export interface WorkerInput {
   reuse?: boolean | undefined
 }
 export interface FullOptions {
+  snapshots: ReturnType<typeof import('./workspace-snapshots.mjs').workspaceSnapshots>
   ctx: WorkspaceContext
   settings: WorkspaceSettings
   resolveSession(id: string): Promise<Session | null>

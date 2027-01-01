@@ -80,7 +80,8 @@ async function fixture(t: TestContext, options: FixtureOptions = {}) {
   }
   const hooks = new Map()
   const ctx: Fixture = { get: (name: string) => services[name], effect(setup: () => Cleanup) { disposers.push(setup()) }, on: (key: string, fn: Hook) => hooks.set(key, fn), hooks }
-  const runtime: Fixture = { enabled: true, isActive: (session: Fixture) => session.active, execution: () => ({ participants: [] }) }
+  const runtime: Fixture = { enabled: true, snapshotRoot: join(cwd, '.pstack', 'test-snapshots'),
+    isActive: (session: Fixture) => session.active, execution: () => ({ participants: [] }) }
   const settings = normalizeConfig({ teamRiskReview:options.tiered,teamDeliveryMode:options.owner?'owner':'legacy',teamATDD:options.atdd,teamBusiness:options.business, teamWorkspace:options.isolated?'git':'shared', teamElastic:options.elastic, teamMaxWorkers:options.maxWorkers, persistentTeam: options.team, taskConcurrency: options.concurrency ?? 2 })
   const make = () => registerWorkspaceTasks(ctx, settings, runtime)
   const tasks = make()
@@ -2744,6 +2745,178 @@ async function fullFixture(t: TestContext, options: FixtureOptions = {}) {
   const control = (goalId: string | null, args: Fixture, actor?: string) => f.tasks.full.control('root', { goalId, ...args }, actor)
   return { ...f, dispatch, start, work, check, plan, stop, view, sync, finish, control }
 }
+
+async function snapshotFixture(t: TestContext, native = false) {
+  const f = await fullFixture(t)
+  const file = 'draft.txt', path = join(f.cwd, file)
+  const original = 'user draft before the task\n'
+  await writeFile(path, original)
+  if (native) intakeRequest(f, 'Update draft.txt')
+  const task = native ? await forward(f) : await f.start('Update draft.txt')
+  if (!native) await f.plan(task, file)
+  const session = f.agents.get(task.sessionId).session
+  const write = (content: string, beforeWrite?: () => Promise<void>) =>
+    f.tasks.withWriteLease(session, f.cwd, { file_path: file, content }, async () => {
+      if (beforeWrite) await beforeWrite()
+      await writeFile(path, content)
+    }, 'write')
+  const read = () => readFile(path, 'utf8')
+  const row = async (service = f.tasks): Promise<Fixture> => {
+    const goal = (await service.full.center('root')).goals.find((g: Fixture) => g.id === task.goalId)
+    return required(goal.tasks.find((item: Fixture) => item.id === task.id))
+  }
+  const control = (action: string, snapshotId?: string, service = f.tasks) =>
+    service.full.centerControl('root', { action, goalId: task.goalId, revision: task.revision, taskId: task.id, snapshotId })
+  assert.equal((await row()).snapshot, undefined)
+  await write('first edit')
+  const snapshot = required((await row()).snapshot)
+  assert.ok(snapshot.id)
+  assert.equal(snapshot.count, 1)
+  assert.equal(snapshot.state, 'saved')
+  return { f, task, path, original, write, read, row, control, id: snapshot.id }
+}
+
+test('task snapshots: an uncommitted cancellation cannot release the original bytes', async t => {
+  const { f, row, read, control, id } = await snapshotFixture(t)
+  const file = join(f.cwd, '.pstack/workspace-tasks/root.json')
+  const data = await readFile(file)
+  await rm(file)
+  await mkdir(file)
+  try {
+    await assert.rejects(control('cancel'))
+    assert.equal((await row()).snapshot?.id, id)
+    assert.equal(await read(), 'first edit')
+  } finally {
+    await rm(file, { recursive: true })
+    await writeFile(file, data)
+  }
+})
+
+test('task snapshots: ordinary cancellation keeps the last edit and releases its snapshot', async t => {
+  const { f, row, read, write, control } = await snapshotFixture(t)
+  await write('last edit')
+  await control('cancel')
+  assert.equal((await row()).status, 'cancelled')
+  assert.equal((await row()).snapshot, undefined)
+  assert.equal(await read(), 'last edit')
+  await f.unload()
+  assert.equal((await row(f.make())).snapshot, undefined)
+})
+
+for (const retry of ['cancel', 'cancel-rollback']) {
+  test('task snapshots: a rejected stop leaves the user free to retry ' + retry, async t => {
+    const { f, row, original, read, control, id } = await snapshotFixture(t)
+    const cancel = f.services.sessionController.cancel
+    f.services.sessionController.cancel = async () => ({ accepted: false })
+    await assert.rejects(control('cancel-rollback', id), /rejected cancellation/)
+    assert.equal((await row()).snapshot?.state, 'saved')
+    assert.equal(await read(), 'first edit')
+    f.services.sessionController.cancel = cancel
+    await control(retry, id)
+    assert.equal((await row()).status, 'cancelled')
+    assert.equal((await row()).snapshot, undefined)
+    assert.equal(await read(), retry === 'cancel' ? 'first edit' : original)
+  })
+}
+
+for (const interrupt of [true, false]) {
+  test('task snapshots: exact edit receipts protect edits before tool return, external change=' + interrupt, async t => {
+    const { f, task, row, original, read, path, control, id } = await snapshotFixture(t)
+    const session = f.agents.get(task.sessionId).session
+    await f.tasks.withWriteLease(session, f.cwd, { file_path: 'draft.txt', old_string: 'first', new_string: 'second' }, async () => {
+      await writeFile(path, 'second edit')
+      if (interrupt) await writeFile(path, 'user edit')
+    }, 'edit')
+    await assert.rejects(control('cancel-rollback', id), /快照已变化/)
+    const current = required((await row()).snapshot).id
+    await control('cancel-rollback', current)
+    assert.equal(await read(), interrupt ? 'user edit' : original)
+    assert.equal((await row()).snapshot?.state, interrupt ? 'conflict' : undefined)
+    if (interrupt) await control('keep-files', current)
+  })
+}
+
+test('task snapshots: pause and restart preserve the first preimage through repeated writes', async t => {
+  const { f, task, row, original, read, write, control } = await snapshotFixture(t)
+  await write('second edit')
+  const id = required((await row()).snapshot).id
+  await control('pause')
+  assert.equal((await row()).paused, true)
+  await f.unload()
+  const restored = f.make()
+  const snapshot = required((await row(restored)).snapshot)
+  assert.equal(snapshot.id, id)
+  assert.equal(snapshot.count, 1)
+  await assert.rejects(restored.full.control('root', { action: 'cancel-rollback', goalId: task.goalId,
+    revision: task.revision, taskId: task.id, snapshotId: id }))
+  await assert.rejects(control('cancel-rollback', 'stale-' + id, restored))
+  assert.equal(await read(), 'second edit')
+  await control('cancel-rollback', id, restored)
+  assert.equal(await read(), original)
+  assert.equal((await row(restored)).status, 'cancelled')
+  assert.equal((await row(restored)).snapshot, undefined)
+})
+
+for (const native of [false, true]) test('task snapshots: rollback waits for the in-flight write, native=' + native, { timeout: 8000 }, async t => {
+  const { f, task, row, original, read, write, control } = await snapshotFixture(t, native)
+  const entered = deferred(), gate = deferred()
+  const writing = write('last in-flight edit', async () => { entered.resolve(); await gate.promise })
+  try {
+    await Promise.race([entered.promise, writing.then(() => assert.fail('write skipped'))])
+    const id = required((await row()).snapshot).id
+    await control('cancel-rollback', id)
+    const current = await row()
+    assert.equal(current.status, 'cancelling')
+    assert.equal(current.snapshot?.state, 'pending')
+    assert.equal(await read(), 'first edit')
+  } finally { gate.resolve(); await writing }
+  await waitForFull(f, g => g.tasks.some((item: Fixture) =>
+    item.id === task.id && item.status === 'cancelled' && !item.snapshot), task.goalId)
+  assert.equal(await read(), original)
+})
+
+test('task snapshots: changing foreground mode keeps the background baseline and protects a later Lite edit', async t => {
+  const { f, row, path, read, control, id } = await snapshotFixture(t, true)
+  const skill = foregroundMode(f)
+  await skill('pstack')
+  await skill('pstack-off')
+  await f.tasks.withWriteLease(f.root.session, f.cwd, { file_path: 'draft.txt', content: 'Lite' },
+    () => writeFile(path, 'Lite'), 'write')
+  await skill('pstack')
+  assert.equal((await row()).snapshot?.id, id)
+  await control('cancel-rollback', id)
+  assert.equal((await row()).snapshot?.state, 'conflict')
+  assert.equal(await read(), 'Lite')
+  await control('keep-files', id)
+})
+
+test('task snapshots: failed delivery keeps recovery data and rollback protects a newer user edit', async t => {
+  const { f, task, row, read, path, control, id } = await snapshotFixture(t)
+  await f.work(task, { action: 'report', verdict: 'BLOCKED', evidence: 'service unavailable' })
+  f.stop(task)
+  await f.sync()
+  assert.equal((await row()).status, 'failed')
+  assert.equal((await row()).snapshot?.id, id)
+  await writeFile(path, 'new user edit')
+  try { await control('rollback', id) } catch (error) { assert.ok(error instanceof Error) }
+  const conflict = required((await row()).snapshot)
+  assert.equal(conflict.state, 'conflict')
+  assert.ok(conflict.issue)
+  assert.equal(await read(), 'new user edit')
+  await control('keep-files', conflict.id)
+  assert.equal((await row()).snapshot, undefined)
+  assert.equal(await read(), 'new user edit')
+})
+
+test('task snapshots: successful native worker delivery releases its original bytes', async t => {
+  const { f, task, row, read } = await snapshotFixture(t, true)
+  await naturalReply(f, task, 'Updated draft.txt')
+  assert.equal((await row()).status, 'completed')
+  assert.equal((await row()).snapshot, undefined)
+  assert.equal(await read(), 'first edit')
+  await f.unload()
+  assert.equal((await row(f.make())).snapshot, undefined)
+})
 
 test('Full intake commits ten independent Lite jobs without waiting, deduplicates and guards design', async t => {
   const f = await fullFixture(t)

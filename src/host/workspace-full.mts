@@ -65,7 +65,7 @@ function isGoalTask(task: Task): task is GoalTask {
 const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value))
 const delegate = new Set(['subagent','subagent_fork','pstack_delegate','pstack_implement','pstack_subagent','workflow'])
 
-export function fullService({ ctx, settings, resolveSession, pool, runtime, tools, guard, assignment, load, locked, save, schedule, wake, trees,
+export function fullService({ snapshots, ctx, settings, resolveSession, pool, runtime, tools, guard, assignment, load, locked, save, schedule, wake, trees,
   visible, scopes, cancelTask, stopTasks, stateOf, controller, signal, writing, updateWorker, warn,
   withCwdLock = async (_cwd, action) => action(), wakePeers = () => {} }: FullOptions) {
   const { resetPhase, phaseAllows, inspectOnce, observeIntake: observePhase, intakeMode, phaseOf, requestFor, isPreview, isCommand } =
@@ -971,6 +971,19 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
       }
       const goal = lookup(tree, args.goalId)
       if (args.revision !== undefined && args.revision !== goal.revision) throw new Error('Stale goal revision')
+      const rollback = args.action === 'cancel-rollback'
+      if (rollback || args.action === 'rollback' || args.action === 'keep-files') {
+        if (actor !== 'user' || args.revision !== goal.revision || !args.taskId || typeof args.snapshotId !== 'string')
+          throw Error('快照操作需要用户在任务中心确认')
+        const task = find(tree, args.taskId)
+        if (task.goalId !== goal.id || task.space?.backend === 'git') throw Error('Stale task')
+        if (!rollback) {
+          if (!['failed','cancelled'].includes(task.status) || writing(task)) throw Error('任务仍在运行')
+          await snapshots.decide(tree, task, args.snapshotId, args.action === 'keep-files')
+          wakePeers(tree.cwd, tree)
+          return { goalId: goal.id, status: state(tree, goal) }
+        }
+      }
       const fresh = args.action === 'replace-member'
       if (fresh || args.action === 'switch-model' || args.action === 'add-member') {
         const team = current(tree, goal)
@@ -1205,7 +1218,8 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
         const mismatched = t.goalId !== goal.id || t.revision !== goal.revision || t.retriedBy
         // An already-cancelled goal may still hold a nonterminal task from a
         // failed earlier stop; only an idempotent cancel of that task is allowed.
-        if (mismatched || (goal.status === 'cancelled' && (args.action !== 'cancel' || !unfinished(t)))) throw new Error('Stale task')
+        const cancelling = args.action === 'cancel' || rollback
+        if (mismatched || (goal.status === 'cancelled' && (!cancelling || !unfinished(t)))) throw new Error('Stale task')
         if (args.afterTaskId !== undefined && (args.action !== 'resume' || !t.paused))
           throw new Error('Ordered resume requires a paused task')
         if (args.action === 'priority') {
@@ -1294,7 +1308,8 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
             }
             goal.business.status='pending'
           }
-        } else if (args.action === 'cancel' && unfinished(t)) {
+        } else if (cancelling && unfinished(t)) {
+          if (rollback) snapshots.request(tree, t, args.snapshotId!)
           // Capture a quiescent holder before releasing its lease to the next writer.
           if (t.parallelId && t.paused && t.granted && t.outputFile && t.writeScopes.includes(t.outputFile) && safePath(taskCwd(tree,t), t.outputFile)) {
             const files: [string, string][] = []
@@ -1403,7 +1418,7 @@ export function fullService({ ctx, settings, resolveSession, pool, runtime, tool
       answered: current(tree, goal).some(t => t.routing === 'answered' && t.status === 'completed'),
       advisory: current(tree, goal).some(discussing), sessionId: goalSessionId(tree.data, goal), status: state(tree, goal),
       approvals: approvals(goal).map(a => ({ ...a, dismissed: native.dismissed(a.id) })),
-      tasks: tree.data.tasks.filter(t => t.goalId === goal.id).map(t => ({ ...summary(t, true), contractTask:t.contractTask, redTest:t.redTest, businessReview:t.businessReview, businessProof:t.businessProof, speculation:t.proposal?.status, integrated:t.integrated, resumePoint:t.resumePoint, waits:t.waits, deliveries: t.deliveries, pool: t.pool, inputs: t.inputs, priority: t.priority,
+      tasks: tree.data.tasks.filter(t => t.goalId === goal.id).map(t => ({ ...summary(t, true), snapshot: snapshots.status(tree, t), contractTask:t.contractTask, redTest:t.redTest, businessReview:t.businessReview, businessProof:t.businessProof, speculation:t.proposal?.status, integrated:t.integrated, resumePoint:t.resumePoint, waits:t.waits, deliveries: t.deliveries, pool: t.pool, inputs: t.inputs, priority: t.priority,
         queuePosition: queue.includes(t) ? queue.filter(q => t.pool && !t.pool.claimedAt ? q.pool && !q.pool.claimedAt : q.memberId === t.memberId && (!q.pool || q.pool.claimedAt)).indexOf(t) + 1 : undefined, boardWait: t.boardWait, clarifying: discussing(t), plan: t.plan, cancellationSnapshot: t.cancellationSnapshot,
         permissionMode: t.permissionMode, shellApproved: t.shellApproved, capabilities: t.capabilities ?? capabilities(tree.cwd, tools(), { session: tree.session }),
         readFiles: t.readFiles, dependencies: t.plannedDependencies ?? t.dependencies, interfaces: t.interfaces, progress: t.progress, blockers: t.blockers, checks: t.checks,
