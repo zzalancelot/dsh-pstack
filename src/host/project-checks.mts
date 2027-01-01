@@ -36,6 +36,10 @@ export interface ProjectView {
   index:string
   files:Map<string,string>
 }
+export function fileFingerprint(mode: number, content: string | Buffer) {
+  return createHash('sha256').update(String(mode) + '\0').update(content).digest('hex')
+}
+
 export function projectView():ProjectView { return {index:'',files:new Map()} }
 export function viewVersion(view:ProjectView){
   const entries=[...view.files].sort(([a],[b])=>a<b?-1:a>b?1:0)
@@ -97,7 +101,7 @@ export async function projectFingerprint(cwd: string, decisionLog: string | unde
       if (content !== undefined) {
         hash.update(content)
         if(manifest||view){
-          const version=createHash('sha256').update(String(stat.mode) + '\0').update(content).digest('hex')
+          const version=fileFingerprint(stat.mode, content)
           manifest?.push([name,version])
           view?.files.set(name,version)
         }
